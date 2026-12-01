@@ -77,6 +77,7 @@ cmd = [
     "-Wl,--gc-sections",
     "-Wl,--wrap=posix_memalign",
     "-Wl,--wrap=mmap",
+    "-Wl,--wrap=strdup",
     "-Wl,--wrap=calloc",
     "-Wl,--wrap=pthread_setspecific",
     "-I" + str(out),

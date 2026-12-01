@@ -450,8 +450,14 @@ static void references(void) {
          !atomic_load(&counters.live_weak));
   struct vm_class a = {1}, alias = {1}, b = {2};
   size_t comparisons = same_calls;
+  char signature[] = "(I)I";
   jobject method = fh_add_id(&contexts[0], (void *)(uintptr_t)17, H_METHOD,
-                             "(I)I", (jclass)&a);
+                             signature, (jclass)&a);
+  signature[1] = 'L';
+  jvalue args[] = {{.i = 37}}, decoded[FB_ARGS];
+  contexts[0].marshal_error = 0;
+  assert(fh_decode(&contexts[0], method, (jobject)args, 'A', decoded));
+  assert(decoded[0].i == 37);
   assert(same_calls == comparisons);
   assert(method && fh_add_id(&contexts[1], (void *)(uintptr_t)17, H_METHOD,
                              "(I)I", (jclass)&alias) == method);

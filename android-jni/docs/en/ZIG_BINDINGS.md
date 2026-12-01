@@ -35,6 +35,8 @@ All modules share one binding pool and have per-module hashes of Guest address/f
 
 Published objects/descriptors/CIFs/type arrays never move. Hot calls carry direct binding pointers without store scans/hash lookup. Reference tokens directly index blocks; each context groups its local tokens into contiguous frame vectors. A pop drains the deepest live frames down to its cutoff. Explicit deletion swaps tokens only within their original frame.
 
+The common handle stores a pointer to an optional method descriptor. Only a new method ID copies its descriptor. The class sweep releases the copy with the ID's weak class reference. Ordinary references and field IDs allocate no descriptor text.
+
 Tokens encode generation in high 32 bits and index+1 in low 32 bits; zero is null. At UINT32_MAX a slot permanently retires rather than reviving stale tokens. Reference/class pools represent at most 4,294,967,232 slots, practically limited by memory. Bindings are limited by address space, allocator and hash representation, without another business cap. Tokens are neither pointers nor persistent across store/bridge closure/processes.
 
 Empty blocks remain until store destruction and are reused first. No automatic shrinking resets generations or moves addresses. Initial capacity is not a performance ceiling: class identity still scans registration capacity with IsSameObject. Single Guest, 64-method registration batches and 255-byte descriptor bodies remain; dynamic contexts/reentry still face stack/memory/index limits.

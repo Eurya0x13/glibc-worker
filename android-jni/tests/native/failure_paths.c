@@ -20,6 +20,13 @@ static int pending, last_class, globals_created, globals_deleted, weaks_created,
 static _Atomic int fail_memory, fail_tls, tls_scope, fail_pages, fail_private;
 void *__real_calloc(size_t, size_t);
 
+static _Atomic int fail_signature;
+char *__real_strdup(const char *text);
+
+char *__wrap_strdup(const char *text) {
+  return atomic_load(&fail_signature) ? NULL : __real_strdup(text);
+}
+
 void *__wrap_calloc(size_t count, size_t size) {
   return atomic_load(&fail_private) ? NULL : __real_calloc(count, size);
 }
@@ -262,6 +269,15 @@ int main(void) {
         weaks_deleted == weak_deleted_before + 1 &&
         !atomic_load(&bridge.id_cache_weak));
   pending = 0;
+  int previous_weaks = weaks_deleted;
+  atomic_store(&fail_signature, 1);
+  CHECK(!fh_add_id(&service_context, (void *)(uintptr_t)77, H_METHOD, "()I",
+                   (jclass)(uintptr_t)88));
+  atomic_store(&fail_signature, 0);
+  CHECK(pending == FB_FAILURE_MEMORY && weaks_deleted == previous_weaks + 1 &&
+        !atomic_load(&bridge.id_cache_weak));
+  pending = 0;
+
   jobject recovered_id = fh_add_id(&service_context, (void *)(uintptr_t)77,
                                    H_METHOD, "()I", (jclass)(uintptr_t)88);
   CHECK(recovered_id && atomic_load(&bridge.id_cache_weak) == 1);

@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "host_internal.h"
 #include "jni_signature.h"
@@ -13,7 +13,7 @@ struct handle {
   void *value;
   int kind, owner;
   jweak clazz;
-  char sig[FB_SIG];
+  char *signature; /* Owned only by a method ID with a descriptor. */
 };
 static struct gw_slot_store *handles;
 static pthread_mutex_t handles_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -127,27 +127,33 @@ jobject fh_add_id(struct host_context *c, void *value, int kind,
     handle_error(c, FB_FAILURE_MEMORY, "Cannot retain declaring class");
     return NULL;
   }
-  uint64_t token;
-  struct handle *h = insert_handle(-1, 0, &token);
-  if (h) {
+  /* A method descriptor belongs to the ID until its declaring class is
+     swept. Field IDs only need the weak class identity. */
+  int needs_signature = kind == H_METHOD && sig && sig[0];
+  char *signature = needs_signature ? strdup(sig) : NULL;
+  uint64_t token = 0;
+  struct handle *h = NULL;
+  if (!needs_signature || signature) {
+    h = insert_handle(-1, 0, &token);
+  }
+
+  if (h && gw_slot_index_insert(handles, token, kind, (uintptr_t)value)) {
     h->value = value;
     h->kind = kind;
     h->owner = -1;
     h->clazz = weak;
-    memcpy(h->sig, sig ? sig : "", sig ? strlen(sig) + 1 : 1);
-    if (!gw_slot_index_insert(handles, token, kind, (uintptr_t)value)) {
+    h->signature = signature;
+    atomic_fetch_add(&gw_host_bridge->id_cache_weak, 1);
+  } else {
+    if (h) {
       gw_slot_erase(handles, token);
-      token = 0;
-      h = NULL;
-    } else {
-      atomic_fetch_add(&gw_host_bridge->id_cache_weak, 1);
     }
-  }
-  if (!h) {
+    free(signature);
     (*env)->DeleteWeakGlobalRef(env, weak);
+    token = 0;
   }
   pthread_mutex_unlock(&handles_lock);
-  if (!h) {
+  if (!token) {
     handle_error(c, FB_FAILURE_MEMORY, "Cannot allocate bridge ID token");
   }
   return (jobject)(uintptr_t)token;
@@ -166,6 +172,7 @@ void sweep_ids(JNIEnv *env, int all) {
     if (h && h->kind >= H_METHOD &&
         (all || (*env)->IsSameObject(env, h->clazz, NULL))) {
       (*env)->DeleteWeakGlobalRef(env, h->clazz);
+      free(h->signature);
       gw_slot_erase(handles, token);
       atomic_fetch_sub(&gw_host_bridge->id_cache_weak, 1);
     } else {
@@ -240,10 +247,11 @@ void fh_drop_token(jobject token) {
 
   pthread_mutex_lock(&handles_lock);
   struct handle *h = get_handle(token);
-  if (h) {
+  if (h && h->kind <= H_WEAK) {
     retire_handle(h, (uint64_t)(uintptr_t)token);
   } else {
-    handle_error(NULL, FB_FAILURE_STATE, "Stale JNI reference release");
+    handle_error(NULL, FB_FAILURE_STATE,
+                 "Stale or invalid JNI reference release");
   }
   pthread_mutex_unlock(&handles_lock);
 }
@@ -300,14 +308,16 @@ const char *fh_describe(struct host_context *c, jobject member) {
    method, its signature no longer parses, or required args are absent. */
 int fh_decode(struct host_context *c, jobject id, jobject raw, char variant,
               jvalue *out) {
-  char sig[FB_SIG], types[FB_ARGS], ret;
+  char types[FB_ARGS], ret;
   int n;
 
   pthread_mutex_lock(&handles_lock);
   struct handle *h = get_handle(id);
-  snprintf(sig, sizeof sig, "%s", h && h->kind == H_METHOD ? h->sig : "");
+  int parsed =
+      h && h->kind == H_METHOD && sig_types(h->signature, types, &n, &ret);
   pthread_mutex_unlock(&handles_lock);
-  if (!sig_types(sig, types, &n, &ret)) {
+
+  if (!parsed) {
     handle_error(c, FB_FAILURE_ARGUMENT, "Invalid method token or descriptor");
     return 0;
   }
