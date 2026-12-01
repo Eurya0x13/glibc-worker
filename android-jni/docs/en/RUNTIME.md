@@ -88,6 +88,13 @@ are selected when compiling the module's own DSO.
 `GW_DOMAIN_RUNTIME` can select an explicitly built matching runtime directory.
 The package script rejects a manifest with the wrong ABI or adoption version.
 
+Both JNI backends reuse Guest libffi call interfaces for repeated native
+method descriptors. The cache holds up to 64 immutable interfaces in 32
+two-entry buckets. Each hit requires an exact descriptor match. If both
+entries are occupied or another thread is publishing an entry, the call
+prepares its interface on its own stack. Entries hold only Guest ABI types,
+so unloading a module releases its native methods as usual.
+
 ### Packaged glibc library names
 
 The package validates the architecture and exact `DT_SONAME` of each bundled

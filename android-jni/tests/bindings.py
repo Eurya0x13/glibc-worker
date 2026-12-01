@@ -66,6 +66,7 @@ def main():
             "-I" + str(p)
             for p in (
                 PROJECT / "src/host",
+                PROJECT / "src/guest",
                 PROJECT / "include",
                 PROJECT / "src/common",
                 args.dlopen_include,
@@ -120,6 +121,7 @@ def main():
                     for name in (
                         "src/host/binding_store.zig",
                         "src/host/bindings.c",
+                        "src/guest/native_plan.h",
                         "tests/native/binding_store_test.c",
                     )
                 },

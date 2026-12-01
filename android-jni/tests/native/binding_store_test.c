@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "binding_table.h"
+#include "native_plan.h"
 #include "resource_limits.h"
 
 static struct full_bridge counters;
@@ -648,7 +649,69 @@ static void production_backend(void) {
   assert(!registration_weaks && !atomic_load(&counters.live_closures));
 }
 
+static struct native_plan_cache plans;
+static pthread_barrier_t start_plans;
+
+static void *race_plan(void *unused) {
+  (void)unused;
+  struct native_plan scratch, *plan;
+  pthread_barrier_wait(&start_plans);
+
+  for (int i = 0; i < 100; i++) {
+    assert(!lookup_native_plan(&plans, "(J)J", &scratch, &plan));
+    assert(plan->cif.nargs == 3 && plan->cif.arg_types == plan->types);
+    assert(plan->types[2] == &ffi_type_sint64);
+  }
+  return NULL;
+}
+
+static void guest_plans(void) {
+  pthread_t threads[8];
+  assert(!pthread_barrier_init(&start_plans, NULL, 8));
+  for (unsigned i = 0; i < 8; i++) {
+    assert(!pthread_create(&threads[i], NULL, race_plan, NULL));
+  }
+  for (unsigned i = 0; i < 8; i++) {
+    assert(!pthread_join(threads[i], NULL));
+  }
+  assert(!pthread_barrier_destroy(&start_plans));
+
+  struct native_plan scratch, *first, *plan;
+  assert(!lookup_native_plan(&plans, "(J)J", &scratch, &first));
+  assert(first != &scratch);
+  assert(lookup_native_plan(&plans, "invalid", &scratch, &plan) == 4);
+
+  /* These descriptors differ outside the sampled characters of the hash.
+     Fill both ways, use a private plan, then reuse the second published CIF. */
+  static struct native_plan_cache collisions;
+  struct native_plan *second;
+  assert(!lookup_native_plan(&collisions, "(Lfoo;)D", &scratch, &plan));
+  assert(plan != &scratch);
+  assert(!lookup_native_plan(&collisions, "(Lboo;)D", &scratch, &second));
+  assert(second != plan && second != &scratch);
+  assert(!lookup_native_plan(&collisions, "(Lzoo;)D", &scratch, &plan));
+  assert(plan == &scratch && plan->cif.rtype == &ffi_type_double);
+  assert(!lookup_native_plan(&collisions, "(Lboo;)D", &scratch, &plan));
+  assert(plan == second);
+
+  /* More descriptors than buckets forces private plans. All successful
+     calls, including collisions, must keep the original CIF and types live. */
+  unsigned private_plans = 0;
+  for (unsigned i = 0; i < FG_PLAN_BUCKETS * FG_PLAN_WAYS + 1; i++) {
+    char signature[64];
+    snprintf(signature, sizeof signature, "(Lfixture/Class%u;D)F", i);
+    assert(!lookup_native_plan(&plans, signature, &scratch, &plan));
+    assert(plan->cif.nargs == 4 && plan->cif.rtype == &ffi_type_float);
+    assert(plan->types[2] == &ffi_type_pointer &&
+           plan->types[3] == &ffi_type_double);
+    private_plans += plan == &scratch;
+  }
+  assert(private_plans && !lookup_native_plan(&plans, "(J)J", &scratch, &plan));
+  assert(plan == first && first->types[2] == &ffi_type_sint64);
+}
+
 int main(void) {
+  guest_plans();
   assert(!gw_binding_store_create(NULL));
 
   initial_pool();

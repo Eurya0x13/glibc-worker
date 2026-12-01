@@ -12,7 +12,7 @@
 #include <unistd.h>
 #include "protocol.h"
 #include "full_bridge.h"
-#include "jni_signature.h"
+#include "native_plan.h"
 #include "guest_internal.h"
 #ifdef GW_DOMAIN_NONLOCAL
 #include <setjmp.h>
@@ -36,7 +36,35 @@ struct guest_module {
   int committed, unload_prepared;
 };
 static struct guest_module modules[FB_MODULES];
+static struct native_plan_cache native_plans;
 static pthread_mutex_t modules_lock = PTHREAD_MUTEX_INITIALIZER;
+
+#ifdef GW_DOMAIN_NONLOCAL
+/* The caller owns the prepared CIF and argument array across the landing. */
+static void call_native_with_checkpoint(struct fb_call *cmd, ffi_cif *cif,
+                                        void **args) {
+  sigjmp_buf landing;
+  struct gw_domain_native_checkpoint checkpoint = {.buffer = &landing,
+                                                   .call = cmd};
+  gw_domain_checkpoint_enter(&checkpoint);
+  int domain = gw_domain_guest_active();
+  volatile int previous_native = domain ? gw_domain_native_enter() : 0;
+  /* Guest framework work is masked until its native landing and command
+   * identity are both published. Unmask only for module execution. */
+  if (sigsetjmp(landing, 0) == 0) {
+    if (domain) {
+      gw_nonlocal_mask_restore(gw_domain_execution_mask());
+    }
+    ffi_call(cif, (void (*)(void))cmd->function, &cmd->result, args);
+    if (domain) {
+      gw_domain_native_leave(previous_native, 1);
+    }
+  } else if (domain) {
+    gw_domain_native_leave(previous_native, 0);
+  }
+  gw_domain_checkpoint_leave(&checkpoint);
+}
+#endif
 
 /* Guest-side dispatcher for one posted fb_call. Runs on the worker that owns
    ctx[gid], so the plain (non-atomic) fields need no locking: the
@@ -220,38 +248,25 @@ void fg_execute(struct fb_call *cmd) {
       /* Call the guest function through libffi with the native-method
          calling convention: args[0] is the receiver (jclass or jobject) and
          args[1..] the declared parameters, mirroring the Host trampoline in
-         ffi_native. The ffi cif is rebuilt per call; the Host caches its
-         counterpart in the binding. */
+         ffi_native. The Guest owns the prepared calling convention. */
       if (!handle) {
         cmd->error = 9;
         goto done;
       }
 
       GW_RPC_SCOPE(prepare, GW_RPC_GUEST_NATIVE_PREPARE, -1);
-      char types[FB_ARGS], ret;
-      int n;
-      if (!sig_types(cmd->sig, types, &n, &ret)) {
-        cmd->error = 4;
+      struct native_plan scratch, *plan;
+      cmd->error = lookup_native_plan(&native_plans, cmd->sig, &scratch, &plan);
+      if (cmd->error) {
         GW_RPC_SCOPE_END(prepare);
         goto done;
       }
 
-      ffi_type *ft[FB_ARGS + 2] = {&ffi_type_pointer, &ffi_type_pointer};
-      void *args[FB_ARGS + 2];
       JNIEnv *env = &fg_env;
+      void *args[FB_ARGS + 2];
       args[0] = &env;
-      args[1] = &cmd->args[0];
-      for (int i = 0; i < n; i++) {
-        ft[i + 2] = jni_ffi_type(types[i]);
-        args[i + 2] = &cmd->args[i + 1];
-      }
-
-      ffi_cif cif;
-      if (ffi_prep_cif(&cif, FFI_DEFAULT_ABI, n + 2, jni_ffi_type(ret), ft) !=
-          FFI_OK) {
-        cmd->error = 5;
-        GW_RPC_SCOPE_END(prepare);
-        goto done;
+      for (unsigned i = 1; i < plan->cif.nargs; i++) {
+        args[i] = &cmd->args[i - 1];
       }
 
       gdepth++;
@@ -264,28 +279,9 @@ void fg_execute(struct fb_call *cmd) {
 
       GW_RPC_SCOPE(execute, GW_RPC_GUEST_NATIVE_EXECUTE, -1);
 #ifdef GW_DOMAIN_NONLOCAL
-      sigjmp_buf landing;
-      struct gw_domain_native_checkpoint checkpoint = {.buffer = &landing,
-                                                       .call = cmd};
-      gw_domain_checkpoint_enter(&checkpoint);
-      int domain = gw_domain_guest_active();
-      volatile int previous_native = domain ? gw_domain_native_enter() : 0;
-      /* Guest framework work is masked until its native landing and command
-       * identity are both published. Unmask only for module execution. */
-      if (sigsetjmp(landing, 0) == 0) {
-        if (domain) {
-          gw_nonlocal_mask_restore(gw_domain_execution_mask());
-        }
-        ffi_call(&cif, (void (*)(void))cmd->function, &cmd->result, args);
-        if (domain) {
-          gw_domain_native_leave(previous_native, 1);
-        }
-      } else if (domain) {
-        gw_domain_native_leave(previous_native, 0);
-      }
-      gw_domain_checkpoint_leave(&checkpoint);
+      call_native_with_checkpoint(cmd, &plan->cif, args);
 #else
-      ffi_call(&cif, (void (*)(void))cmd->function, &cmd->result, args);
+      ffi_call(&plan->cif, (void (*)(void))cmd->function, &cmd->result, args);
 #endif
       GW_RPC_SCOPE_END(execute);
       gdepth--;

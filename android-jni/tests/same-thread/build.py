@@ -384,6 +384,7 @@ loader = "ld-linux-aarch64.so.1" if android else "ld-linux-x86-64.so.2"
 files = [
     *host_sources,
     *guest_sources,
+    project / "src/guest/native_plan.h",
     source / "module.c",
     project / "src/common/domain_transport.h",
     core / "signal-registry.inc",
