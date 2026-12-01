@@ -159,7 +159,13 @@ jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
 
   GW_RPC_SCOPE(finish, GW_RPC_HOST_COMMAND_FINISH, -1);
   c->command_error = r->error;
-  snprintf(c->diagnostic, sizeof c->diagnostic, "%s", r->diagnostic);
+  /* A nested command can have left a diagnostic in the shared Host context.
+     Publish this reply's text even when it is empty. */
+  if (r->diagnostic[0]) {
+    snprintf(c->diagnostic, sizeof c->diagnostic, "%s", r->diagnostic);
+  } else {
+    c->diagnostic[0] = 0;
+  }
   c->depth--;
   if (r->error && op == FB_NATIVE) {
     fh_throw(

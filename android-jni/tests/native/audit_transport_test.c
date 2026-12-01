@@ -189,6 +189,9 @@ static void complete_command(void) {
       pending = 42;
     }
   }
+  if (command->op == FB_OWNER && context.depth == 2) {
+    strcpy(command->diagnostic, "nested reply");
+  }
   if (command->op == FB_LOOKUP) {
     command->result.j = 31;
   }
@@ -226,6 +229,7 @@ void full_host_poll(void) {
     assert(atomic_load(&outer->request) != atomic_load(&outer->response));
     fh_command(&context, FB_OWNER, 0, NULL, NULL);
     assert(context.depth == 1 && !context.command_error);
+    assert(!strcmp(context.diagnostic, "nested reply"));
     assert(atomic_load(&outer->request) != atomic_load(&outer->response));
   }
   complete_command();
@@ -338,7 +342,7 @@ static void scenario(unsigned test) {
     nested_callback = 1;
     fh_command(&context, FB_OWNER, 0, NULL, NULL);
     assert(host_polls == (test == 16 ? 1 : 2) && operation_count == 2 &&
-           !context.depth);
+           !context.depth && !context.diagnostic[0]);
     return;
   } else if (test == 15) {
     complete_on_notify = 1;
