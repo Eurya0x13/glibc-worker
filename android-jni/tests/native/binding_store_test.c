@@ -15,6 +15,7 @@
 static struct full_bridge counters;
 struct full_bridge *gw_host_bridge = &counters;
 static _Thread_local struct host_context context;
+static _Thread_local int ref_calls, batch_calls;
 static int exception_pending, register_calls, reject_registration;
 static int closure_failure = -1, weak_failure, local_failure,
            unregister_failure;
@@ -195,6 +196,7 @@ struct host_context *fh_context(JNIEnv *environment,
 
 jobject fh_add_ref(struct host_context *c, jobject value, int kind) {
   (void)kind;
+  ref_calls++;
   if (reference_failure && value) {
     c->marshal_error = FB_FAILURE_MEMORY;
     fh_throw(c->env, FB_FAILURE_MEMORY, "test token allocation failure");
@@ -202,6 +204,16 @@ jobject fh_add_ref(struct host_context *c, jobject value, int kind) {
   }
 
   return value;
+}
+
+void fh_add_local_args(struct host_context *c, jvalue *args, const int *slots,
+                       int count) {
+  assert(count >= 2);
+  batch_calls++;
+  for (int i = 0; i < count; i++) {
+    assert((i == 0 || slots[i - 1] < slots[i]) && args[slots[i]].l);
+    args[slots[i]].l = fh_add_ref(c, args[slots[i]].l, H_LOCAL);
+  }
 }
 
 jobject fh_ref(struct host_context *c, jobject value) {
@@ -219,6 +231,13 @@ jvalue fh_command(struct host_context *c, int op, uintptr_t guest,
   rpc_calls++;
   if (op == FB_OWNER) {
     return (jvalue){.j = guest < 4 ? (jlong)reverse_owner[guest] : 0};
+  }
+
+  if (!strcmp(signature, "(I[B[B)J")) {
+    assert(op == FB_NATIVE && arguments[1].i == 73);
+    return (jvalue){.j = (arguments[0].l != NULL) |
+                         ((arguments[2].l != NULL) << 1) |
+                         ((arguments[3].l != NULL) << 2)};
   }
 
   assert(op == FB_NATIVE && !strcmp(signature, "(J)J"));
@@ -253,6 +272,26 @@ static void invoke(struct binding *b) {
   ffi_call(&b->cif, FFI_FN(b->code), &result, values);
 
   assert(result == argument + (jlong)b->guest + (jlong)b->module);
+}
+
+static void native_argument_paths(void) {
+  struct binding b = {0};
+  assert(fh_binding_prepare(&b, 1, 1, "(I[B[B)J") == GW_BINDING_OK);
+  typedef jlong (*native_fn)(JNIEnv *, jobject, jint, jbyteArray, jbyteArray);
+  jobject value = (jobject)(uintptr_t)7;
+
+  for (int mask = 0; mask < 8; mask++) {
+    jobject receiver = (mask & 1) ? value : NULL;
+    jbyteArray key = (mask & 2) ? (jbyteArray)value : NULL;
+    jbyteArray data = (mask & 4) ? (jbyteArray)value : NULL;
+    int count = (receiver != NULL) + (key != NULL) + (data != NULL);
+
+    ref_calls = batch_calls = 0;
+    assert(((native_fn)b.code)(&env, receiver, 73, key, data) == mask);
+    assert(ref_calls == count && batch_calls == (count >= 2));
+  }
+
+  assert(fh_binding_retire(&b));
 }
 
 static void *allocate(void *unused, size_t size, size_t alignment) {
@@ -733,6 +772,7 @@ static void guest_plans(void) {
 }
 
 int main(void) {
+  native_argument_paths();
   guest_plan_descriptors();
   guest_plans();
   assert(!gw_binding_store_create(NULL));

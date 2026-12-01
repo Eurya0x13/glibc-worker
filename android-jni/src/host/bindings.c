@@ -34,6 +34,59 @@ static void zero_native_result(const struct binding *binding, void *result) {
   }
 }
 
+static void pack_native_arguments(struct host_context *c,
+                                  const struct binding *b, void **values,
+                                  jvalue *args) {
+  int slots[FB_ARGS + 1];
+  int count = 0;
+  args[0].l = *(jobject *)values[1];
+  if (args[0].l) {
+    slots[count++] = 0;
+  }
+
+  for (int i = 0; i < b->nargs; i++) {
+    switch (b->types[i]) {
+      case 'Z':
+        args[i + 1].z = *(jboolean *)values[i + 2];
+        break;
+      case 'B':
+        args[i + 1].b = *(jbyte *)values[i + 2];
+        break;
+      case 'C':
+        args[i + 1].c = *(jchar *)values[i + 2];
+        break;
+      case 'S':
+        args[i + 1].s = *(jshort *)values[i + 2];
+        break;
+      case 'I':
+        args[i + 1].i = *(jint *)values[i + 2];
+        break;
+      case 'J':
+        args[i + 1].j = *(jlong *)values[i + 2];
+        break;
+      case 'F':
+        args[i + 1].f = *(jfloat *)values[i + 2];
+        break;
+      case 'D':
+        args[i + 1].d = *(jdouble *)values[i + 2];
+        break;
+      default:
+        args[i + 1].l = *(jobject *)values[i + 2];
+        if (args[i + 1].l) {
+          slots[count++] = i + 1;
+        }
+        break;
+    }
+  }
+
+  if (count == 1) {
+    jvalue *arg = &args[slots[0]];
+    arg->l = fh_add_ref(c, arg->l, H_LOCAL);
+  } else if (count > 1) {
+    fh_add_local_args(c, args, slots, count);
+  }
+}
+
 /* The trampoline the VM actually calls for a registered native method: it
    translates one JNI call into an FB_NATIVE bridge command. jobject
    arguments are re-issued as Host handle tokens (H_LOCAL) so the Guest never
@@ -111,38 +164,7 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
      here are tagged with local_depth so fh_drop_locals retires exactly this
      frame. */
   jvalue a[FB_ARGS + 2] = {{0}};
-  a[0].l = fh_add_ref(c, *(jobject *)values[1], H_LOCAL);
-  for (int i = 0; i < b->nargs; i++) {
-    switch (b->types[i]) {
-      case 'Z':
-        a[i + 1].z = *(jboolean *)values[i + 2];
-        break;
-      case 'B':
-        a[i + 1].b = *(jbyte *)values[i + 2];
-        break;
-      case 'C':
-        a[i + 1].c = *(jchar *)values[i + 2];
-        break;
-      case 'S':
-        a[i + 1].s = *(jshort *)values[i + 2];
-        break;
-      case 'I':
-        a[i + 1].i = *(jint *)values[i + 2];
-        break;
-      case 'J':
-        a[i + 1].j = *(jlong *)values[i + 2];
-        break;
-      case 'F':
-        a[i + 1].f = *(jfloat *)values[i + 2];
-        break;
-      case 'D':
-        a[i + 1].d = *(jdouble *)values[i + 2];
-        break;
-      default:
-        a[i + 1].l = fh_add_ref(c, *(jobject *)values[i + 2], H_LOCAL);
-        break;
-    }
-  }
+  pack_native_arguments(c, b, values, a);
 
   GW_RPC_SCOPE_END(pre);
   jvalue out = {0};

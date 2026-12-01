@@ -192,6 +192,46 @@ static void *server(void *unused) {
   return NULL;
 }
 
+/* The caller leaves two slots free. Keep one in the outer frame and force
+   pool growth to fail after the first reference in the inner frame. */
+static void partial_local_args(void) {
+  struct host_context c = {.env = &environment, .local_depth = 1};
+  jobject value = (jobject)(uintptr_t)73;
+  jobject outer = fh_add_ref(&c, value, H_LOCAL);
+  c.local_depth = 2;
+  jobject warm = fh_add_ref(&c, value, H_LOCAL);
+  CHECK(outer && warm);
+  fh_drop_token(warm);
+
+  const int slots[] = {0, 2, FB_ARGS};
+  jvalue args[FB_ARGS + 1] = {
+      [0].l = value, [1].j = 81, [2].l = value, [FB_ARGS].l = value};
+  int errors = atomic_load(&bridge.errors);
+  atomic_store(&fail_memory, 1);
+  fh_add_local_args(&c, args, slots, 3);
+  atomic_store(&fail_memory, 0);
+
+  CHECK(pending == FB_FAILURE_MEMORY && c.marshal_error == FB_FAILURE_MEMORY);
+  CHECK(atomic_load(&bridge.errors) == errors + 2);
+  CHECK(fh_ref(&c, args[0].l) == value && !args[2].l && !args[FB_ARGS].l);
+  CHECK(args[1].j == 81 && atomic_load(&bridge.live_local) == 2);
+  fh_drop_locals(&c, 2);
+  CHECK(atomic_load(&bridge.live_local) == 1 && fh_ref(&c, outer) == value);
+
+  pending = c.marshal_error = 0;
+  args[0].l = args[2].l = args[FB_ARGS].l = value;
+  fh_add_local_args(&c, args, slots, 3);
+  CHECK(!pending && !c.marshal_error && atomic_load(&bridge.live_local) == 4);
+  CHECK(args[0].l != args[2].l && args[0].l != args[FB_ARGS].l &&
+        args[2].l != args[FB_ARGS].l);
+  CHECK(fh_ref(&c, args[0].l) == value && fh_ref(&c, args[2].l) == value &&
+        fh_ref(&c, args[FB_ARGS].l) == value);
+  fh_drop_locals(&c, 2);
+  CHECK(atomic_load(&bridge.live_local) == 1 && fh_ref(&c, outer) == value);
+  fh_drop_locals(&c, 1);
+  CHECK(!atomic_load(&bridge.live_local));
+}
+
 int main(void) {
   gw_host_bridge = &bridge;
   atomic_store(&bridge.running, 1);
@@ -248,6 +288,11 @@ int main(void) {
   pending = 0;
   for (size_t i = 0; i < count; i++) {
     CHECK(fh_ref(&service_context, tokens[i]) == (jobject)(uintptr_t)(i + 100));
+  }
+  fh_drop_token(tokens[count - 1]);
+  fh_drop_token(tokens[count - 2]);
+  partial_local_args();
+  for (size_t i = 0; i < count - 2; i++) {
     fh_drop_token(tokens[i]);
   }
   free(tokens);

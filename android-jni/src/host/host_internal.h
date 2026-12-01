@@ -36,6 +36,8 @@ extern __thread struct host_context *gw_host_current;
 extern jclass gw_host_helper_class;
 extern jmethodID gw_host_describe_method, gw_host_declaring_method;
 jobject fh_add_ref(struct host_context *, jobject, int);
+void fh_add_local_args(struct host_context *, jvalue *, const int *slots,
+                       int count);
 jobject fh_add_id(struct host_context *, void *, int, const char *, jclass);
 jobject fh_ref(struct host_context *, jobject);
 void *fh_id(struct host_context *, jobject, int);

@@ -63,21 +63,11 @@ static void adjust_count(int kind, int delta) {
   }
 }
 
-/* On allocation failure the caller retains ownership of the VM reference.
-   Local values may be borrowed (native parameters), so this layer must not
-   delete them. Generated NewGlobalRef/NewWeakGlobalRef callers roll back. */
-jobject fh_add_ref(struct host_context *c, jobject value, int kind) {
-  if (!value) {
-    return NULL;
-  }
-  if (kind < H_LOCAL || kind > H_WEAK ||
-      (kind == H_LOCAL &&
-       (!c || c->id < 0 || c->id >= fb_context_capacity(gw_host_bridge)))) {
-    handle_error(c, FB_FAILURE_ARGUMENT, "Invalid JNI reference owner or kind");
-    return NULL;
-  }
+static int valid_local_owner(struct host_context *c) {
+  return c && c->id >= 0 && c->id < fb_context_capacity(gw_host_bridge);
+}
 
-  pthread_mutex_lock(&handles_lock);
+static jobject add_ref_locked(struct host_context *c, jobject value, int kind) {
   uint64_t token;
   struct handle *h =
       insert_handle(kind == H_LOCAL ? c->id : -1,
@@ -88,13 +78,60 @@ jobject fh_add_ref(struct host_context *c, jobject value, int kind) {
     h->owner = c ? c->id : -1;
     adjust_count(kind, 1);
   }
+  return (jobject)(uintptr_t)token;
+}
+
+/* On allocation failure the caller retains ownership of the VM reference.
+   Local values may be borrowed (native parameters), so this layer must not
+   delete them. Generated NewGlobalRef/NewWeakGlobalRef callers roll back. */
+jobject fh_add_ref(struct host_context *c, jobject value, int kind) {
+  if (!value) {
+    return NULL;
+  }
+  if (kind < H_LOCAL || kind > H_WEAK ||
+      (kind == H_LOCAL && !valid_local_owner(c))) {
+    handle_error(c, FB_FAILURE_ARGUMENT, "Invalid JNI reference owner or kind");
+    return NULL;
+  }
+
+  pthread_mutex_lock(&handles_lock);
+  jobject token = add_ref_locked(c, value, kind);
   pthread_mutex_unlock(&handles_lock);
 
-  if (!h) {
+  if (!token) {
     handle_error(c, FB_FAILURE_MEMORY,
                  "Cannot allocate bridge reference token");
   }
-  return (jobject)(uintptr_t)token;
+  return token;
+}
+
+/* slots lists the non-null receiver and reference arguments, in JNI order.
+   Equal VM references still get independent tokens owned by the same frame. */
+void fh_add_local_args(struct host_context *c, jvalue *args, const int *slots,
+                       int count) {
+  if (!valid_local_owner(c)) {
+    for (int i = 0; i < count; i++) {
+      jvalue *arg = &args[slots[i]];
+      arg->l = fh_add_ref(c, arg->l, H_LOCAL);
+    }
+    return;
+  }
+
+  int failures = 0;
+  pthread_mutex_lock(&handles_lock);
+  for (int i = 0; i < count; i++) {
+    jvalue *arg = &args[slots[i]];
+    arg->l = add_ref_locked(c, arg->l, H_LOCAL);
+    failures += arg->l == NULL;
+  }
+  pthread_mutex_unlock(&handles_lock);
+
+  /* Exception delivery can reenter the VM. Successful tokens remain owned by
+     this frame and are retired even when marshalling prevents Guest entry. */
+  for (int i = 0; i < failures; i++) {
+    handle_error(c, FB_FAILURE_MEMORY,
+                 "Cannot allocate bridge reference token");
+  }
 }
 
 /* Keep an ID usable for identity/reflection even if its descriptor cannot
