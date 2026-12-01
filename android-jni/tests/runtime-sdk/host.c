@@ -1762,7 +1762,7 @@ int main(int argc, char **argv) {
   JavaVM *vm;
   JNIEnv *env;
 #ifdef __ANDROID__
-  assert(!domain_vm_start(&vm, &env, 1));
+  assert(!domain_vm_start(&vm, &env, VM_CHECK_JNI));
 #else
   void *jvm = dlopen(argv[1], RTLD_NOW | RTLD_GLOBAL);
   assert(jvm);

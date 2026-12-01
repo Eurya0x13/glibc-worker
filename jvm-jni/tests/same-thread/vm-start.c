@@ -14,7 +14,7 @@
 #include "jre-layout.h"
 #endif
 
-int domain_vm_start(JavaVM **vm, JNIEnv **env, int checked) {
+int domain_vm_start(JavaVM **vm, JNIEnv **env, enum domain_vm_mode mode) {
   const char *home = getenv("GW_JAVA_HOME");
   const char *library = getenv("GW_JVM_LIB");
   const char *jar = getenv("GW_DOMAIN_JAR");
@@ -70,6 +70,12 @@ int domain_vm_start(JavaVM **vm, JNIEnv **env, int checked) {
           (int)sizeof boot_arg) {
     return 1;
   }
+
+  /* PrintCompilation writes partial lines to stdout. Only the HotSpot JIT
+     fixture needs that trace; conformance records must have their own lines. */
+  char *jit_trace = mode == VM_CHECK_JNI_AND_TRACE_JIT
+                        ? "-XX:+PrintCompilation"
+                        : "-XX:-PrintCompilation";
   JavaVMOption options[] = {{.optionString = home_arg},
                             {.optionString = cp_arg},
                             {.optionString = boot_arg},
@@ -79,23 +85,19 @@ int domain_vm_start(JavaVM **vm, JNIEnv **env, int checked) {
                             {.optionString = "-XX:+UseSerialGC"},
                             {.optionString = "-XX:-UsePerfData"},
                             {.optionString = "-XX:ActiveProcessorCount=2"},
-                            {.optionString = "-Xcheck:jni"},
                             {.optionString = "-Xbatch"},
                             {.optionString = "-XX:-TieredCompilation"},
                             {.optionString = "-XX:CompileThreshold=100"},
-                            {.optionString = "-XX:+PrintCompilation"}};
+                            {.optionString = jit_trace},
+                            {.optionString = "-Xcheck:jni"}};
   JavaVMInitArgs init = {.version = JNI_VERSION_1_6,
                          .nOptions = sizeof options / sizeof options[0],
                          .options = options,
                          .ignoreUnrecognized = JNI_FALSE};
-  if (!checked) {
-    for (unsigned i = 0; i < sizeof options / sizeof options[0]; ++i) {
-      if (!strcmp(options[i].optionString, "-Xcheck:jni") ||
-          !strcmp(options[i].optionString, "-XX:+PrintCompilation")) {
-        options[i].optionString = "-XX:-PrintCompilation";
-      }
-    }
+  if (mode == VM_BENCHMARK) {
+    init.nOptions--;
   }
+
   jint status = create(vm, (void **)env, &init);
   printf("HOTSPOT_CREATE status=%d\n", status);
   fflush(stdout);

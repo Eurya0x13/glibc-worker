@@ -152,7 +152,7 @@ int main(int argc, char **argv) {
   check_native_bootstrap("before-vm");
 #endif
   JNIEnv *env;
-  REQUIRE(!domain_vm_start(&vm, &env, !measuring));
+  REQUIRE(!domain_vm_start(&vm, &env, measuring ? VM_BENCHMARK : VM_CHECK_JNI));
 #ifdef __ANDROID__
   check_native_bootstrap("after-vm");
   if (!measuring) {

@@ -58,7 +58,7 @@ static jint JNICALL reenter(JNIEnv *env, jclass cls) {
 }
 
 int experiment_start(void) {
-  if (domain_vm_start(&vm, &main_env, 1)) {
+  if (domain_vm_start(&vm, &main_env, VM_CHECK_JNI_AND_TRACE_JIT)) {
     return 1;
   }
   jclass local = (*main_env)->FindClass(main_env, "DomainProbe");
