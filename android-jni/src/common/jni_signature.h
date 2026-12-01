@@ -14,19 +14,14 @@ static inline const char *sig_field(const char *s, char *type) {
   }
 
   if (*s == 'L') {
-    const char *component = ++s;
-    for (; *s && *s != ';'; s++) {
-      if (*s == '.' || *s == '[') {
+    do {
+      const char *component = ++s;
+      s += strcspn(s, ";./[");
+      if (s == component) {
         return NULL;
       }
-      if (*s == '/') {
-        if (s == component) {
-          return NULL;
-        }
-        component = s + 1;
-      }
-    }
-    if (*s != ';' || s == component) {
+    } while (*s == '/');
+    if (*s != ';') {
       return NULL;
     }
     *type = 'L';

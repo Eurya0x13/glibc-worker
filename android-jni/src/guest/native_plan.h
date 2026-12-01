@@ -103,26 +103,17 @@ static inline int lookup_native_plan(struct native_plan_cache *cache,
   hash = hash * 31 + (unsigned char)signature[length - 2];
   hash = hash * 31 + (unsigned char)signature[length - 1];
   unsigned bucket = hash % FG_PLAN_BUCKETS;
-  int error = lookup_plan_bucket(cache->entries[bucket], signature, length,
-                                 scratch, result);
-  if (error >= 0) {
-    return error;
-  }
 
-  /* Pay for the full descriptor hash only when both home slots are taken.
-     An odd stride visits distinct buckets. Bound the work on a full cache. */
-  unsigned stride = 2166136261u;
-  for (size_t i = 0; i < length; i++) {
-    stride = (stride ^ (unsigned char)signature[i]) * 16777619u;
-  }
-  stride |= 1u;
-  for (unsigned probe = 1; probe < FG_PLAN_PROBES; probe++) {
-    bucket = (bucket + stride) % FG_PLAN_BUCKETS;
-    error = lookup_plan_bucket(cache->entries[bucket], signature, length,
-                               scratch, result);
+  /* The low bits selected the home bucket. Reuse the upper bits for an odd
+     stride without rehashing long descriptors after a collision. */
+  unsigned stride = (hash / FG_PLAN_BUCKETS) | 1u;
+  for (unsigned probe = 0; probe < FG_PLAN_PROBES; probe++) {
+    int error = lookup_plan_bucket(cache->entries[bucket], signature, length,
+                                   scratch, result);
     if (error >= 0) {
       return error;
     }
+    bucket = (bucket + stride) % FG_PLAN_BUCKETS;
   }
 
   *result = scratch;
