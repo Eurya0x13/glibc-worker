@@ -8,12 +8,27 @@ root="$PWD"
 archive=vendor/libffi-3.4.6.tar.gz
 sha=b0dea9df23c863a7a50e825440f3ebffabd65df1497108e5d437747843895a4e
 
-if [[ ! -f $archive ]]; then
-  curl -fLsS --retry 2 \
-    https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz \
-    -o "$archive"
+if [[ ! -f $archive ]] \
+  || ! printf '%s  %s\n' "$sha" "$archive" | sha256sum -c --status -; then
+  (
+    partial=$(mktemp "$archive.XXXXXX")
+    trap 'rm -f -- "$partial"' EXIT
+
+    for source in https://github.com/libffi/libffi/releases/download/v3.4.6 \
+      https://distfiles.macports.org/libffi; do
+      if curl -fLsS --connect-timeout 12 --max-time 120 --retry 1 \
+        "$source/${archive##*/}" -o "$partial" \
+        && printf '%s  %s\n' "$sha" "$partial" | sha256sum -c -; then
+        mv -- "$partial" "$archive"
+        exit 0
+      fi
+    done
+
+    echo "Could not download a verified libffi 3.4.6 archive" >&2
+    exit 1
+  )
 fi
-echo "$sha  $archive" | sha256sum -c -
+
 if [[ ! -d work/libffi-3.4.6 ]]; then
   tar -xzf "$archive" -C work
 fi
