@@ -1,66 +1,75 @@
 #ifndef JNI_SIGNATURE_H
 #define JNI_SIGNATURE_H
 #include <ffi.h>
+#include <string.h>
 #include "full_protocol.h"
 
-/* Parse a JNI method descriptor into argument type chars plus the return
-   char. Arrays collapse to 'L' because they marshal as pointers. Rejects
-   malformed or unknown descriptors and anything beyond FB_ARGS args. */
+/* Read one complete field type (JVMS 4.3.2). All arrays and objects are
+   pointers for libffi, but their descriptors still need a valid element
+   type or a nonempty internal class name. */
+static inline const char *sig_field(const char *s, char *type) {
+  const char *start = s;
+  while (*s == '[') {
+    s++;
+  }
+
+  if (*s == 'L') {
+    const char *component = ++s;
+    for (; *s && *s != ';'; s++) {
+      if (*s == '.' || *s == '[') {
+        return NULL;
+      }
+      if (*s == '/') {
+        if (s == component) {
+          return NULL;
+        }
+        component = s + 1;
+      }
+    }
+    if (*s != ';' || s == component) {
+      return NULL;
+    }
+    *type = 'L';
+  } else {
+    if (!*s || !strchr("ZBCSIJFD", *s)) {
+      return NULL;
+    }
+    *type = s == start ? *s : 'L';
+  }
+  return s + 1;
+}
+
+/* Consume the entire method descriptor before publishing the argument count
+   and return type. Void is valid only as the complete return descriptor. */
 static inline int sig_types(const char *s, char *types, int *count, char *ret) {
   if (!s || *s++ != '(') {
     return 0;
   }
 
   int n = 0;
-  while (*s && *s != ')') {
-    if (n >= FB_ARGS) {
+  while (*s != ')') {
+    if (n == FB_ARGS) {
       return 0;
     }
-    char t = *s++;
-    if (t == '[') {
-      while (*s == '[') {
-        s++;
-      }
-      if (*s == 'L') {
-        while (*s && *s != ';') {
-          s++;
-        }
-        if (!*s) {
-          return 0;
-        }
-      }
-      if (!*s) {
-        return 0;
-      }
-      s++;
-      t = 'L';
-    } else if (t == 'L') {
-      while (*s && *s != ';') {
-        s++;
-      }
-      if (!*s) {
-        return 0;
-      }
-      s++;
-    } else if (!strchr("ZBCSIJFD", t)) {
+    s = sig_field(s, &types[n++]);
+    if (!s) {
       return 0;
     }
-    types[n++] = t;
   }
+  s++;
 
-  if (*s++ != ')') {
-    return 0;
+  char result = 'V';
+  if (*s == 'V') {
+    s++;
+  } else {
+    s = sig_field(s, &result);
   }
-  char t = *s;
-  if (t == '[') {
-    t = 'L';
-  }
-  if (!strchr("VZBCSIJFDL", t)) {
+  if (!s || *s) {
     return 0;
   }
 
   *count = n;
-  *ret = t;
+  *ret = result;
   return 1;
 }
 

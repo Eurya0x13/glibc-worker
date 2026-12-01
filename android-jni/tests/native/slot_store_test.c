@@ -516,7 +516,8 @@ static void method_parameters(void) {
 
   /* The VM identity may still be needed for reflection even if the
      descriptor is unavailable or cannot be used to marshal a call. */
-  const char *invalid[] = {NULL, "", "(IX)V"};
+  const char *invalid[] = {NULL,        "",     "(IX)V", "()",
+                           "(I)Vextra", "()[V", "()L;"};
   for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; i++) {
     void *value = (void *)(uintptr_t)(51 + i);
     id = fh_add_id(&c, value, H_METHOD, invalid[i], (jclass)&clazz);

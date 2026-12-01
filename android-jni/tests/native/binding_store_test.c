@@ -665,6 +665,24 @@ static void *race_plan(void *unused) {
   return NULL;
 }
 
+static void guest_plan_descriptors(void) {
+  static struct native_plan_cache cache;
+  struct native_plan scratch, *plan;
+  const char *invalid[] = {
+      "()",     "()VJ",   "()[",     "([V)V",   "([X)V",
+      "(V)V",   "()Lfoo", "()L;",    "([[L;)I", "()La//b;",
+      "()L/b;", "()La/;", "()La.b;", "()La[b;", "()Ljava/lang/Object;;"};
+  for (size_t i = 0; i < sizeof invalid / sizeof *invalid; i++) {
+    assert(lookup_native_plan(&cache, invalid[i], &scratch, &plan) == 4);
+  }
+
+  assert(!lookup_native_plan(&cache, "([[ILpkg/Outer$Inner;)[[Lpkg/Value;",
+                             &scratch, &plan));
+  assert(plan->cif.nargs == 4 && plan->cif.rtype == &ffi_type_pointer &&
+         plan->types[2] == &ffi_type_pointer &&
+         plan->types[3] == &ffi_type_pointer);
+}
+
 static void guest_plans(void) {
   pthread_t threads[8];
   assert(!pthread_barrier_init(&start_plans, NULL, 8));
@@ -715,6 +733,7 @@ static void guest_plans(void) {
 }
 
 int main(void) {
+  guest_plan_descriptors();
   guest_plans();
   assert(!gw_binding_store_create(NULL));
 
