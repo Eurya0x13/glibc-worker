@@ -6,11 +6,8 @@
 #define GW_HOST_RUNTIME_CONFIG_V1 1u
 #define GW_HOST_RUNTIME_CONFIG_V2 2u
 
-enum gw_execution_backend {
-  GW_EXECUTION_SAME_THREAD = 0,
-  /* Compatibility backend in maintenance mode. */
-  GW_EXECUTION_WORKER = 1
-};
+/* Value 1 belonged to the retired worker backend and is rejected. */
+enum gw_execution_backend { GW_EXECUTION_SAME_THREAD = 0 };
 
 struct gw_host_runtime_config {
   uint32_t version;
@@ -50,7 +47,7 @@ extern "C" {
  * Overlapping lifecycle calls return EBUSY before accessing that channel. */
 int gw_host_runtime_start(JNIEnv *env, const struct gw_host_runtime_config *);
 
-/* Same lifecycle owner and quiescence requirements as full_host_shutdown.
+/* Call on the startup thread after quiescing calls and closing modules.
  * Success does not unload the runtime, destroy the VM or reclaim idle domain
  * continuations. The bridge and signal router stay mapped until process exit.
  * EBUSY permits retry after producers quiesce and Guest descriptors close.

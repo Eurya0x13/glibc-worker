@@ -267,9 +267,7 @@ def execute_case(
             mode
             in (
                 "default",
-                "worker",
                 "borrowed-relay",
-                "worker-borrowed-relay",
                 "worker-signals",
                 "adopted-signals",
                 "vm-signals",

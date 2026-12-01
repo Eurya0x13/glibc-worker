@@ -1,10 +1,10 @@
 # Production JNI paths with same-thread domain switching
 
-本测试让真实 Guest JNI 桥分别通过 worker 通知和同线程栈/TLS 切换执行，验证兼容性并比较相同 JNI 工作的耗时。正式启动接口见 [JNI runtime 接入](../../docs/zh/RUNTIME.md)。
+本夹具在真实 HotSpot 上运行同线程 Guest JNI。正式启动接口见 [JNI runtime 接入](../../docs/zh/RUNTIME.md)。
 
 ## 接入边界
 
-两种模式使用同一个 Host、Guest、DSO、Java 测试类和打过收养补丁的 glibc；当前接入构建在未设置 `GW_DOMAIN_MODE` 时默认同线程；显式 `GW_DOMAIN_MODE=worker` 选择线程后端，`GW_DOMAIN_MODE=domain` 显式选择同线程。空值和其他名称均拒绝启动，不静默改用其他后端。APK 兼容性入口不再强制写入该变量，而是验证原生默认值；A/B runner 继续为每轮显式选择后端。
+同步调用使用调用者的内核线程，在两侧独立的栈和 TLS 之间切换。
 
 [默认后端回归证据](../results/same-thread/default-backend/README.md) 覆盖缺省、显式选择、非法选择与 ART/HotSpot 同进程装卸载。
 
@@ -21,7 +21,7 @@
 
 ## 兼容性断言
 
-每次 runner 都先验证未指定后端的八线程同线程执行及空值／非法选择拒绝，再运行 worker/domain × 1/8 线程矩阵，开启 CheckJNI；任一结果错误或 CheckJNI/信号处理器警告导致失败。复用 `guest_conformance.c` 和生成的方法/字段/数组矩阵，要求正常进程命中 234 个接口入口，再用两种后端各自的隔离子进程验证 FatalError 确实触发 SIGABRT，覆盖 230 个 JNI 与 5 个 VM 入口。Guest DestroyJavaVM 等明确拒绝的语义也计入入口覆盖，不代表这些操作被允许。随后性能模式关闭 CheckJNI 和编译日志。
+runner 检查缺省、显式同线程和已退役后端的拒绝路径，再通过 CheckJNI 验证单线程与八线程调用。入口覆盖包括正常操作和明确拒绝的 JNI 操作。
 
 | 切面 | 断言 |
 | --- | --- |
@@ -65,10 +65,10 @@ python3 android-jni/tests/same-thread/build.py \
   --runtime "$DOMAIN_RUNTIME_ARM64"
 python3 android-jni/tests/same-thread/run.py \
   --build android-jni/build/tests/same-thread/arm64-v8a \
-  --jdk "$JDK17" --serial "$ANDROID_SERIAL" --pairs 10 --threads 1
+  --jdk "$JDK17" --serial "$ANDROID_SERIAL" --runs 10 --threads 1
 python3 android-jni/tests/same-thread/run.py \
   --build android-jni/build/tests/same-thread/arm64-v8a \
-  --jdk "$JDK17" --serial "$ANDROID_SERIAL" --pairs 10 --threads 8
+  --jdk "$JDK17" --serial "$ANDROID_SERIAL" --runs 10 --threads 8
 ```
 
 Android 构建核对 `jvm-jni/build/tests/android/assets/android-jre/jre-artifact.json`、对应 `jniLibs/arm64-v8a` 和 `jvm-jni/build/native/jre-layout.h` 的制品绑定。共享的 `vm-start.c` 只负责实验 VM 启动，不引入版本自动装载。
@@ -86,17 +86,8 @@ python3 jvm-jni/tests/same-thread/android.py --jni-domain \
 
 执行子进程复用 `jre_exec_compat.c` 在 VM 启动前关闭不兼容旧 Android HotSpot 的堆指针标记；该设置不进入 ART 或 Guest。仅设置 APK manifest 不能覆盖 exec 后的进程。
 
-APK `dev.glibc.worker.domains.hotspot` 在应用身份下通过 linker64 启动隔离原生子进程。bionic、HotSpot 与 glibc 同处该子进程，**不与 Activity 的 ART 同处一个进程**。应用验证固定使用八载体 domain 模式，不做性能计时。
+APK `dev.glibc.worker.domains.bootstrap` 通过 linker64 启动应用 UID 下的子进程。子进程同时承载 bionic、HotSpot 与 glibc。
 
-## 测量方法及含义
+## 测量
 
-每组十对，交替 AB/BA，每次新建 VM 进程。每类先执行八批预热，再记录三十批：普通批 256 次，64 KiB 数组批 64 次。校验每对各线程各类的输出 checksum 相同。五类依次执行；多线程只在整个测试的开始/结束同步，各类之间不设屏障，所以八线程结果是并发混合工作流，不能视为严格锁步的单类负载。
-
-每个进程先取 `batch_ns / iterations` 的中位数，八线程时合并各线程批次；再汇总十对。`paired_ratio_median` 是逐对 domain/worker 比值的中位数，不等于两个汇总中位数的比值。这些是**批均摊调用耗时，不是单次调用 P50/P99，更不是裸切换耗时**。
-
-两侧都包含相同信号注册层、相同 patched glibc 和相同生产 JNI 开销。worker 使用现有 event/futex 路径，`GW_RPC_SPIN_NS=20000`，profile/ready-poll/wake-filter 关闭。VM 使用 SerialGC、16–128 MiB 堆、ActiveProcessorCount=2、同步 JIT 编译。没有绑核；没有控制温度、DVFS 或后台负载，不能从本次结果归因各项调度成本。数组计时还包含元素访问及求和，nested4 包含多次跨域往返。
-
-这组计时覆盖夹具内相同 JNI 工作的两种交接方式。需要普通 bionic JNI 参考时，使用
-[同进程性能测量](../../../jvm-jni/docs/zh/PERFORMANCE.md)。
-
-原始输出、manifest、逐批样本、逐对 checksum 和汇总保存在本项目 `build/tests/same-thread/<abi>/runs/<timestamp>/`。APK 报告在 `jvm-jni/build/tests/same-thread/android-app-evidence/`。最新兼容性和复测结果见 [compatibility](../results/same-thread/compatibility/README.md)；首次受限夹具的测量保留在 [results](../results/same-thread/README.md)，不是当前实现的性能证据。
+`--runs` 指定同线程测量次数，各轮验证校验和，并保存每批样本。单次调用成本从批耗时除以迭代次数计算。产出在 `build/tests/same-thread/<abi>/runs/<timestamp>/`。原生 bionic JNI 对照使用 [System.load 性能测试](../../../jvm-jni/docs/zh/PERFORMANCE.md)。

@@ -4,7 +4,7 @@
 
 #define GW_JNI_VM_ADAPTER_V1 1u
 
-/* Optional VM-specific integration. Register before full_host_start; the
+/* Optional VM-specific integration. Register before gw_host_runtime_start; the
  * table must remain alive until process exit. Public JNI needs no adapter. */
 struct gw_jni_vm_adapter_v1 {
   uint32_t abi_version, struct_size;

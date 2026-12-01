@@ -73,9 +73,8 @@ python3 android-jni/tests/bindings.py
 python3 android-jni/tests/resources.py
 
 # Android: the default build uses Zig.
-GW_ABI=arm64-v8a \
-  jvm-jni/tests/android/gradlew -p jvm-jni/tests/android :app:assembleDebug
-jvm-jni/tests/coverage/run.sh --device SERIAL --reuse-apk --apk APK --output OUTPUT
+jvm-jni/tests/coverage/run.sh --abi arm64-v8a --build-only
+jvm-jni/tests/coverage/run.sh --device SERIAL --reuse-apk --output OUTPUT
 ```
 
 Desktop tests accept explicit installed core/dlopen headers/JDK. C/JNI is ASan/UBSan-instrumented; Zig uses ReleaseSafe, not claimed full ASan instrumentation.

@@ -14,7 +14,22 @@
 static struct full_bridge bridge;
 static struct host_context service_context;
 static _Atomic int stop_server, mode;
-static int owner_requests;
+static int domain_starts;
+
+int gw_domain_context_start(struct host_context *ctx) {
+  assert(ctx->id == 1);
+  int action = atomic_load(&mode);
+  assert(action == 2 || action == 3);
+  ++domain_starts;
+  return action == 2 ? JNI_ENOMEM : JNI_OK;
+}
+
+int gw_domain_context_stop(struct host_context *ctx, int exiting) {
+  (void)ctx;
+  (void)exiting;
+  return 0;
+}
+
 static int pending, last_class, globals_created, globals_deleted, weaks_created,
     weaks_deleted;
 static _Atomic int fail_memory, fail_tls, tls_scope, fail_pages, fail_private;
@@ -158,25 +173,6 @@ static void *server(void *unused) {
       w->attach_result = JNI_ENOMEM;
       atomic_store_explicit(&w->state, FB_ATTACH_FAILED, memory_order_release);
       fb_event_notify(&w->guest_event);
-    } else if (action == 2 || action == 3) {
-      /* In these modes the double replaces the Guest owner. Consume the
-         production inbox, including its reuse/publication rules. */
-      int batch = fb_owner_take(&bridge);
-      while (batch) {
-        int id = batch;
-        struct fb_context *requested = fb_context_at(&bridge, id);
-        batch = fb_owner_next(requested);
-        assert(atomic_load_explicit(&requested->state, memory_order_acquire) ==
-               FB_HOST_REQUEST);
-        owner_requests++;
-        if (action == 2) {
-          requested->attach_result = JNI_ENOMEM;
-        }
-        atomic_store_explicit(&requested->state,
-                              action == 2 ? FB_ATTACH_FAILED : FB_RUNNING,
-                              memory_order_release);
-        fb_event_notify(&requested->host_event);
-      }
     }
 
     for (int i = -1; i < fb_frame_capacity(&bridge.ctx[0]); i++) {
@@ -370,10 +366,6 @@ int main(void) {
   atomic_store(&mode, 1);
   gid = -1;
   JNIEnv *attached = (void *)(uintptr_t)1;
-  atomic_store(&fail_private, 1);
-  CHECK(fg_vm->AttachCurrentThread(&fg_vm, &attached, NULL) == JNI_ENOMEM &&
-        !attached && gid == -1 && atomic_load(&bridge.ctx[1].state) == FB_FREE);
-  atomic_store(&fail_private, 0);
   CHECK(fg_vm->AttachCurrentThread(&fg_vm, &attached, NULL) == JNI_ENOMEM &&
         !attached && gid == -1);
   atomic_store(&mode, 0);
@@ -389,7 +381,7 @@ int main(void) {
   atomic_store(&tls_scope, 0);
   atomic_store(&stop_server, 1);
   assert(!pthread_join(worker, NULL));
-  CHECK(owner_requests == 2 && !fb_owner_take(&bridge));
+  CHECK(domain_starts == 2);
   CHECK(!atomic_load(&bridge.live_local) && !atomic_load(&bridge.live_global));
   printf(
       "{\"result\":\"PASS\",\"checks\":%u,\"depth_recovery\":true,\"oom_"

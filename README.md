@@ -40,9 +40,7 @@ Prepare [Host signal routing](core/docs/en/SIGNAL_BOOTSTRAP.md) in the native ex
 loading the VM. Launchers maintain their JVM integration.
 
 Core maintains context switching, adoption patches and signal routing. The
-`runtime_bridge.h` startup API in android-jni defaults to same-thread execution.
-Embedders can explicitly select the worker backend for compatibility. It is
-in maintenance mode. Each project keeps its same-thread fixtures under
+`runtime_bridge.h` startup API in android-jni uses same-thread execution. Each project keeps its same-thread fixtures under
 `tests/same-thread/`, generated outputs under `build/tests/`, and reviewed
 historical captures under `tests/results/`. See
 [domain and signal boundaries](core/docs/en/DOMAINS.md) and

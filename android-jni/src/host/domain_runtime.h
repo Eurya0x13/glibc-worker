@@ -37,7 +37,6 @@ DOMAIN_INTERNAL int gw_domain_host_active(void);
 DOMAIN_INTERNAL int owner_command(struct jni_domain_context *, int operation);
 DOMAIN_INTERNAL int domain_owner_start(const char *, const char *,
                                        const char *);
-DOMAIN_INTERNAL void start_owner(char **arguments);
 
 #define REQUIRE(x)                                                        \
   do {                                                                    \

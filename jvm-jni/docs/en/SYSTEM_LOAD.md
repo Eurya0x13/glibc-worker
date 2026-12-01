@@ -4,10 +4,7 @@
 
 The tests use the production JVM adapter with `System.load` and
 `System.loadLibrary` to verify Guest module loading and unloading. The fixture
-defaults to same-thread. Set `GW_DOMAIN_MODE=worker` for a worker run. The runner
-checks the default, worker and domain selections and verifies that the default
-creates an adopted domain. Embedders supply an explicit JRE profile and choose
-the backend through the [runtime startup API](../../../android-jni/docs/en/RUNTIME.md).
+uses the calling thread for synchronous JNI. The runner verifies adoption with both default and explicit domain selection. Embedders supply an explicit JRE profile through the [runtime startup API](../../../android-jni/docs/en/RUNTIME.md).
 
 ## Implementation
 
@@ -49,8 +46,7 @@ Each run used CheckJNI, ended with zero active modules and closures, and
 balanced image opens and closes. The reviewed desktop artifact uses family 5.
 The Android artifact uses family 4. Both are JRE17.
 
-The fixture stops the Host bridge and restores VM hooks before joining the Guest
-worker. During same-thread shutdown, the calling thread's domain finishes and
+The fixture stops the Host bridge and restores VM hooks before stopping the Guest supervisor. During same-thread shutdown, the calling thread's domain finishes and
 the VM cleaning thread's idle binding stays mapped until process exit. The
 module and JNI closures unload according to the
 [runtime lifecycle contract](../../../android-jni/docs/en/LIFECYCLE.md).

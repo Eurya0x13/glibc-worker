@@ -16,11 +16,9 @@ does not establish app sandbox compatibility.
 `--ffi` selects GNU Guest libffi (`core/build/ffi-linux/<ABI>`), including on
 Android. The bionic Host archive under `ffi-android` is not a GNU service input.
 
-The positive default/worker cases reject two malformed bridge configurations
+The positive cases reject the retired backend and two malformed configurations
 before process ownership is claimed, verify `GW_HOST_NEW`, unchanged masks and
-relay ownership, then successfully start the actual runtime. Two additional
-`borrowed-relay` cases supply an already running Host dispatcher for each
-backend. Shutdown must leave borrowed dispatchers running and join owned ones;
+relay ownership, then successfully start the actual runtime. The `borrowed-relay` case supplies an already running Host dispatcher. Shutdown must leave borrowed dispatchers running and join owned ones;
 the external owner then stops its dispatcher before VM/router teardown.
 The `runtime-relay-lifecycle` observation is required for positive cases,
 including native recovery. Incompatible libc rejection must instead retain the
@@ -55,7 +53,7 @@ or `build/tests/guest-signal-unwind-android` in this project.
 Build and install android-jni with `-DGW_NATIVE_UNWIND_INTEGRATION=ON`. Run the
 consumer with `--native-unwind --nonlocal`; the runner links the opt-in core
 interposition target and builds a matching Guest service. Omitting `--nonlocal`
-checks ordinary same-thread calls, the worker backend and rejection of an
+checks ordinary same-thread calls and rejection of an
 ordinary libc without the adoption capability.
 
 For deterministic publication/cleanup interruptions, build the test SDK with

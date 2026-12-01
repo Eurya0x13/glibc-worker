@@ -26,7 +26,7 @@ Normal Host commands/Guest RPC start at 12 depths and grow by 16; 12 is not an e
 
 If ExceptionOccurred cannot allocate its token, preserve the existing exception. ExceptionCheck/Clear do not allocate reference slots. VM/thread StackOverflowError remains intact; neither unlimited recursion nor recovery from native stack exhaustion is promised.
 
-Private protocol v6 has stable dynamic directories, emergency RPC, per-context diagnostic addresses and owner lifecycle inbox. Rebuild/deploy Host and Guest together. Handshake checks structures, frames, initial capacities and page widths; v5 or older cannot mix. See [contexts and ownership](CONTEXTS_AND_OWNERSHIP.md).
+Private protocol v7 has stable dynamic directories, emergency RPC, and per-context diagnostic addresses. Rebuild/deploy Host and Guest together. Handshake checks structures, frames, initial capacities and page widths; v5 or older cannot mix. See [contexts and ownership](CONTEXTS_AND_OWNERSHIP.md).
 
 ## Rollback and ownership
 

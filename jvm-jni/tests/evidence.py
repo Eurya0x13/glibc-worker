@@ -11,6 +11,8 @@ import uuid
 ARTIFACTS = (
     "summary.json",
     "report.txt",
+    "native-report.txt",
+    "native-manifest.json",
     "report.json",
     "ready.json",
     "scheduling.json",

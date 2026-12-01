@@ -6,21 +6,19 @@
 
 启动配置带版本并要求显式输入：
 
-- backend：零选择同线程，`GW_EXECUTION_WORKER` 选择 worker。
+- backend：使用 `GW_EXECUTION_SAME_THREAD`（零）。其他值在启动前返回 `EINVAL`。
 - loader_path、library_path、service_path：由宿主部署的匹配 GNU runtime 和服务。
 - bridge：已有映像策略、JNI flags 和可选已注册 VM adapter。
 - signals：与已准备 Host 信号路由器匹配的不可变所有权契约。
 
-worker 后端进入兼容性维护模式。接入方可显式选择 `GW_EXECUTION_WORKER`，
-用于兼容既有环境或诊断对照。worker 继续接受正确性和兼容性修复，并保留 SDK
-回归覆盖。新增执行能力和性能优化面向默认的同线程后端。
+Host/Guest 私有传输协议版本为 24。部署时须一并替换 Host 和 Guest 服务。 Android x86_64 的普通信号路径使用 Linux 信号帧的公共字段。原生展开需要完整布局相同，遇到 bionic 与 glibc 的上下文布局差异时返回 `EPROTO`。
 
 启动器提供实际 JVM 线程上的 `JNIEnv`。加载 VM 前在原生主程序中完成
 [Host 启动期信号路由](../../../core/docs/zh/SIGNAL_BOOTSTRAP.md)。可选通道配好后，
 用 `gw_host_signal_contract_init()` 填充 `signals`。启动接口在准入 Guest 代码前
 校验 Host 注册和所有权契约。
 
-使用独立启动/生命周期线程，其上下文零服务 Guest 监督线程的控制通道。应用 native 调用在其他已附着 VM 线程上执行，按后端获得同线程收养域或 worker 绑定，保留已有 owner/control 模型。
+使用独立启动/生命周期线程，其上下文零服务 Guest 监督线程的控制通道。应用 native 调用在其他已附着 VM 线程上执行，各自获得同线程收养域。
 
 start 返回零或 errno。启动 GNU 代码前，Host 打开服务文件并核对 ELF note 中的
 私有传输版本，再通过 `/proc/self/fd` 将同一个已打开文件交给动态链接器。
@@ -111,9 +109,7 @@ python3 android-jni/tests/runtime-aliases.py --package "$GW_PACKAGE" \
   --helpers "$GW_PACKAGE/glibc-bridge-helpers.jar"
 ```
 
-低层 `full_host_start` API 仍供自备 worker 启动机制的宿主使用。
-
-`tests/runtime_sdk.py` 仅通过安装的 CMake 包和头构建消费者，检查默认/worker 选择、JNI 装载/回调/数组/TLS、生命周期与普通 libc 拒绝。依赖路径均由命令行显式提供；日志、清单与结构化结果在 android-jni/build/tests/runtime-sdk/。`tests/runtime_sdk_android.py` 使用显式审阅的 JRE 启动夹具/profile 在 ARM64 重复检查，并未把 VM 创建移入 android-jni；结果在 android-jni/build/tests/runtime-sdk-android/。
+`tests/runtime_sdk.py` 仅通过安装的 CMake 包和头构建消费者，检查默认同线程及旧后端拒绝、JNI 装载/回调/数组/TLS、生命周期与普通 libc 拒绝。依赖路径均由命令行显式提供；日志、清单与结构化结果在 android-jni/build/tests/runtime-sdk/。`tests/runtime_sdk_android.py` 使用显式审阅的 JRE 启动夹具/profile 在 ARM64 重复检查，并未把 VM 创建移入 android-jni；结果在 android-jni/build/tests/runtime-sdk-android/。
 
 关闭测试除 API 返回值外，还通过 `/proc/self/task` 检查监督线程实际的内核
 信号掩码与 futex 等待。生产运行时不依赖这些 `/proc` 观测。

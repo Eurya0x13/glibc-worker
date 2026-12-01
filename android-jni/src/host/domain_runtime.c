@@ -21,7 +21,7 @@ static _Thread_local int host_tls;
 
 #ifdef GW_DOMAIN_NONLOCAL
 int gw_domain_rpc_recoverable(void) {
-  return current && current->domain && current->abort_checkpoint;
+  return current && current->abort_checkpoint;
 }
 
 void gw_domain_rpc_enter(struct gw_domain_rpc_scope *scope) {
@@ -74,7 +74,7 @@ static void route_guest_jump(void) {
  * libc on a live dispatcher checkpoint and runs normal bridge cleanup. */
 void gw_domain_abort_call(struct fb_call *call, int sequence) {
   struct jni_domain_context *c = current;
-  REQUIRE(c && c->domain);
+  REQUIRE(c);
   if (atomic_load_explicit(&call->response, memory_order_acquire) == sequence) {
     return; /* Guest already retired this invocation. */
   }
@@ -134,7 +134,7 @@ int adoption_signal_check(struct signal_slot *slot) {
 }
 
 int gw_domain_host_active(void) {
-  return current && current->domain;
+  return current != NULL;
 }
 
 static int reject_damaged_router(struct fb_call *call, int sequence) {
@@ -377,9 +377,7 @@ int domain_owner_start(const char *loader, const char *libraries,
   session.handshake.required |= GW_DOMAIN_CAP_NATIVE_UNWIND;
   if (session.guest_notification) {
     session.handshake.required |= GW_DOMAIN_CAP_WORKER_ASYNC;
-    if (session.domain) {
-      session.handshake.required |= GW_DOMAIN_CAP_ADOPTED_ASYNC;
-    }
+    session.handshake.required |= GW_DOMAIN_CAP_ADOPTED_ASYNC;
   }
 #endif
   struct gw_bootstrap_image image;
@@ -448,10 +446,6 @@ int domain_owner_start(const char *loader, const char *libraries,
              : EPROTO;
 }
 
-void start_owner(char **arguments) {
-  REQUIRE(!domain_owner_start(arguments[1], arguments[2], arguments[3]));
-}
-
 /* Called only after fh_context has reserved its stable production slot. */
 int gw_domain_context_start(struct host_context *host) {
   struct fb_context *w = fb_context_at(gw_host_bridge, host->id);
@@ -459,24 +453,13 @@ int gw_domain_context_start(struct host_context *host) {
   if (injected) {
     atomic_fetch_add(&expected_errors, 1);
   }
-  if (injected && !session.domain) {
-    w->attach_result = JNI_ENOMEM;
-    atomic_store_explicit(&w->state, FB_ATTACH_FAILED, memory_order_release);
-    return 1;
-  }
-  if (!session.domain) {
-    return 0;
-  }
   struct jni_domain_context *c = calloc(1, sizeof *c);
   if (!c) {
-    w->attach_result = JNI_ENOMEM;
-    atomic_store_explicit(&w->state, FB_ATTACH_FAILED, memory_order_release);
-    return 1;
+    return JNI_ENOMEM;
   }
   REQUIRE(!current);
   current = c;
   c->id = host->id;
-  c->domain = 1;
   c->fail_allocate = injected;
   struct exchange *e = &c->exchange;
   e->swap = domain_swap;
@@ -528,8 +511,7 @@ int gw_domain_context_start(struct host_context *host) {
 #endif
   REQUIRE(atomic_load(&c->ready));
   atomic_fetch_add(&domains_created, 1);
-  atomic_store_explicit(&w->state, FB_RUNNING, memory_order_release);
-  return 1;
+  return JNI_OK;
 fail:
   if (current_signal) {
     signal_release(current_signal);
@@ -545,25 +527,23 @@ fail:
   }
   free(c);
   current = NULL;
-  w->attach_result = JNI_ENOMEM;
-  atomic_store_explicit(&w->state, FB_ATTACH_FAILED, memory_order_release);
-  return 1;
+  return JNI_ENOMEM;
 }
 
 int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
   if (!current) {
-    return 0;
+    return EINVAL;
   }
   struct jni_domain_context *c = current;
   REQUIRE(c->id == host->id);
   if (c->live_signals || c->abort_checkpoint || c->host_rpc || c->jump_record ||
       c->host_guard || c->jump_resume || c->guest_rpc_owner ||
       c->abort_resume) {
-    return -EBUSY;
+    return EBUSY;
   }
   int error = signal_prepare_release(current_signal, thread_exiting);
   if (error) {
-    return -error;
+    return error;
   }
   atomic_store(&c->stop, 1);
 #ifdef GW_DOMAIN_NONLOCAL
@@ -592,7 +572,5 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
   free(c);
   current = NULL;
   atomic_fetch_add(&domains_finished, 1);
-  atomic_store_explicit(&fb_context_at(gw_host_bridge, host->id)->state,
-                        FB_JOINED, memory_order_release);
-  return 1;
+  return 0;
 }

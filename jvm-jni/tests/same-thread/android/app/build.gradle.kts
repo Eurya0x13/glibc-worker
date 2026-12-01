@@ -16,7 +16,7 @@ android {
         versionCode = 1
         versionName = "0.1-test"
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters += providers.gradleProperty("fixtureAbi").getOrElse("arm64-v8a")
         }
     }
     compileOptions {

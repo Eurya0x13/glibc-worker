@@ -1,4 +1,4 @@
-"""Measure fresh-process native HotSpot worker-domain pairs in one installed APK."""
+"""Measure fresh-process native HotSpot bionic JNI and same-thread JNI pairs in one installed APK."""
 
 import argparse
 import datetime
@@ -43,18 +43,18 @@ def analyze(runs):
                     for r in runs
                     if r["threads"] == threads and r["pair"] == pair
                 }
-                if "worker" not in group or "domain" not in group:
+                if "direct" not in group or "domain" not in group:
                     continue
-                worker, domain = group["worker"], group["domain"]
+                direct, domain = group["direct"], group["domain"]
                 pairs.append(
                     {
                         "pair": pair,
                         **{
                             key: {
-                                "worker": worker[key],
+                                "direct": direct[key],
                                 "domain": domain[key],
-                                "reduction_pct": 100
-                                * (1 - domain[key] / worker[key]),
+                                "overhead_pct": 100
+                                * (domain[key] / direct[key] - 1),
                             }
                             for key in (
                                 "batch_median_ns_per_call",
@@ -75,28 +75,18 @@ def analyze(runs):
                 "wall_ns_per_call",
             ):
                 row[key] = {
-                    "worker": statistics.median(
-                        p[key]["worker"] for p in pairs
+                    "direct": statistics.median(
+                        p[key]["direct"] for p in pairs
                     ),
                     "domain": statistics.median(
                         p[key]["domain"] for p in pairs
                     ),
-                    "paired_median_reduction_pct": statistics.median(
-                        p[key]["reduction_pct"] for p in pairs
+                    "paired_median_overhead_pct": statistics.median(
+                        p[key]["overhead_pct"] for p in pairs
                     ),
                     "domain_lower_pairs": sum(
-                        p[key]["domain"] < p[key]["worker"] for p in pairs
+                        p[key]["domain"] < p[key]["direct"] for p in pairs
                     ),
-                }
-            direct = [
-                r["cases"][case]
-                for r in runs
-                if r["threads"] == threads and r["backend"] == "direct"
-            ]
-            if direct:
-                row["direct_reference"] = {
-                    key: statistics.median(d[key] for d in direct)
-                    for key in direct[0]
                 }
             summary.append(row)
     return summary
@@ -124,7 +114,8 @@ def main():
     output.mkdir(parents=True)
     apk = (
         ROOT
-        / "jvm-jni/build/tests/same-thread/android-app/outputs/apk/debug/app-debug.apk"
+        / "jvm-jni/build/tests/same-thread"
+        / f"smoke-{manifest['abi']}.apk"
     )
     metadata = {
         "native": manifest,
@@ -306,15 +297,11 @@ def main():
         time.sleep(2)
 
     for threads in args.threads:
-        run("direct", threads, 0)
         for pair in range(1, args.pairs + 1):
             for backend in (
-                ["worker", "domain"] if pair % 2 else ["domain", "worker"]
+                ["direct", "domain"] if pair % 2 else ["domain", "direct"]
             ):
                 run(backend, threads, pair)
-            if pair == max(1, args.pairs // 2):
-                run("direct", threads, pair)
-        run("direct", threads, args.pairs + 1)
     shell("am", "force-stop", PACKAGE)
     print("COMPLETE", output, flush=True)
 

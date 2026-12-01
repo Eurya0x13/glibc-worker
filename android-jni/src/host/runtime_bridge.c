@@ -18,9 +18,7 @@ static int start_runtime(JNIEnv *env, const struct gw_host_runtime_config *c) {
       (c->version == GW_HOST_RUNTIME_CONFIG_V1 && c->reserved) ||
       !c->loader_path || !*c->loader_path || !c->library_path ||
       !*c->library_path || !c->service_path || !*c->service_path ||
-      !c->bridge ||
-      (c->backend != GW_EXECUTION_SAME_THREAD &&
-       c->backend != GW_EXECUTION_WORKER)) {
+      !c->bridge || c->backend != GW_EXECUTION_SAME_THREAD) {
     return EINVAL;
   }
 
@@ -36,8 +34,7 @@ static int start_runtime(JNIEnv *env, const struct gw_host_runtime_config *c) {
       return EINVAL;
     }
 #ifdef GW_DOMAIN_NONLOCAL
-    if (c->backend == GW_EXECUTION_SAME_THREAD &&
-        (!signal_router_fault_notifications() || !gw_nonlocal_ready())) {
+    if (!signal_router_fault_notifications() || !gw_nonlocal_ready()) {
       return ENOTSUP;
     }
 #else
@@ -60,7 +57,7 @@ static int start_runtime(JNIEnv *env, const struct gw_host_runtime_config *c) {
 
   size_t signal_page_size = 0;
 #ifdef GW_DOMAIN_NONLOCAL
-  if (c->backend == GW_EXECUTION_SAME_THREAD && c->guest_notification) {
+  if (c->guest_notification) {
     long page = sysconf(_SC_PAGESIZE);
     if (page <= 0 || page > 65536 || (65536 % page)) {
       return ENOTSUP;
@@ -77,7 +74,6 @@ static int start_runtime(JNIEnv *env, const struct gw_host_runtime_config *c) {
   owned_runtime = 1;
 
   session.shared.magic = MAGIC;
-  session.domain = c->backend == GW_EXECUTION_SAME_THREAD;
   session.guest_notification = (int)c->guest_notification;
   session.reserved_signals = c->signals->host_reserved;
   session.note_guest = signal_note_guest_thread;
@@ -98,16 +94,15 @@ static int start_runtime(JNIEnv *env, const struct gw_host_runtime_config *c) {
     owned_relay = !error;
   }
 #ifdef GW_DOMAIN_NONLOCAL
-  if (!error && session.domain) {
+  if (!error) {
     error = signal_router_route_host_setxid();
   }
   if (!error) {
     error = signal_router_guest_faults();
   }
   if (!error && session.guest_notification) {
-    error = signal_guest_kernel_notify_enable(
-        session.guest_notification,
-        session.domain ? gw_domain_signal_notification : NULL);
+    error = signal_guest_kernel_notify_enable(session.guest_notification,
+                                              gw_domain_signal_notification);
   }
 #endif
 

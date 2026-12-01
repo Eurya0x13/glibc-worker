@@ -2,6 +2,8 @@
 
 [English](../en/PAYLOAD_LATENCY.md) | [简体中文](../zh/PAYLOAD_LATENCY.md)
 
+双线程后端的历史测量。下列命令对应[旧版测试工具](https://github.com/Eurya0x13/glibc-worker/tree/bf6e6cea97c037c23b0295f23ecdb7d765e448da).
+
 ## 对照范围
 
 同一个 Android/JRE 测试应用内，A 为普通 bionic JNI，B 为 GNU worker；同源 C 夹具分别编译。覆盖指针加长度、DirectBuffer 地址查询、memcpy、GetByteArrayRegion 和 Get/ReleaseByteArrayElements。指针控制项不读取声明长度的全部数据，复制项才触达内容。

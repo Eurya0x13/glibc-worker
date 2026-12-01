@@ -43,12 +43,10 @@ AUTO 分类损坏或不支持的 ELF 返回 IMAGE，分类器资源上限返回 
 
 ## 启动和停止顺序
 
-1. 准备目标真实 VM、可见的 `BridgeTypes`/`GuestImages` 辅助类及共享协议区。
-2. 若需要 VM 私有装载钩子，先注册 `gw_jni_vm_adapter_v1`，再在配置中请求 `GW_HOST_VM_ADAPTER`。
-3. 在目标 VM 的有效 JNI 线程调用 `full_host_start`，显式传入目录、映像策略和 flags。
-4. 使用匹配的 GNU loader/libc 启动 Guest 线程域，等待 `full_guest_start` 和 RPC 服务可用，再调用 `full_host_ready`。
-5. 开放模组加载。ready 前的 GNU 操作返回 NOT_READY；普通 bionic 操作仍可按原平台规则处理。
-6. 关闭所有 Guest 模块后调用 `full_host_shutdown`，停止后端、恢复可选适配器、释放 Host helper 与引用缓存；宿主随后确认 raw thread 退出，Guest pthread 由 Guest 自己 join。
+1. 在目标 VM 启动前初始化 Host 信号路由。
+2. 使 VM 可访问 Java 辅助类并注册所需 VM 适配器。
+3. 在生命周期线程上向 `gw_host_runtime_start` 传入目标 VM 的环境、映像策略、信号契约以及匹配的 GNU runtime。
+4. 启动成功后准入模块。关闭模块并等待调用退出，再由生命周期线程调用 `gw_host_runtime_shutdown`。
 
 加载中、活动中或关闭中的模块会阻止停止。native 跳板、查找和注册发布持有当前 Host 线程的执行 scope；同步重入时记录全部祖先模块及递归次数，正常返回和异常展开都配对归还。从回调关闭当前线程仍持有的任意祖先模块返回 BUSY，且不进入 CLOSING。当前最内层 module 字段只表示调用归属，不替代执行借用记录。
 
@@ -72,7 +70,7 @@ AUTO 分类损坏或不支持的 ELF 返回 IMAGE，分类器资源上限返回 
 
 桥实现 JNI1.6 基础表及 GetModule，最高声明 JNI10。Host 启动时取真实 VM 的 GetVersion，与桥上限协商；在空闲启动槽 10..12 中交换能力并等待 Guest 确认。未确认的 Guest 不能 ready，Host 与 Guest 必须成套部署，即使关闭诊断和通知过滤也不能跳过此握手。
 
-私有装载协议版本为 6：在同一空闲启动槽的 13..23 项确认协议、共享结构与调用帧大小、初始上下文/帧容量、页宽及固定模块上限 64，确认后才激活 loader。v6 增加 owner 生命周期待办字段，保留动态目录和独立应急 RPC，不能混装 v5 或更早版本，也不能混装布局/配置不匹配的 Host/Guest。
+私有装载协议版本为 7：在同一空闲启动槽的 13..23 项确认协议、共享结构与调用帧大小、初始上下文/帧容量、页宽及固定模块上限 64，确认后才激活 loader。Host 和 Guest 必须一起部署匹配的 v7 制品。
 
 Guest GetVersion 返回协商值，GetEnv 和 AttachCurrentThread 拒绝更高或未知的版本并清空输出指针。JNI_OnLoad 的返回值也在提交装载前按同一能力检查，失败走正常回滚。JRE8 宿主最高 JNI1.8，较新 Host 最高 JNI10；这不限制宿主 Java 字节码版本，但不提供 JNI19 及以后新增槽位。
 

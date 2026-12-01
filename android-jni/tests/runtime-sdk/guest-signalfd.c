@@ -676,12 +676,6 @@ jint sdk_guest_descriptor_probe(JNIEnv *env, jclass cls, jint op, jint value) {
     case SDK_FD_SHARED:
       assert(!sigqueue(getpid(), OTHER, (union sigval){.sival_int = value}));
       return 0;
-    case SDK_FD_DRAIN_DIRECTED: {
-      struct signalfd_siginfo packet;
-      assert(read(value, &packet, sizeof packet) == sizeof packet);
-      check_packet(&packet, PACKET, 511);
-      return 0;
-    }
     case SDK_FD_FINISH:
       return pthread_sigmask(SIG_SETMASK, &host_fd_inherited, NULL);
     case SDK_FD_JOB_HANDLER: {

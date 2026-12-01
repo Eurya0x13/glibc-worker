@@ -31,7 +31,7 @@ profile API、六个接口族、构建配置及停止条件见 [适配器接入]
 从工作区根目录运行：
 
 ```sh
-GW_ABI=arm64-v8a jvm-jni/tests/android/gradlew -p jvm-jni/tests/android :app:assembleDebug
+jvm-jni/tests/smoke/run.sh --abi arm64-v8a --build-only
 jvm-jni/tests/smoke/run.sh --device SERIAL
 jvm-jni/tests/coverage/run.sh --device SERIAL
 ```

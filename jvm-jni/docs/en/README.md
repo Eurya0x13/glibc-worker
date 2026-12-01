@@ -33,7 +33,7 @@ This project's `tests/` owns the Android/JRE test application, artifact configur
 From the workspace root:
 
 ```sh
-GW_ABI=arm64-v8a jvm-jni/tests/android/gradlew -p jvm-jni/tests/android :app:assembleDebug
+jvm-jni/tests/smoke/run.sh --abi arm64-v8a --build-only
 jvm-jni/tests/smoke/run.sh --device SERIAL
 jvm-jni/tests/coverage/run.sh --device SERIAL
 ```

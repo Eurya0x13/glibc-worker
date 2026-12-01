@@ -42,7 +42,7 @@ android-jni 的 Host 资源存储固定使用 Zig 0.16.0，构建机器必须提
 - x86_64 Android SDK 构建完成后，Linux 运行 ASan/UBSan 下的 JNI 资源与失败夹具、GNU
   信号及 SONAME 测试，以及跨两套 libc 的真实 JNI 和 `System.load` 套件。
 - Android API 36 x86_64 模拟器使用固定的 Pojav JRE 17 执行应用冒烟和覆盖测试。
-  测试脚本校验已安装 APK 的散列，用 `--direct` 通过 ADB 启动各组，并上传报告和
+  测试脚本校验已安装 APK 的散列，通过 ADB 启动各组已构建的 APK，并上传报告和
   logcat。Android ARM64 的运行验证仍需真机。
 
 Android 构建任务交叉编译 arm64-v8a 和 x86_64，并验证 C/C++ 调用方能链接到迁移后的

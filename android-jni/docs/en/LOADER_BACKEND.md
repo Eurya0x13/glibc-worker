@@ -43,12 +43,10 @@ Paths/symbols/descriptors are borrowed per call. Descriptors permit 32 arguments
 
 ## Startup and shutdown
 
-1. Prepare the real VM, visible BridgeTypes/GuestImages helpers and shared protocol region.
-2. If needed, register gw_jni_vm_adapter_v1 before requesting GW_HOST_VM_ADAPTER.
-3. Call full_host_start on a valid target-VM JNI thread with explicit directories, image policy and flags.
-4. Start Guest with matching loader/libc; wait for full_guest_start/RPC service, then call full_host_ready.
-5. Admit module loads. GNU operations before ready return NOT_READY; ordinary bionic operations retain platform behavior.
-6. Close every Guest module, then full_host_shutdown stops the backend, restores optional hooks and releases Host helpers/reference caches. The embedder confirms raw thread exit; Guest joins its own pthreads.
+1. Bootstrap the Host signal router before starting the target VM.
+2. Make the Java helpers visible and register any required VM adapter.
+3. Call `gw_host_runtime_start` on the lifecycle thread with the target VM environment, image policy, signal contract and matching GNU runtime.
+4. Admit module loads after startup succeeds. Close the modules and quiesce calls before calling `gw_host_runtime_shutdown` on the lifecycle thread.
 
 Loading/live/closing modules block stop. Native trampolines, find and registration publication hold thread-owned scopes recording all ancestors and recursion, including synchronous callbacks. Returns and exception unwinds release them. Closing a held ancestor returns BUSY before CLOSING. Innermost module metadata is not complete borrow history.
 
@@ -71,7 +69,7 @@ This does not replace synchronization of cached entries/background threads or gu
 
 The bridge implements the JNI1.6 base table plus GetModule and advertises at most JNI10. Startup negotiates real VM GetVersion against that cap using idle slots 10..12 and Guest acknowledgement. No ready without acknowledgement; matched Host/Guest deployment is required even with profiling/filtering disabled.
 
-Private loader protocol v6 uses idle slots 13..23 for protocol/layout sizes, initial context/frame capacity, page width and fixed module cap 64 before activation. v6 adds owner inbox fields while retaining dynamic directories/emergency RPC; v5/older or mismatched configurations cannot mix.
+Private loader protocol v7 uses idle slots 13..23 for protocol/layout sizes, initial context/frame capacity, page width and fixed module cap 64 before activation. Deploy the matching v7 Host and Guest together.
 
 Guest GetVersion returns the negotiated version. GetEnv/AttachCurrentThread reject higher/unknown versions and clear outputs; JNI_OnLoad is checked before commit and rolls back normally on rejection. JRE8 advertises at most JNI1.8; newer hosts at most JNI10. This does not limit Java bytecode versions, but JNI19+ new slots are not provided.
 

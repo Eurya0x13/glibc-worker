@@ -73,9 +73,8 @@ python3 android-jni/tests/bindings.py
 python3 android-jni/tests/resources.py
 
 # Android：默认构建即使用 Zig
-GW_ABI=arm64-v8a \
-  jvm-jni/tests/android/gradlew -p jvm-jni/tests/android :app:assembleDebug
-jvm-jni/tests/coverage/run.sh --device SERIAL --reuse-apk --apk APK --output OUTPUT
+jvm-jni/tests/coverage/run.sh --abi arm64-v8a --build-only
+jvm-jni/tests/coverage/run.sh --device SERIAL --reuse-apk --output OUTPUT
 ```
 
 桌面测试允许显式指定安装的 core/dlopen 头文件及 JDK。C/JNI 测试使用 ASan/UBSan，Zig 对象使用 ReleaseSafe，不宣称 Zig 对象经过 ASan 全量插桩。

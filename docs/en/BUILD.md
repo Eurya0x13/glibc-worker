@@ -45,7 +45,7 @@ with the required static JNI target. See the [bootstrap guide](../../core/docs/e
   `System.load` suites across both libc domains.
 - An Android API 36 x86_64 emulator runs the application smoke and coverage
   suites with the pinned Pojav JRE 17. The runner validates the installed APK
-  hash and starts each test group with `--direct` through ADB. It uploads the
+  hash and starts each test group through ADB using its prepared APK. It uploads the
   reports and logcat. Android ARM64 execution still requires a device.
 
 The Android build jobs cross-compile arm64-v8a and x86_64 and link relocated

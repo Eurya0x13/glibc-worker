@@ -1,4 +1,4 @@
-"""Validate production JNI paths, then optionally collect alternating paired runs."""
+"""Validate production JNI paths, then optionally collect same-thread benchmark samples."""
 
 import argparse
 import datetime
@@ -17,11 +17,11 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--build", type=Path, required=True)
 parser.add_argument("--jdk", type=Path, required=True)
 parser.add_argument("--serial")
-parser.add_argument("--pairs", type=int, default=0)
+parser.add_argument("--runs", type=int, default=0)
 parser.add_argument("--threads", type=int, choices=[1, 8], default=1)
 args = parser.parse_args()
-if args.pairs < 0:
-    parser.error("--pairs must be nonnegative")
+if args.runs < 0:
+    parser.error("--runs must be nonnegative")
 build = args.build.resolve()
 manifest = json.loads((build / "manifest.json").read_text())
 for name, digest in manifest["sha256"].items():
@@ -46,8 +46,10 @@ if android:
     payload.mkdir(exist_ok=True)
     home = payload / "jre"
     (home / "lib/server").mkdir(parents=True, exist_ok=True)
-    assets = root / "jvm-jni/build/tests/android/assets/android-jre"
-    libs = root / "jvm-jni/build/tests/android/jniLibs/arm64-v8a"
+    assets = Path(manifest["jre_build"]) / "tests/android/assets/android-jre"
+    libs = (
+        Path(manifest["jre_build"]) / "tests/android/jniLibs" / manifest["abi"]
+    )
     for item in ["release", "conf", "lib/modules", "lib/tzdb.dat"]:
         if (assets / item).is_dir():
             shutil.copytree(assets / item, home / item, dirs_exist_ok=True)
@@ -254,10 +256,7 @@ def run(mode, threads, measure, label, fatal=False, reject=False):
             or coverage[0]["contexts"] < 48
             or coverage[0]["sr_deliveries"] <= 0
             or coverage[0]["domains_created"] != coverage[0]["domains_finished"]
-            or (
-                mode == "domain"
-                and coverage[0]["domains_created"] < 98 + threads
-            )
+            or coverage[0]["domains_created"] < 98 + threads
             or contracts
             != [
                 {
@@ -299,71 +298,47 @@ results = {
     "compatibility": [],
     "fatal_error": [],
     "backend_selection": [],
-    "pairs": [],
-    "production_ready": False,
+    "runs": [],
 }
 (evidence / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 results["backend_selection"] = [
     run(None, 8, False, "compat-default-8"),
+    run("worker", 1, False, "reject-retired-worker", reject=True),
     run("", 1, False, "reject-empty", reject=True),
     run("invalid", 1, False, "reject-invalid", reject=True),
 ]
 for threads in [1, 8]:
-    for mode in ["worker", "domain"]:
-        results["compatibility"].append(
-            run(mode, threads, False, f"compat-{mode}-{threads}")
-        )
-(evidence / "compatibility.json").write_text(
-    json.dumps(results, indent=2) + "\n"
-)
-for mode in ["worker", "domain"]:
-    results["fatal_error"].append(
-        run(mode, 1, False, f"fatal-{mode}", fatal=True)
+    results["compatibility"].append(
+        run("domain", threads, False, f"compat-domain-{threads}")
     )
+results["fatal_error"].append(
+    run("domain", 1, False, "fatal-domain", fatal=True)
+)
 (evidence / "compatibility.json").write_text(
     json.dumps(results, indent=2) + "\n"
 )
-for pair in range(args.pairs):
-    modes = ["worker", "domain"] if pair % 2 == 0 else ["domain", "worker"]
-    row = {"pair": pair, "order": modes}
-    for mode in modes:
-        row[mode] = run(mode, args.threads, True, f"pair-{pair:02}-{mode}")
-    a = {
-        (r["thread"], r["case"]): r["checksum"]
-        for r in row["worker"]["samples"]
-    }
-    b = {
-        (r["thread"], r["case"]): r["checksum"]
-        for r in row["domain"]["samples"]
-    }
-    if a != b:
-        raise SystemExit("Backend output mismatch")
-    results["pairs"].append(row)
-    (evidence / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+checksums = None
+for repeat in range(args.runs):
+    row = run("domain", args.threads, True, f"domain-{repeat:02}")
+    observed = {(r["thread"], r["case"]): r["checksum"] for r in row["samples"]}
+    if checksums is not None and observed != checksums:
+        raise SystemExit("Benchmark output mismatch")
+    checksums = observed
+    results["runs"].append(row)
+(evidence / "results.json").write_text(json.dumps(results, indent=2) + "\n")
 summary = {}
 for case in ["scalar", "callback", "nested4", "array128", "array65536"]:
-    values = {mode: [] for mode in ["worker", "domain"]}
-    for pair in results["pairs"]:
-        for mode, medians in values.items():
-            samples = [
-                ns / row["iterations"]
-                for row in pair[mode]["samples"]
-                if row["case"] == case
-                for ns in row["batch_ns"]
-            ]
-            medians.append(statistics.median(samples))
-    if values["worker"]:
-        ratios = [
-            b / a
-            for a, b in zip(values["worker"], values["domain"], strict=True)
-        ]
-        summary[case] = {
-            "worker_ns_per_call": statistics.median(values["worker"]),
-            "domain_ns_per_call": statistics.median(values["domain"]),
-            "paired_ratio_median": statistics.median(ratios),
-            "paired_ratios": ratios,
-            "faster_pairs": sum(r < 1 for r in ratios),
-        }
+    medians = [
+        statistics.median(
+            ns / row["iterations"]
+            for row in run["samples"]
+            if row["case"] == case
+            for ns in row["batch_ns"]
+        )
+        for run in results["runs"]
+    ]
+    if medians:
+        summary[case] = {"domain_ns_per_call": statistics.median(medians)}
 (evidence / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 print(json.dumps(summary, indent=2))
 print(evidence)

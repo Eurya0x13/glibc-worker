@@ -219,8 +219,6 @@ jobs:
           for suite in array_cache audit bindings context_pages failures lifecycle resources; do
             python3 "android-jni/tests/$suite.py" || failed=1
           done
-          python3 android-jni/tests/owner_work.py \
-            --output android-jni/build/owner-work-tests || failed=1
           exit "$failed"
       - name: Test GNU runtime and packaged SONAME aliases on Linux
         if: ${{ !cancelled() && steps.linux-runtime.outcome == 'success' }}
@@ -279,8 +277,8 @@ jobs:
           "$ANDROID_HOME/platform-tools/adb" version
           printf '%s\n' "$sdk_tools" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
-          jvm-jni/tests/android/gradlew -p jvm-jni/tests/android --no-daemon \
-            --max-workers=2 --console=plain :app:assembleDebug
+          jvm-jni/tests/smoke/run.sh --abi "$GW_ABI" --build-only
+          jvm-jni/tests/coverage/run.sh --abi "$GW_ABI" --build-only
           python3 jvm-jni/tests/scripts/test-jre-artifacts.py
       - name: Test Android smoke and coverage in an emulator
         if: ${{ !cancelled() && steps.android-test-app.outcome == 'success' }}
@@ -330,9 +328,9 @@ jobs:
             sleep 2
           done
           adb -s "$serial" shell wm dismiss-keyguard
-          jvm-jni/tests/smoke/run.sh --device "$serial" --reuse-apk --direct \
+          jvm-jni/tests/smoke/run.sh --device "$serial" --reuse-apk \
             --timeout 240 --output "$results/smoke"
-          jvm-jni/tests/coverage/run.sh --device "$serial" --reuse-apk --direct \
+          jvm-jni/tests/coverage/run.sh --device "$serial" --reuse-apk \
             --timeout 420 --output "$results/coverage"
       - name: Upload Android test reports
         if: ${{ !cancelled() && matrix.abi == 'x86_64' }}

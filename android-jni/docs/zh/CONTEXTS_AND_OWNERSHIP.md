@@ -6,7 +6,7 @@
 
 ## 线程绑定和容量
 
-Host 线程首次进入桥时绑定独立上下文及 Guest worker，保持到线程退出；Guest 自建线程 AttachCurrentThread 时绑定独立上下文及 Host JNI helper，DetachCurrentThread 后由控制线程回收。上下文保持线程的 JNI/TLS 身份，不会在每次调用结束后移交给无关线程。Host 来源线程不能通过 Guest DetachCurrentThread 分离。
+Host 线程首次进入桥时绑定独立上下文及收养的 Guest 域，保持到线程退出；Guest 自建线程 AttachCurrentThread 时绑定独立上下文及 Host JNI helper，DetachCurrentThread 后由控制线程回收。上下文保持线程的 JNI/TLS 身份，不会在每次调用结束后移交给无关线程。Host 来源线程不能通过 Guest DetachCurrentThread 分离。
 
 `GW_CONTEXTS` 是初始内联容量，默认 16，构建时可设 2..256；包含 owner 上下文。Host 调用线程和 Guest 附着线程共享同一动态目录。没有空闲项时按 16 项增长，双方以 CAS 竞争单个 FREE 槽，不会等待其他线程归还旧槽来满足新的附着。退出、detach 或启动失败安全完成后，槽可复用；容量保留。
 
@@ -22,15 +22,7 @@ Host 线程首次进入桥时绑定独立上下文及 Guest worker，保持到�
 
 初始容量并非资源预算：每个绑定上下文还需要线程栈、VM 附着和私有状态。增长可能受操作系统和 VM 限制而失败。上下文复用不重置事件 epoch，也不丢弃已经发布的帧目录；关闭和永久隔离均不意味着可安全撤销任意在途工作。
 
-Guest owner 的 `fg_pump` 不扫描上下文容量。Host 发布 `FB_HOST_REQUEST`、Guest worker 发布 `FB_DEAD` 后，把稳定上下文索引投递到共享待办入口并通知 owner。无待办的常规泵送只读入口一次，创建/回收成本按本批有变化的上下文计；单次处理有限快照，之后继续 owner 自己的命令，不持续追赶新投递。
-
-待办是多生产者、单 owner 消费的索引栈。节点字段内嵌于稳定上下文，零为入口哨兵，不分配事件对象，也不把引用池换成链表。一个上下文最多挂入一次，重复投递合并；其 release RMW 仍发布最新状态。owner 先摘取批次、保存下一索引，再 acquire-clear 挂入标志，最后检查状态。清除之前的更新由该 acquire 观察；清除之后的更新重新入栈并通知，因此不能把合并投递写成普通 load 后提前返回。保存 next 前不能允许重投，重置可复用字段也不能清除待办标志或 next。只有 owner 消费，生产者只前插、不读取旧入口节点，因此入口索引复用不会产生删除节点时的 ABA 问题。
-
-这不是 FIFO 事件日志：不同上下文没有跨线程排序保证，处理的是最新生命周期状态。单个上下文的创建、退出和复用仍由原有 `FB_HOST_REQUEST → FB_RUNNING → FB_DEAD → FB_JOINED → FB_FREE` 协议约束；启动失败仍反馈 `FB_ATTACH_FAILED`。在状态发布与投递之间暂停的生产者会延后该通知，未增加 deadline 或取消保证。
-
-领取空闲上下文、Host 控制线程以及一次性关闭/诊断仍有容量扫描，本轮没有改动这些路径或 8 线程等待策略。普通 Host 工作线程的已绑定调用本来就不执行 owner 维护；其基准不能代替 owner 测量。
-
-私有协议为 v6，新增 owner 待办字段。启动握手检查共享区、上下文/RPC/call 的布局大小、初始上下文和帧容量、叶页宽度及模块上限。Host/Guest 必须成套重编部署，不能混用 v5 或更早版本。诊断 handoff 明细只采样前 12 层，较深调用继续执行并计入其他统计；该诊断窗口不是执行深度上限。
+Host 来源的上下文在收养成功后从预留转为运行。载体释放域后，上下文槽才能重新使用。Guest 自建线程通过 Host 控制线程附着，双方完成清理后归还槽。
 
 ## 类注册与交接
 
@@ -58,7 +50,6 @@ Guest owner 的 `fg_pump` 不扫描上下文容量。Host 发布 `FB_HOST_REQUES
 ## 验证入口
 
 - `python3 android-jni/tests/context_pages.py`：ASan/UBSan 的并发领取、稳定地址、96 层帧、页分配失败与恢复。
-- `python3 android-jni/tests/owner_work.py --output PATH`：生产 `fg_pump` 的真实 pthread 创建/回收、失败恢复与复用；32 生产者投递、合并和等待通知；将 4096 容量的扩展上下文页设为 `PROT_NONE` 后验证无待办泵送不访问它们。默认 ASan/UBSan，`--sanitizer thread` 改用 TSan。native 执行器是空替身，不证明 JNI 业务行为。
 - 同一入口加 `--baseline-ref COMMIT`：固定夹具、C `-O1`，16/256/1024/4096 历史容量下各 1 轮预热和 10 轮测量，十对平衡 A/B，每个容量新进程。`--android-ndk PATH --ffi-include PATH --device SERIAL` 在真机 shell UID 下运行 standalone bionic 构建，并保留热状态。记录的是生产泵送代码的批次平均 CPU 成本，不是 GNU Guest 完整 TLS/JNI/RPC 往返延迟，不能外推游戏收益。
 - 已保留的 owner 十对 A/B、源码散列和回归证据见 [owner-inbox-arm64.json](../../tests/results/owner-inbox-arm64.json)。
 - `tests/failures.py`：生产 Host/Guest RPC 的分配失败、应急异常处理、私有记录/TLS/worker 失败及恢复，VM/worker 使用替身。

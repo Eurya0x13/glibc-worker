@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -14,6 +15,18 @@
 #include "dlopen_backend.h"
 
 static int mode, created, deleted;
+
+int gw_domain_context_start(struct host_context *ctx) {
+  (void)ctx;
+  abort();
+}
+
+int gw_domain_context_stop(struct host_context *ctx, int exiting) {
+  (void)ctx;
+  (void)exiting;
+  abort();
+}
+
 static JavaVM target_vm;
 static struct shared startup;
 static const char startup_path[] = "unused";
@@ -258,7 +271,7 @@ static void run_case(void) {
         atomic_store(&gw_host_bridge->ctx[1].origin, 1);
         assert(full_host_shutdown() == JNI_ERR);
         atomic_store(&gw_host_bridge->ctx[1].origin, 0);
-        atomic_store(&gw_host_bridge->ctx[1].state, FB_JOINED);
+        atomic_store(&gw_host_bridge->ctx[1].state, FB_RESERVED);
         assert(full_host_shutdown() == JNI_ERR);
         atomic_store(&gw_host_bridge->ctx[1].state, FB_RUNNING);
         gw_host_current->depth = 1;

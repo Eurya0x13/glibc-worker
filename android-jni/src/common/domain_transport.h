@@ -12,22 +12,8 @@
 #include <unistd.h>
 #include <ucontext.h>
 
-/* Selection for adoption-enabled entrypoints only. Normal installed SDK builds
- * have their own lifecycle and do not consume this experiment's environment.
- * Missing selection means same-thread; worker is an explicit compatibility
- * choice. Reject typos instead of quietly changing the execution contract. */
-static inline int jni_domain_select(const char *mode) {
-  if (!mode || !strcmp(mode, "domain")) {
-    return 1;
-  }
-  if (!strcmp(mode, "worker")) {
-    return 0;
-  }
-  return -1;
-}
-
 #define GW_DOMAIN_TRANSPORT_MAGIC UINT64_C(0x4757444f4d41494e)
-#define GW_DOMAIN_TRANSPORT_VERSION 23u
+#define GW_DOMAIN_TRANSPORT_VERSION 24u
 #define GW_DOMAIN_NOTE_OWNER "GWC"
 #define GW_DOMAIN_NOTE_TYPE UINT32_C(0x47574401)
 #define GW_DOMAIN_LIBC_CAPABILITIES UINT64_C(0x4757440100000012)
@@ -49,6 +35,34 @@ struct jni_domain_handshake {
   uint64_t required, accepted;
 };
 
+/* The ordinary x86-64 signal path uses the Linux frame prefix and the
+ * fpregs pointer in mcontext. Bionic and glibc append different private FP
+ * storage after the kernel's 64-bit signal mask. Native unwind can expose a
+ * complete saved context and therefore still requires a matching layout. */
+static inline int gw_domain_ucontext_compatible(
+    const struct jni_domain_handshake *hello) {
+  if (hello->sigmask_offset != offsetof(ucontext_t, uc_sigmask) ||
+      hello->mcontext_offset != offsetof(ucontext_t, uc_mcontext)) {
+    return 0;
+  }
+#if defined(__x86_64__)
+  _Static_assert(offsetof(ucontext_t, uc_stack) == 16 &&
+                     offsetof(ucontext_t, uc_mcontext) == 40 &&
+                     offsetof(mcontext_t, gregs) == 0 &&
+                     offsetof(mcontext_t, fpregs) == 184 &&
+                     sizeof(mcontext_t) == 256 &&
+                     offsetof(ucontext_t, uc_sigmask) == 296,
+                 "Linux x86-64 signal frame prefix");
+#ifndef GW_DOMAIN_NONLOCAL
+  if (!(hello->required & GW_DOMAIN_CAP_NATIVE_UNWIND)) {
+    return hello->ucontext_size >=
+           offsetof(ucontext_t, uc_sigmask) + sizeof(uint64_t);
+  }
+#endif
+#endif
+  return hello->ucontext_size == sizeof(ucontext_t);
+}
+
 enum {
   JNI_DOMAIN_ALLOC = 1,
   JNI_DOMAIN_FREE,
@@ -63,7 +77,6 @@ struct jni_domain_context {
   void *token;
   _Atomic int stop, ready;
   int id;
-  int domain;
   int fail_allocate;
   void *abort_checkpoint;
   struct fb_call *abort_call;
@@ -111,7 +124,6 @@ struct jni_domain_session {
   struct jni_domain_context *context;
   _Atomic int request, response, ready;
   int operation, error;
-  int domain;
   int guest_notification;
   uint64_t reserved_signals;
   uint64_t guest_virtual_signals;

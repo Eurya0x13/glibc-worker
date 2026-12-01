@@ -8,6 +8,13 @@
 #include "jni_capabilities.h"
 #pragma GCC visibility push(hidden)
 
+struct shared;
+struct gw_host_bridge_config;
+int full_host_start(struct shared *, JNIEnv *,
+                    const struct gw_host_bridge_config *);
+int full_host_ready(void);
+int full_host_shutdown(void);
+
 /* Internal Host-only state. Never included by the GNU Guest. */
 enum { H_LOCAL = 1, H_GLOBAL, H_WEAK, H_METHOD, H_FIELD };
 
@@ -43,6 +50,8 @@ jobject fh_ref(struct host_context *, jobject);
 void *fh_id(struct host_context *, jobject, int);
 void fh_throw(JNIEnv *, enum fb_failure, const char *);
 void fh_drop_token(jobject);
+int gw_domain_context_start(struct host_context *);
+int gw_domain_context_stop(struct host_context *, int thread_exiting);
 void fh_drop_locals(struct host_context *, int);
 int fh_on_shutdown_owner(void);
 void sweep_ids(JNIEnv *, int);

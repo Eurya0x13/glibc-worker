@@ -2,6 +2,8 @@
 
 [English](../en/PAYLOAD_LATENCY.md) | [简体中文](../zh/PAYLOAD_LATENCY.md)
 
+Historical two-thread measurements. The commands below use the [archived runner](https://github.com/Eurya0x13/glibc-worker/tree/bf6e6cea97c037c23b0295f23ecdb7d765e448da).
+
 ## Comparison scope
 
 Within one Android/JRE test app, A is ordinary bionic JNI and B is GNU worker, compiled from the same C fixture. Cases cover pointer+length, DirectBuffer address lookup, memcpy, GetByteArrayRegion and Get/ReleaseByteArrayElements. Pointer controls do not touch all declared bytes; copy cases do.

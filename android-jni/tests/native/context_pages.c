@@ -70,10 +70,11 @@ struct job {
 
 static void *reserve(void *opaque) {
   struct job *job = opaque;
-  job->id = fb_reserve_context(job->bridge);
+  struct fb_context *c;
+  job->id = fb_reserve_context(job->bridge, &c);
   assert(job->id > 0);
 
-  struct fb_context *c = fb_context_at(job->bridge, job->id);
+  assert(c == fb_context_at(job->bridge, job->id));
   fb_context_reset(c);
   struct fb_call *first = fb_call_at(c, 0);
   first->args[0].i = job->id;
@@ -118,16 +119,18 @@ static void concurrent_growth(void) {
     CHECK(fb_frame_capacity(fb_context_at(b, jobs[i].id)) >= 96);
   }
 
+  struct fb_context *reserved;
   int before = fb_context_capacity(b);
   for (int i = 1; i < before; i++) {
     atomic_store(&fb_context_at(b, i)->state, FB_RESERVED);
   }
 
   atomic_store(&fail_mapping, atomic_load(&mapping_calls));
-  CHECK(fb_reserve_context(b) == -1 && fb_context_capacity(b) == before);
+  CHECK(fb_reserve_context(b, &reserved) == -1 &&
+        fb_context_capacity(b) == before);
   atomic_store(&fail_mapping, -1);
 
-  CHECK(fb_reserve_context(b) == before &&
+  CHECK(fb_reserve_context(b, &reserved) == before &&
         fb_context_capacity(b) == before + FB_PAGE_ITEMS);
   destroy_bridge(b);
 }

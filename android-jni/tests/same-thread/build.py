@@ -20,14 +20,25 @@ parser.add_argument("--ndk", type=Path, required=True)
 parser.add_argument("--jdk", type=Path, required=True)
 parser.add_argument("--runtime", type=Path, required=True)
 parser.add_argument("--system-load", action="store_true")
+parser.add_argument(
+    "--android", action="store_true", help="Build a bionic Host on x86_64"
+)
+parser.add_argument(
+    "--jre-build",
+    type=Path,
+    default=root / "jvm-jni/build",
+    help="JRE staging root populated by prepare-jre.py",
+)
 parser.add_argument("--jvm-family", type=int, choices=range(1, 7))
 args = parser.parse_args()
-android = args.abi == "arm64-v8a"
+arm = args.abi == "arm64-v8a"
+android = arm or args.android
+triple = "aarch64-linux-android" if arm else "x86_64-linux-android"
 out = (
     root / "jvm-jni/build/tests/system-load"
     if args.system_load
     else project / "build/tests/same-thread"
-) / args.abi
+) / ("android-x86_64" if android and not arm else args.abi)
 out.mkdir(parents=True, exist_ok=True)
 subprocess.run(
     [
@@ -61,9 +72,7 @@ spec = importlib.util.spec_from_file_location(
 )
 helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)
-helper.build(
-    out / "host_store.o", "aarch64-linux-android" if android else "native"
-)
+helper.build(out / "host_store.o", triple if android else "native")
 includes = [
     jni,
     source,
@@ -98,12 +107,13 @@ flags = [
 host_cc = (
     str(
         args.ndk
-        / "toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
+        / "toolchains/llvm/prebuilt/linux-x86_64/bin"
+        / (triple + "29-clang")
     )
     if android
     else "clang"
 )
-guest_cc = "aarch64-linux-gnu-gcc" if android else "gcc"
+guest_cc = "aarch64-linux-gnu-gcc" if arm else "gcc"
 guest_ffi = root / "core/build/ffi-linux" / args.abi
 host_ffi = (
     root / "core/build" / ("ffi-android" if android else "ffi-linux") / args.abi
@@ -134,10 +144,12 @@ host_sources = [
 host_flags = ["-Wl,--export-dynamic", "-I" + str(host_ffi / "include")]
 profile = None
 if android:
-    assets = root / "jvm-jni/build/tests/android/assets/android-jre"
-    libs = root / "jvm-jni/build/tests/android/jniLibs/arm64-v8a"
+    assets = args.jre_build.resolve() / "tests/android/assets/android-jre"
+    libs = args.jre_build.resolve() / "tests/android/jniLibs" / args.abi
     profile = json.loads((assets / "jre-artifact.json").read_text())
-    header = root / "jvm-jni/build/native/jre-layout.h"
+    header = args.jre_build.resolve() / "native/jre-layout.h"
+    if profile["abi"] != args.abi:
+        parser.error("Staged JRE ABI differs from the selected target")
     if profile["major"] != 17 and profile["id"] != "angelaura-21-arm64":
         parser.error("Pinned Android JRE17 or AngelAura JRE21 required")
     for name in ["libjvm", "libjava"]:
@@ -380,7 +392,7 @@ subprocess.run(
     check=True,
 )
 runtime = args.runtime.resolve()
-loader = "ld-linux-aarch64.so.1" if android else "ld-linux-x86-64.so.2"
+loader = "ld-linux-aarch64.so.1" if arm else "ld-linux-x86-64.so.2"
 files = [
     *host_sources,
     *guest_sources,
@@ -446,6 +458,7 @@ manifest = {
     "loader": loader,
     "commands": commands,
     "jre_artifact": profile,
+    "jre_build": str(args.jre_build.resolve()) if android else None,
     "sha256": {
         str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files
     },

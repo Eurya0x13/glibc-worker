@@ -18,13 +18,12 @@ python3 jvm-jni/tests/same-thread/performance.py \
   --pairs 10 --threads 1 8
 ```
 
-runner 校验 native 输入和已安装 APK 的散列。每轮启动新应用进程，交替 worker 和同线程顺序，
-并为每种并发度保留三轮普通 bionic JNI 参考。沿用现有亲和性、调度策略、自旋配置和生产默认值。
+runner 校验 native 输入和已安装 APK 的散列。每轮启动新应用进程，在每种并发度交替运行原生 bionic JNI 和同线程 GNU JNI。沿用现有亲和性、调度策略、自旋配置和生产默认值。
 测试仅重启夹具应用，保存每轮前后的温度和 Android 热状态。测量期间保持设备空闲。
 
 ## 工作负载与计时
 
-两种后端使用相同的 Guest 函数，覆盖标量返回、一次 Java 回调、四层 Java/native 回调，
+两条路径分别编译相同的测试函数，覆盖标量返回、一次 Java 回调、四层 Java/native 回调，
 用 `GetByteArrayElements` 读取并累加 128 字节和 64 KiB 数组，以及 10,000 步原生整数递推。
 普通 JNI 参考用 Android 编译器构建同一夹具源码，使用宿主原生装载。编译器和 libc 的差异
 也会进入该参考值，比较时应保留这一条件。

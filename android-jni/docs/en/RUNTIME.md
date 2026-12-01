@@ -8,7 +8,7 @@ normal JNI bridge; no experiment header or test executable is required.
 
 The start configuration is versioned and explicit:
 
-- `backend`: zero selects same-thread; `GW_EXECUTION_WORKER` selects worker.
+- `backend`: use `GW_EXECUTION_SAME_THREAD` (zero). Other values return `EINVAL` before startup.
 - `loader_path`, `library_path`, `service_path`: the matching packaged GNU
   runtime and service, deployed by the embedder.
 - `bridge`: the existing image policy, JNI bridge flags and optional registered
@@ -16,11 +16,7 @@ The start configuration is versioned and explicit:
 - `signals`: the immutable ownership contract matching the already prepared
   Host signal router.
 
-The worker backend is in maintenance mode. Embedders can select
-`GW_EXECUTION_WORKER` explicitly for compatibility and diagnostic comparisons.
-Worker continues to receive correctness and compatibility fixes and retains SDK
-regression coverage. New execution features and performance work target the
-default same-thread backend.
+The private Host/Guest transport is version 24. Deploy the rebuilt Host and Guest service together. On Android x86_64 the normal signal path shares the Linux signal frame prefix. Native unwind requires matching complete contexts and rejects the bionic/glibc layout difference with `EPROTO`.
 
 The selected VM comes from the real `JNIEnv` supplied by the launcher.
 Before loading the VM, initialize the [Host signal bootstrap](../../../core/docs/en/SIGNAL_BOOTSTRAP.md)
@@ -30,8 +26,7 @@ Host registrations and the ownership contract before admitting Guest code.
 
 Use a dedicated bootstrap/lifecycle thread. Its context zero serves the Guest
 supervisor's control channel. Application native calls run on other attached VM
-threads, which receive same-thread adopted domains or worker bindings according
-to the configured backend. This preserves the existing owner/control model.
+threads. Each receives its own adopted Guest domain.
 
 Start returns zero or an errno value. Before launching GNU code, Host opens
 the service, checks its private transport version in an ELF note and passes
@@ -154,11 +149,8 @@ python3 android-jni/tests/runtime-aliases.py --package "$GW_PACKAGE" \
   --helpers "$GW_PACKAGE/glibc-bridge-helpers.jar"
 ```
 
-The low-level `full_host_start` API remains available for embedders that supply
-their own worker bootstrap; it does not silently create a runtime.
-
 `tests/runtime_sdk.py` builds a consumer using only installed CMake packages and
-headers. It checks default/worker selection, JNI load/callback/array/TLS paths,
+headers. It checks the same-thread default and rejection of the retired backend, JNI load/callback/array/TLS paths,
 lifecycle and rejection of an ordinary libc. All dependency paths are explicit
 command-line arguments. Shutdown tests inspect the supervisor's actual kernel
 signal mask and futex wait through `/proc/self/task`, in addition to the API

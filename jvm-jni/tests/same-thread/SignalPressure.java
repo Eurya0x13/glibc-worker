@@ -6,9 +6,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Compatibility pressure only; these timings are not a performance result. */
 public final class SignalPressure {
   static void run(Class<?> fixture) throws Exception {
-    String mode = System.getenv("GW_DOMAIN_MODE");
-    boolean adopted = mode == null || "domain".equals(mode);
-    if (adopted && (Integer) fixture.getMethod("probeSignals").invoke(null) != 3) {
+    if ((Integer) fixture.getMethod("probeSignals").invoke(null) != 3) {
       throw new AssertionError("Guest TLS/errno signal round trip");
     }
     Class<?> recordingType = Class.forName("jdk.jfr.Recording");
@@ -87,6 +85,6 @@ public final class SignalPressure {
     }
     System.out.println("NATIVE_SIGNAL_PRESSURE {\"result\":\"PASS\",\"threads\":8,"
         + "\"calls\":8000,\"samples\":20,\"guest_overlaps\":" + overlaps
-        + ",\"explicit_guest_signals\":" + (adopted ? 3 : 0) + "}");
+        + ",\"explicit_guest_signals\":3}");
   }
 }

@@ -28,52 +28,33 @@ struct fg_extended_table {
 static const struct fg_extended_table fg_table;
 __thread JNIEnv fg_env = &fg_table.base;
 
-struct guest_slot {
-  pthread_t worker;
-  int worker_live;
-#if GW_RPC_PROFILE
-  struct gw_rpc_row metrics;
-#endif
-};
-
-static struct guest_slot *guest_slot(int id, int create) {
-  struct fb_context *c = fb_context_at(G, id);
-  if (!c) {
-    return NULL;
-  }
-
-  uintptr_t value =
-      atomic_load_explicit(&c->guest_private, memory_order_acquire);
-  if (!value && create) {
-    struct guest_slot *fresh = calloc(1, sizeof *fresh);
-    if (!fresh) {
-      return NULL;
-    }
-    if (atomic_compare_exchange_strong_explicit(
-            &c->guest_private, &value, (uintptr_t)fresh, memory_order_acq_rel,
-            memory_order_acquire)) {
-      value = (uintptr_t)fresh;
-    } else {
-      free(fresh);
-    }
-  }
-
-  struct guest_slot *slot = (void *)value;
-#if GW_RPC_PROFILE
-  if (slot) {
-    atomic_store_explicit(&c->guest_metrics, (uintptr_t)&slot->metrics,
-                          memory_order_release);
-  }
-#endif
-  return slot;
-}
-
 __thread uint64_t gmodule;
 #if GW_RPC_PROFILE
 _Thread_local struct gw_rpc_row *gw_rpc_current
     __attribute__((visibility("hidden")));
 _Thread_local struct gw_rpc_scope *gw_rpc_scope_current
     __attribute__((visibility("hidden")));
+
+/* The context slot outlives individual attachments and owns its metrics. */
+static struct gw_rpc_row *guest_metrics(struct fb_context *c) {
+  uintptr_t value =
+      atomic_load_explicit(&c->guest_metrics, memory_order_acquire);
+  if (!value) {
+    struct gw_rpc_row *fresh = calloc(1, sizeof *fresh);
+    if (!fresh) {
+      return NULL;
+    }
+    if (atomic_compare_exchange_strong_explicit(
+            &c->guest_metrics, &value, (uintptr_t)fresh, memory_order_acq_rel,
+            memory_order_acquire)) {
+      value = (uintptr_t)fresh;
+    } else {
+      free(fresh);
+    }
+  }
+  return (struct gw_rpc_row *)value;
+}
+
 static struct gw_rpc_stage_cost guest_clock_floor;
 
 struct gw_handoff_row *gw_rpc_peer_handoff(unsigned context) {
@@ -104,13 +85,12 @@ static void metrics_connect(struct shared *shared) {
   gw_rpc_calibrate(&guest_clock_floor);
 
   hello->args[6].j = (jlong)(uintptr_t)&guest_clock_floor;
-  struct guest_slot *owner = guest_slot(0, 1);
-  if (!owner) {
+  gw_rpc_current = guest_metrics(fb_context_at(G, 0));
+  if (!gw_rpc_current) {
     atomic_store_explicit(&shared->phase, -1, memory_order_release);
     syscall(SYS_exit, 93);
     __builtin_unreachable();
   }
-  gw_rpc_current = &owner->metrics;
   hello->result.j = (jlong)(uintptr_t)gw_rpc_current;
   hello->error = FB_RPC_PROFILE_ACK;
   /* The owner's existing release/acquire phase-ready handshake publishes
@@ -170,16 +150,15 @@ static jint fg_attach_common(JavaVM *vm, JNIEnv **env, void *opaque,
     return JNI_ERR; /* Explicitly unsupported non-null ThreadGroup. */
   }
 
-  int i = fb_reserve_context(G);
+  struct fb_context *c;
+  int i = fb_reserve_context(G, &c);
   if (i >= 0) {
-    struct fb_context *c = fb_context_at(G, i);
-    struct guest_slot *slot = guest_slot(i, 1);
-    if (!slot) {
+#if GW_RPC_PROFILE
+    gw_rpc_current = guest_metrics(c);
+    if (!gw_rpc_current) {
       atomic_store_explicit(&c->state, FB_FREE, memory_order_release);
       return JNI_ENOMEM;
     }
-#if GW_RPC_PROFILE
-    gw_rpc_current = &slot->metrics;
 #endif
     fb_context_reset(c);
     c->origin = 1;
@@ -277,68 +256,9 @@ static const struct JNIInvokeInterface fg_vm_table = {
     .AttachCurrentThreadAsDaemon = fg_attach_daemon};
 JavaVM fg_vm = &fg_vm_table;
 
-static void *fg_worker(void *arg) {
-  gid = (int)(intptr_t)arg;
-  gdepth = 0;
-#if GW_RPC_PROFILE
-  gw_rpc_current = &guest_slot(gid, 0)->metrics;
-#endif
-  struct fb_context *c = fb_context_at(G, gid);
-  c->guest_tid = (int)syscall(SYS_gettid);
-  atomic_fetch_add(&G->live_guest_threads, 1);
-
-  atomic_store_explicit(&c->state, FB_RUNNING, memory_order_release);
-  fb_event_notify(&c->host_event);
-  for (;;) {
-    uint32_t observed = fb_event_sample(&c->guest_event);
-    fg_pump();
-    if (!atomic_load(&G->running) || atomic_load(&c->closing)) {
-      break;
-    }
-    fb_event_wait(&c->guest_event, observed);
-  }
-
-  atomic_fetch_sub(&G->live_guest_threads, 1);
-  atomic_store_explicit(&c->state, FB_DEAD, memory_order_release);
-  fb_owner_post(G, gid);
-  return NULL;
-}
-
 void fg_pump(void) {
   if (gid < 0 || gdepth < 0) {
     return;
-  }
-
-  if (gid == 0) {
-    int pending = fb_owner_take(G);
-    while (pending) {
-      int i = pending;
-      struct fb_context *c = fb_context_at(G, i);
-      pending = fb_owner_next(c);
-      int state = atomic_load_explicit(&c->state, memory_order_acquire);
-      struct guest_slot *slot = guest_slot(i, state == FB_HOST_REQUEST);
-      if (state == FB_HOST_REQUEST && !c->origin &&
-          (!slot || !slot->worker_live)) {
-        if (slot) {
-          slot->worker_live = 1;
-        }
-        if (!slot || pthread_create(&slot->worker, NULL, fg_worker,
-                                    (void *)(intptr_t)i)) {
-          if (slot) {
-            slot->worker_live = 0;
-          }
-          c->attach_result = JNI_ENOMEM;
-          atomic_store(&c->state, FB_ATTACH_FAILED);
-          atomic_fetch_add(&G->errors, 1);
-          fb_event_notify(&c->host_event);
-        }
-      } else if (state == FB_DEAD && !c->origin && slot && slot->worker_live) {
-        pthread_join(slot->worker, NULL);
-        slot->worker_live = 0;
-        atomic_store_explicit(&c->state, FB_JOINED, memory_order_release);
-        fb_event_notify(&c->host_event);
-      }
-    }
   }
 
   struct fb_call *call = fb_call_at(fb_context_at(G, gid), gdepth);
@@ -388,38 +308,4 @@ void full_guest_start(struct shared *s) {
 
 void full_guest_poll(void) {
   fg_pump();
-}
-
-int full_guest_wait(struct shared *s) {
-  struct fb_event *event = &fb_context_at(G, 0)->guest_event;
-  uint32_t observed = fb_event_sample(event);
-  fg_pump();
-
-  if (atomic_load_explicit(&s->stop, memory_order_acquire) ||
-      !atomic_load(&G->running)) {
-    return 0;
-  }
-  fb_event_wait(event, observed);
-  return 1;
-}
-
-void full_guest_shutdown(void) {
-  for (int i = 1; i < fb_context_capacity(G); i++) {
-    struct guest_slot *slot = guest_slot(i, 0);
-    if (slot && slot->worker_live) {
-      atomic_store(&fb_context_at(G, i)->closing, 1);
-      fb_event_notify(&fb_context_at(G, i)->guest_event);
-    }
-  }
-
-  for (int i = 1; i < fb_context_capacity(G); i++) {
-    struct guest_slot *slot = guest_slot(i, 0);
-    if (slot && slot->worker_live) {
-      pthread_join(slot->worker, NULL);
-      slot->worker_live = 0;
-    }
-  }
-
-  dprintf(2, "FULL_GUEST_SHUTDOWN worker_threads=%d\n",
-          atomic_load(&G->live_guest_threads));
 }

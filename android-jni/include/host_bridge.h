@@ -42,22 +42,9 @@ enum gw_host_state {
   GW_HOST_QUARANTINED
 };
 
-/* Supplies the selected real Host VM environment, never another VM's env.
-   Register adapters before start; serialize lifecycle operations on the start
-   thread. After start succeeds, bootstrap the matching Guest and wait for its
-   RPC loop before ready(). A failure after initialization begins is terminal.
-   Before shutdown, the owner must stop admitting calls, stop/join mod work,
-   detach Guest attachments and quiesce Host bindings, then close all modules.
-   Idle Host bindings may remain until process exit. Shutdown refuses a busy
-   bridge; it does not cancel calls, impose a deadline, destroy the target VM,
-   or reclaim the GNU runtime. See docs/en/LIFECYCLE.md. */
 #ifdef __cplusplus
 extern "C" {
 #endif
-int full_host_start(struct shared *, JNIEnv *,
-                    const struct gw_host_bridge_config *);
-int full_host_ready(void);
-int full_host_shutdown(void);
 /* Any-thread atomic diagnostic snapshot; does not pin resources or prove that
    shutdown/cancellation is safe. No API here kills the process. */
 enum gw_host_state full_host_state(void);

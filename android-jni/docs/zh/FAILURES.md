@@ -18,7 +18,7 @@
 
 发生桥失败时，具有 JNI 状态语义的函数返回 `JNI_ERR`，包括 Throw/ThrowNew、PushLocalFrame、EnsureLocalCapacity、RegisterNatives、UnregisterNatives、MonitorEnter/Exit 和 GetJavaVM。其他引用/数值返回值使用 NULL/零值，调用方必须按 JNI 规则检查异常，不能把数值零当作成功证明。Host trampoline 在失败退出前初始化返回槽；参数 token 化失败时不会调用 Guest，也不会把失败的引用当作合法 NULL 继续调用真实 VM。
 
-Guest `AttachCurrentThread` / `AttachCurrentThreadAsDaemon` 失败始终清空输出 JNIEnv；上下文或 worker 内存不足返回 `JNI_ENOMEM`，VM 的其他附着错误保留原状态。尚未附着的线程没有可用 JNIEnv，因此不通过虚构 Java 异常传递失败。使用未附着/错误 JNIEnv 属于非法调用；RPC 拒绝并设置 errno，不能保证为该线程创建 pending exception。
+Guest `AttachCurrentThread` / `AttachCurrentThreadAsDaemon` 失败始终清空输出 JNIEnv；上下文或收养域内存不足返回 `JNI_ENOMEM`，VM 的其他附着错误保留原状态。尚未附着的线程没有可用 JNIEnv，因此不通过虚构 Java 异常传递失败。使用未附着/错误 JNIEnv 属于非法调用；RPC 拒绝并设置 errno，不能保证为该线程创建 pending exception。
 
 ## 动态帧与应急槽
 
@@ -26,7 +26,7 @@ Guest `AttachCurrentThread` / `AttachCurrentThreadAsDaemon` 失败始终清空�
 
 ExceptionOccurred 若因 token 分配失败无法返回对象，已有异常仍保留；ExceptionCheck 和 ExceptionClear 不依赖分配引用槽。VM 或线程栈本身的 StackOverflowError 仍保留，但桥不承诺无限递归或在原生栈耗尽后恢复。
 
-私有协议为 v6，使用稳定动态目录、独立应急 RPC、逐上下文诊断地址和 owner 生命周期待办。Host/Guest 必须一起重编部署；握手检查共享结构、帧布局、初始容量和页宽，不能混用 v5 或更早版本。完整线程与所有权契约见 [CONTEXTS_AND_OWNERSHIP](CONTEXTS_AND_OWNERSHIP.md)。
+私有协议为 v7，使用稳定动态目录、独立应急 RPC、以及逐上下文诊断地址。Host/Guest 必须一起重编部署；握手检查共享结构、帧布局、初始容量和页宽，不能混用 v5 或更早版本。完整线程与所有权契约见 [CONTEXTS_AND_OWNERSHIP](CONTEXTS_AND_OWNERSHIP.md)。
 
 ## 回滚与资源所有权
 

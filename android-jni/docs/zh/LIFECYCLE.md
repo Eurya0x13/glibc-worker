@@ -31,7 +31,7 @@ adapter 注册与生命周期入口由宿主串行管理。ready/shutdown 必须
 1. 宿主先关闭业务入口，禁止新增装载、native 调用及线程附着；停止产生新任务。
 2. 允许在途调用及其重入 JNI 回调完成，继续服务其请求。停止并 join 模组创建的后台线程；Host 绑定线程完成工作并进入宿主保证不会再发请求的空闲状态，Guest 附着线程 detach 并完成回收。Host 线程可以退出，但不要求 JVM 内部的空闲线程先退出。
 3. 在执行 scope 外关闭所有模块；宿主同步缓存的 JNI/native 入口，不能只依赖借用计数推断后台工作已经结束。
-4. 由启动线程在非重入状态调用 full_host_shutdown。允许 FREE 或已协调静止、无在途请求的 Host 来源 RUNNING 上下文；Guest 来源的附着及线程交接必须完成回收。所有普通/应急请求均须收到响应，RPC active 必须为零；模块、加载事务或关闭事务尚存时拒绝。单纯 JOINED 不代表 Host TLS 析构已完成。
+4. 由启动线程在非重入状态调用 gw_host_runtime_shutdown。允许 FREE 或已协调静止、无在途请求的 Host 来源 RUNNING 上下文；Guest 来源的附着及线程交接必须完成回收。所有普通/应急请求均须收到响应，RPC active 必须为零；模块、加载事务或关闭事务尚存时拒绝。单纯 JOINED 不代表 Host TLS 析构已完成。
 5. 成功后仍由宿主要求 GNU 服务主线程退出并确认退出，再按自己的 VM 生命周期调用 DestroyJavaVM。关闭桥不等于销毁 VM、GNU libc 或 GNU loader 映射。
 
 shutdown 是同步接口，没有内置期限。BUSY/未静止上下文的拒绝保留 READY，宿主完成协调后可重试。它不自动 unload 模组、不取消 native、不保证 pthread join 或第三方析构能在固定时间结束。宿主停止入口是前置条件；上下文检查是保守检查，不是与所有生产者并发竞争的 admission barrier。

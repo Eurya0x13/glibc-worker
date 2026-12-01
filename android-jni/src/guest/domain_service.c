@@ -212,7 +212,7 @@ static void suspend_for_host(struct jni_domain_context *c) {
 #endif
 
 int gw_domain_guest_active(void) {
-  return current && current->domain;
+  return current != NULL;
 }
 
 static void yield_host(void) {
@@ -359,7 +359,6 @@ static int quiesce_owner(void) {
 }
 
 static int stop_service(void) {
-  full_guest_shutdown();
   int error = 0;
 #ifdef GW_DOMAIN_NONLOCAL
   if (session->guest_notification) {
@@ -403,12 +402,10 @@ static int setup_signals(void) {
     session->signal_cookie = gw_guest_signal_cookie();
     session->guest_fds = gw_guest_worker_fds();
     session->guest_virtual_signals = gw_guest_virtual_mask();
-    if (session->domain) {
-      gw_guest_signal_entries(&session->signal_entries);
-      session->signal_invoke = gw_guest_signal_parked;
-      session->signal_finish = gw_guest_signal_finish_parked;
-      session->signal_resume = gw_domain_resume_signal;
-    }
+    gw_guest_signal_entries(&session->signal_entries);
+    session->signal_invoke = gw_guest_signal_parked;
+    session->signal_finish = gw_guest_signal_finish_parked;
+    session->signal_resume = gw_domain_resume_signal;
   } else {
     gw_guest_signals_init(NULL, 0);
   }
@@ -444,10 +441,7 @@ int main(int argc, char **argv) {
       hello->context_size != sizeof(struct jni_domain_context) ||
       hello->exchange_size != sizeof(struct exchange) ||
       hello->siginfo_size != sizeof(siginfo_t) ||
-      hello->ucontext_size != sizeof(ucontext_t) ||
-      hello->sigmask_offset != offsetof(ucontext_t, uc_sigmask) ||
-      hello->mcontext_offset != offsetof(ucontext_t, uc_mcontext) ||
-      (hello->required & ~supported)) {
+      !gw_domain_ucontext_compatible(hello) || (hello->required & ~supported)) {
     session->error = EPROTO;
     goto reject;
   }

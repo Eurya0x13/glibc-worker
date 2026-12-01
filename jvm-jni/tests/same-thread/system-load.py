@@ -1,4 +1,4 @@
-"""Validate actual System.load hooks against both dual-libc transports."""
+"""Validate actual System.load hooks against the same-thread dual-libc transport."""
 
 import argparse
 import datetime
@@ -79,8 +79,10 @@ if android:
     payload.mkdir(exist_ok=True)
     home = payload / "jre"
     (home / "lib/server").mkdir(parents=True, exist_ok=True)
-    assets = root / "jvm-jni/build/tests/android/assets/android-jre"
-    libs = root / "jvm-jni/build/tests/android/jniLibs/arm64-v8a"
+    assets = Path(manifest["jre_build"]) / "tests/android/assets/android-jre"
+    libs = (
+        Path(manifest["jre_build"]) / "tests/android/jniLibs" / manifest["abi"]
+    )
     for item in ["release", "conf", "lib/modules", "lib/tzdb.dat"]:
         if (assets / item).is_dir():
             shutil.copytree(assets / item, home / item, dirs_exist_ok=True)
@@ -200,7 +202,7 @@ if args.zstd_roundtrip:
     raise SystemExit(0)
 
 results = []
-for requested in (None, "worker", "domain"):
+for requested in (None, "domain"):
     mode = "domain" if requested is None else requested
     label = "default" if requested is None else requested
     settings = {
@@ -257,7 +259,7 @@ for requested in (None, "worker", "domain"):
         or not reported_conflicts(output, location)
         or len(life) != 1
         or not life[0]["vm_destroyed"]
-        or (mode == "domain" and life[0]["domains_created"] < 2)
+        or life[0]["domains_created"] < 2
         or "WARNING in native method" in output
         or "handler modified" in output
     ):

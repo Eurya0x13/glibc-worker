@@ -179,19 +179,14 @@ static pthread_t start_reader(int fd, struct reader *reader) {
   return thread;
 }
 
-static void check_directed(JNIEnv *env, jclass cls, jmethodID method, int fd,
-                           int worker) {
+static void check_directed(JNIEnv *env, jclass cls, jmethodID method, int fd) {
   assert(!invoke(env, cls, method, SDK_FD_DIRECTED, 511));
   struct signalfd_siginfo packet;
-  if (worker) {
-    assert(read(fd, &packet, sizeof packet) == -1 && errno == EAGAIN);
-    assert(!invoke(env, cls, method, SDK_FD_DRAIN_DIRECTED, fd));
-  } else {
-    check_readiness(fd);
-    struct iovec vector = {&packet, sizeof packet};
-    assert(readv(fd, &vector, 1) == sizeof packet);
-    check_packet(&packet, SDK_FD_PACKET, 511);
-  }
+
+  check_readiness(fd);
+  struct iovec vector = {&packet, sizeof packet};
+  assert(readv(fd, &vector, 1) == sizeof packet);
+  check_packet(&packet, SDK_FD_PACKET, 511);
 }
 
 static void check_shared(JNIEnv *env, jclass cls, jmethodID method, int fd,
@@ -344,13 +339,13 @@ static void check_job_read_restart(JNIEnv *env, jclass cls, jmethodID method,
   }
 }
 
-void sdk_host_guest_fds(JNIEnv *env, jclass cls, int worker, int stdio) {
+void sdk_host_guest_fds(JNIEnv *env, jclass cls, int stdio) {
   jmethodID method =
       (*env)->GetStaticMethodID(env, cls, "guestDescriptor", "(II)I");
   assert(method);
   int fd = invoke(env, cls, method, SDK_FD_OPEN, 0);
   assert(fd >= 0);
-  check_directed(env, cls, method, fd, worker);
+  check_directed(env, cls, method, fd);
   check_shared(env, cls, method, fd, stdio);
   check_close(fd);
   assert(!invoke(env, cls, method, SDK_FD_FINISH, 0));
@@ -371,9 +366,7 @@ void sdk_host_guest_fds(JNIEnv *env, jclass cls, int worker, int stdio) {
   assert(!pthread_sigmask(SIG_UNBLOCK, &set, &inherited));
   assert(!invoke(env, cls, method, SDK_FD_JOB_HANDLER, 0));
   assert(atomic_load_explicit(&job_total, memory_order_relaxed) == 1);
-  if (!worker) {
-    assert(job_handlers == 1);
-  }
+  assert(job_handlers == 1);
   struct sigaction observed;
   assert(!sigaction(SIGTSTP, NULL, &observed));
   assert(observed.sa_handler == job_handler);

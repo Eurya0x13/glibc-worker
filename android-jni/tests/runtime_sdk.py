@@ -253,9 +253,7 @@ def write_manifest():
 rows = []
 cases = (
     ("default", args.runtime, False),
-    ("worker", args.runtime, False),
     ("borrowed-relay", args.runtime, False),
-    ("worker-borrowed-relay", args.runtime, False),
     ("reject-ordinary-libc", args.ordinary_runtime, True),
     ("reject-service", args.runtime, True),
 )

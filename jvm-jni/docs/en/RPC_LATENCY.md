@@ -2,6 +2,8 @@
 
 [English](../en/RPC_LATENCY.md) | [简体中文](../zh/RPC_LATENCY.md)
 
+Historical two-thread measurements. The commands below use the [archived runner](https://github.com/Eurya0x13/glibc-worker/tree/bf6e6cea97c037c23b0295f23ecdb7d765e448da).
+
 See [core waiting](../../../core/docs/en/WAITING.md) for primitives and segments. This project owns real-VM integration/comparisons, not a second event implementation.
 
 ## Configuration and order

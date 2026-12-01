@@ -370,14 +370,9 @@ static uint64_t transport_current_module(JNIEnv *env) {
   return gw_host_current ? gw_host_current->module : 0;
 }
 
-/* TLS exit hook for a thread that reserved a context via fh_context: ask
-   its Guest worker to wind down, wait for FB_JOINED, then drop every bridge
-   local and free the slot. Context zero (the launcher) and Guest-attached
-   helper contexts (origin set) clean themselves up elsewhere. */
+/* Release the calling carrier's adopted domain before recycling its slot.
+   Context zero and Guest-initiated attachments have separate lifetimes. */
 static int context_finish(struct host_context *c, int thread_exiting) {
-#ifndef GW_DOMAIN_JNI
-  (void)thread_exiting;
-#endif
   if (gw_dlopen_is_quarantined()) {
     return EIO; /* Context/resources stay pinned. */
   }
@@ -392,27 +387,11 @@ static int context_finish(struct host_context *c, int thread_exiting) {
   }
 
   atomic_store(&w->closing, 1);
-#ifdef GW_DOMAIN_JNI
-  extern int gw_domain_context_stop(struct host_context *, int);
-  int stopped = gw_domain_context_stop(c, thread_exiting);
-  if (stopped < 0) {
+  int error = gw_domain_context_stop(c, thread_exiting);
+  if (error) {
     atomic_store(&w->closing, 0);
-    return -stopped;
+    return error;
   }
-  if (!stopped) {
-#endif
-    fb_event_notify(&w->guest_event);
-    for (;;) {
-      uint32_t observed = fb_event_sample(&w->host_event);
-      if (atomic_load_explicit(&w->state, memory_order_acquire) == FB_JOINED ||
-          !atomic_load(&gw_host_bridge->running)) {
-        break;
-      }
-      fb_event_wait(&w->host_event, observed);
-    }
-#ifdef GW_DOMAIN_JNI
-  }
-#endif
 
   fh_drop_locals(c, 0);
 #if GW_RPC_PROFILE
@@ -450,8 +429,7 @@ int gw_domain_release_context(void) {
 
 /* Bind the calling JNIEnv to a bridge context, reserving one on first use.
    The CAS claims the slot; per-use fields are reset but the event epochs
-   are preserved (see fb_context). The Guest controller must then spawn the
-   matching worker: we wait for FB_RUNNING and fail on FB_ATTACH_FAILED.
+   are preserved (see fb_context). Adoption completes on the calling thread.
    Failure preserves any pending exception, otherwise raises a typed Java
    error; loader callers also receive a structured status. */
 static struct host_context *context_failure(JNIEnv *env,
@@ -480,9 +458,9 @@ struct host_context *fh_context(JNIEnv *env, struct gw_loader_error *error) {
     return gw_host_current;
   }
 
-  int i = fb_reserve_context(gw_host_bridge);
+  struct fb_context *w;
+  int i = fb_reserve_context(gw_host_bridge, &w);
   if (i >= 0) {
-    struct fb_context *w = fb_context_at(gw_host_bridge, i);
     struct host_slot *slot = host_slot(i, 1);
     if (!slot) {
       atomic_store_explicit(&w->state, FB_FREE, memory_order_release);
@@ -512,35 +490,19 @@ struct host_context *fh_context(JNIEnv *env, struct gw_loader_error *error) {
                              "Cannot allocate Host thread-local context");
     }
 
-#ifdef GW_DOMAIN_JNI
-    extern int gw_domain_context_start(struct host_context *);
-    if (!gw_domain_context_start(c)) {
-#endif
-      atomic_store_explicit(&w->state, FB_HOST_REQUEST, memory_order_release);
-      fb_owner_post(gw_host_bridge, i);
-#ifdef GW_DOMAIN_JNI
-    }
-#endif
-    for (;;) {
-      uint32_t observed = fb_event_sample(&w->host_event);
-      int attached = atomic_load_explicit(&w->state, memory_order_acquire);
-      if (attached == FB_RUNNING) {
-        break;
-      }
-      if (attached == FB_ATTACH_FAILED) {
-        pthread_setspecific(context_key, NULL);
-        gw_host_current = NULL;
+    int status = gw_domain_context_start(c);
+    if (status != JNI_OK) {
+      pthread_setspecific(context_key, NULL);
+      gw_host_current = NULL;
 #if GW_RPC_PROFILE
-        gw_rpc_current = NULL;
+      gw_rpc_current = NULL;
 #endif
-        int status = w->attach_result;
-        atomic_store_explicit(&w->state, FB_FREE, memory_order_release);
-        return context_failure(
-            env, error, status == JNI_ENOMEM ? GW_E_CAPACITY : GW_E_BRIDGE,
-            "Cannot start Guest worker for Host thread");
-      }
-      fb_event_wait(&w->host_event, observed);
+      atomic_store_explicit(&w->state, FB_FREE, memory_order_release);
+      return context_failure(env, error,
+                             status == JNI_ENOMEM ? GW_E_CAPACITY : GW_E_BRIDGE,
+                             "Cannot adopt Guest domain for Host thread");
     }
+    atomic_store_explicit(&w->state, FB_RUNNING, memory_order_release);
     return c;
   }
 
@@ -951,7 +913,7 @@ static int shutdown_requests_idle(struct fb_context *w) {
 
 /* Idle Host bindings may outlive the bridge (e.g. VM reference-handler
    threads); their TLS/private mappings remain pinned. Guest attachments must
-   detach and be reaped. FB_JOINED alone is insufficient: the Host destructor
+   detach and be reaped. Thread exit alone is insufficient: the Host destructor
    may still be releasing references. The owner must already have stopped
    producers; this snapshot is not a concurrent admission gate. */
 static int shutdown_contexts_idle(void) {

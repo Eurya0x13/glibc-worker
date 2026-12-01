@@ -2,6 +2,8 @@
 
 [English](../en/RPC_LATENCY.md) | [简体中文](../zh/RPC_LATENCY.md)
 
+双线程后端的历史测量。下列命令对应[旧版测试工具](https://github.com/Eurya0x13/glibc-worker/tree/bf6e6cea97c037c23b0295f23ecdb7d765e448da).
+
 等待原语与分段接口见 [core 等待契约](../../../core/docs/zh/WAITING.md)。本项目只负责真实 VM 集成和性能对照，不在这里维护第二份事件实现。
 
 ## 配置与顺序

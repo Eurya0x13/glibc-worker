@@ -67,18 +67,12 @@ static void conformance(JNIEnv *env) {
   /* Java Thread.join observes VM termination before pthread-key destructors
    * necessarily finish. Wait for native context reclamation before dlclose. */
   for (int n = 0; n < 5000; ++n) {
-    if (session.domain
-            ? atomic_load(&domains_created) ==
-                  atomic_load(&domains_finished) + 1
-            : atomic_load(&gw_host_bridge->live_guest_threads) == 1) {
+    if (atomic_load(&domains_created) == atomic_load(&domains_finished) + 1) {
       break;
     }
     usleep(1000);
   }
-  REQUIRE(session.domain
-              ? atomic_load(&domains_created) ==
-                    atomic_load(&domains_finished) + 1
-              : atomic_load(&gw_host_bridge->live_guest_threads) == 1);
+  REQUIRE(atomic_load(&domains_created) == atomic_load(&domains_finished) + 1);
   REQUIRE(loader->close(env, fixture.handle, &error) == GW_OK &&
           !exception(env));
 }
@@ -135,15 +129,13 @@ static void *system_load_carrier(void *unused) {
 int main(int argc, char **argv) {
   REQUIRE(argc == 5);
   const char *mode = getenv("GW_DOMAIN_MODE");
-  int selected = jni_domain_select(mode);
-  if (selected < 0) {
+  if (mode && strcmp(mode, "domain")) {
     fputs("JNI_DOMAIN_REJECT invalid_backend\n", stderr);
     return 2;
   }
-  session.domain = selected;
   printf("JNI_DOMAIN_SELECTION {\"requested\":\"%s\",\"backend\":\"%s\"}\n",
-         mode ? mode : "default", session.domain ? "domain" : "worker");
-  mode = session.domain ? "domain" : "worker";
+         mode ? mode : "default", "domain");
+  mode = "domain";
   measuring = getenv("GW_BENCH") && !strcmp(getenv("GW_BENCH"), "1");
   threads = getenv("GW_THREADS") ? atoi(getenv("GW_THREADS")) : 1;
   REQUIRE(threads > 0 && threads <= 64);
@@ -185,7 +177,14 @@ int main(int argc, char **argv) {
   session.reserved_signals = signals.host_reserved;
   session.note_guest = signal_note_guest_thread;
   session.guest_thread = signal_guest_lifecycle;
-  start_owner(argv);
+  int startup_error = domain_owner_start(argv[1], argv[2], argv[3]);
+  if (startup_error) {
+    fprintf(stderr,
+            "Guest supervisor startup: %s (%d), ready=%d, Guest error=%d\n",
+            strerror(startup_error), startup_error, atomic_load(&session.ready),
+            session.error);
+    return 1;
+  }
   REQUIRE(full_host_ready() == JNI_OK);
   loader = gw_loader_query(GW_LOADER_ABI_V1, sizeof *loader);
   REQUIRE(loader);
@@ -195,14 +194,14 @@ int main(int argc, char **argv) {
   REQUIRE(!pthread_join(integration, NULL));
   REQUIRE(!atomic_load(&gw_host_bridge->active_modules));
   REQUIRE(!atomic_load(&gw_host_bridge->live_closures));
-  /* VM cleanup threads can remain alive. Like the worker lifecycle contract,
+  /* VM cleanup threads can remain alive.
    * their idle bindings stay pinned until process disposal, never freed on a
    * foreign thread. No claim of full runtime reclamation is made. */
   REQUIRE(!atomic_load(&gw_host_bridge->errors));
 #ifdef __ANDROID__
   check_native_bootstrap("after-guest-jni");
 #endif
-  if (!measuring && session.domain && getenv("GW_BOOTSTRAP_SIGNAL_PRESSURE")) {
+  if (!measuring && getenv("GW_BOOTSTRAP_SIGNAL_PRESSURE")) {
     extern _Atomic int domain_sr_guest_deliveries;
     int sr = atomic_load(&domain_sr_deliveries);
     int guest_sr = atomic_load(&domain_sr_guest_deliveries);

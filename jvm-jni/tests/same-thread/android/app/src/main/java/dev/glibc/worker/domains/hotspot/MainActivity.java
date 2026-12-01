@@ -121,13 +121,11 @@ public final class MainActivity extends Activity {
       if (getIntent().getBooleanExtra("benchmark", false)) {
         String mode = getIntent().getStringExtra("backend");
         int threads = getIntent().getIntExtra("threads", 1);
-        if ((!"worker".equals(mode) && !"domain".equals(mode) && !"direct".equals(mode))
-            || (threads != 1 && threads != 8)) {
+        if ((!"domain".equals(mode) && !"direct".equals(mode)) || (threads != 1 && threads != 8)) {
           throw new IllegalArgumentException("Invalid benchmark configuration");
         }
         builder.environment().put("GW_BENCH", "1");
         builder.environment().put("GW_THREADS", Integer.toString(threads));
-        builder.environment().put("GW_DOMAIN_MODE", "domain".equals(mode) ? "domain" : "worker");
         builder.environment().put("GW_BENCH_DIRECT", "direct".equals(mode) ? "1" : "0");
       }
       builder.environment().put("GW_JAVA_HOME", files + "/jre");

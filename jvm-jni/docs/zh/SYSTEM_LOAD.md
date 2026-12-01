@@ -3,8 +3,7 @@
 [English](../en/SYSTEM_LOAD.md) | [简体中文](../zh/SYSTEM_LOAD.md)
 
 测试使用生产 JVM adapter 处理真实 `System.load` 和 `System.loadLibrary`，验证 Guest 模块
-接入和卸载。夹具默认同线程，设置 `GW_DOMAIN_MODE=worker` 可选择 worker。runner 验证缺省、
-worker 和 domain 三种选择，并检查缺省用例实际创建收养域。接入方显式配置 JRE profile，
+接入和卸载。夹具在调用线程上执行同步 JNI。runner 验证缺省与显式 domain 两种配置均创建收养域。接入方显式配置 JRE profile，
 通过 [运行时启动接口](../../../android-jni/docs/zh/RUNTIME.md) 选择生产后端。
 
 ## 实现
@@ -22,7 +21,7 @@ Unicode 补充平面字符的目录中分别装载 Guest 库和普通 Host 库�
 
 ## 2026-11-15 验证结果
 
-| 环境 | worker | domain | 断言 |
+| 历史环境 | worker | domain | 断言 |
 | --- | --- | --- | --- |
 | Linux x86_64 / OpenJDK 17.0.21.0.3 | PASS | PASS | 每组 23 项，3 次自动卸载 |
 | V2239A / Android 13 / 固定 Android JRE17 / shell | PASS | PASS | 每组 25 项，包含 bionic 透传 |

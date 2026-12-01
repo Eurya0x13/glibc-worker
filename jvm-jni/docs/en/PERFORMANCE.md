@@ -21,15 +21,14 @@ python3 jvm-jni/tests/same-thread/performance.py \
 ```
 
 The runner verifies native inputs and the installed APK digest, uses a fresh
-application process for every run, alternates worker/domain order, and retains
-three ordinary bionic JNI reference runs for each concurrency level. It does
+application process for every run, alternates direct bionic JNI and same-thread GNU JNI at each concurrency level. It does
 not change affinity, scheduler policy, spin budgets, or production defaults.
 Only the test application is stopped and relaunched. Keep the device otherwise
 idle; temperature and Android thermal status are saved before/after each run.
 
 ## Workloads and accounting
 
-Both transports run identical Guest functions: scalar return, one Java callback,
+Both paths build the same workload source: scalar return, one Java callback,
 four nested Java/native callbacks, summing 128-byte and 64-KiB arrays obtained
 with GetByteArrayElements, and a 10,000-step native integer recurrence. The
 ordinary reference builds the same fixture source with the Android compiler and

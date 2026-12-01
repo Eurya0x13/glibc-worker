@@ -5,8 +5,6 @@ import gzip
 import hashlib
 import importlib.util
 import json
-import re
-import statistics
 from pathlib import Path
 
 source = Path(__file__).resolve().parent
@@ -27,16 +25,10 @@ expected = {
     (t, p, b)
     for t in manifest["threads"]
     for p in range(1, manifest["pairs"] + 1)
-    for b in ("worker", "domain")
+    for b in ("direct", "domain")
 }
-actual = {
-    (r["threads"], r["pair"], r["backend"])
-    for r in runs
-    if r["backend"] != "direct"
-}
-if expected != actual or len(runs) != len(expected) + 3 * len(
-    manifest["threads"]
-):
+actual = {(r["threads"], r["pair"], r["backend"]) for r in runs}
+if expected != actual or len(runs) != len(expected):
     parser.error("Incomplete capture: do not publish partial A/B as final")
 comparisons = performance.analyze(runs)
 if comparisons != summary["comparisons"]:
@@ -84,80 +76,23 @@ with gzip.open(output / "capture.json.gz", "wt") as file:
 (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
-thermal = "\n".join(path.read_text() for path in capture.glob("*-device.txt"))
-battery = [int(x) / 10 for x in re.findall(r"temperature: (\d+)", thermal)]
-statuses = sorted(
-    {int(x) for x in re.findall(r"Thermal Status: (\d+)", thermal)}
-)
 report = [
-    "# Paired bridge performance results",
+    "# Android JNI performance",
     "",
-    "Android ARM64 Vivo V2239A / Android 13, pinned Android JRE17; ART, HotSpot, bionic and glibc in one application process.",
-    f"Capture: `{capture.name}`. Same APK SHA256 `{manifest['apk_sha256']}`.",
-    f"{manifest['pairs']} alternating worker/domain pairs per concurrency level, plus three ordinary bionic JNI reference runs each.",
-    f"All {len(runs)} runs passed value/checksum, loader selection and unload/VM-destruction checks.",
-    f"Battery temperature {min(battery):.1f}–{max(battery):.1f} °C; observed Android thermal statuses: {statuses}.",
-    "Status 0 at boundaries does not prove fixed CPU frequencies or exclude transient scheduling noise.",
+    f"{manifest['pairs']} alternating direct bionic and same-thread GNU pairs per concurrency level.",
     "",
-    "## Amortized native invocation time",
-    "",
-    "Medians of per-run batch medians, µs/call. Reduction is the median of paired ratios, so it need not equal the ratio of displayed medians.",
-    "",
-    "| Threads | Case | Worker | Same thread | Paired reduction | Faster pairs | Bionic reference |",
-    "| ---: | --- | ---: | ---: | ---: | ---: | ---: |",
+    "| Threads | Case | Direct median (µs/call) | Same-thread median (µs/call) | Median paired overhead |",
+    "| ---: | --- | ---: | ---: | ---: |",
 ]
 for row in comparisons:
     v = row["batch_median_ns_per_call"]
-    direct = row["direct_reference"]["batch_median_ns_per_call"]
     report.append(
-        f"| {row['threads']} | {row['case']} | {v['worker'] / 1000:.3f} | {v['domain'] / 1000:.3f} | {v['paired_median_reduction_pct']:.1f}% | {v['domain_lower_pairs']}/{len(row['pairs'])} | {direct / 1000:.3f} |"
+        f"| {row['threads']} | {row['case']} | {v['direct'] / 1000:.3f} | "
+        f"{v['domain'] / 1000:.3f} | {v['paired_median_overhead_pct']:.1f}% |"
     )
 report += [
     "",
-    "## CPU, observed long tails and scheduling",
-    "",
-    "Process CPU µs/completed call includes all Host/Guest/VM/ART threads during the concurrent batch window. P99 is measured in a separate individually clocked-call phase; it includes clock overhead and is not batch-mean P99.",
-    "",
-    "| Threads | Case | CPU worker → same thread | CPU reduction | P99 worker → same thread (µs) | Voluntary switches/call worker → same thread |",
-    "| ---: | --- | ---: | ---: | ---: | ---: |",
-]
-for row in comparisons:
-    cpu, tail = row["cpu_ns_per_call"], row["call_p99_ns"]
-    switches = {
-        b: statistics.median(
-            r["cases"][row["case"]]["voluntary_per_call"]
-            for r in runs
-            if r["threads"] == row["threads"] and r["backend"] == b
-        )
-        for b in ("worker", "domain")
-    }
-    report.append(
-        f"| {row['threads']} | {row['case']} | {cpu['worker'] / 1000:.3f} → {cpu['domain'] / 1000:.3f} | {cpu['paired_median_reduction_pct']:.1f}% | {tail['worker'] / 1000:.3f} → {tail['domain'] / 1000:.3f} | {switches['worker']:.3f} → {switches['domain']:.3f} |"
-    )
-tail_exceptions = [
-    f"{row['threads']} thread(s), {row['case']}: "
-    f"{row['call_p99_ns']['domain_lower_pairs']}/{len(row['pairs'])} lower-P99 pairs"
-    for row in comparisons
-    if row["call_p99_ns"]["domain_lower_pairs"] != len(row["pairs"])
-]
-report += [
-    "",
-    "Long-tail consistency: "
-    + (
-        "; ".join(tail_exceptions)
-        + ". All other cases improved P99 in every pair. These exceptions are retained; their cause was not established."
-        if tail_exceptions
-        else "P99 improved in every pair for every case."
-    ),
-]
-report += [
-    "",
-    "## Interpretation and limits",
-    "",
-    "The result applies to warmed synchronous System.load native calls and these exact artifacts. It does not measure Pojav/FPS, Guest-created asynchronous threads, startup cost, arbitrary JREs, or independent Host/Guest signal virtualization.",
-    "The bionic reference uses the same C source with a different compiler/libc. It is a reference, not an exact subtraction isolating bridge instructions. Process CPU includes background work; it is not a sampled bridge-only CPU profile or a power measurement.",
-    "No affinity, spin-budget or production-default changes were made. Fixed warmup, fresh processes, AB/BA ordering, original outliers, temperature snapshots, native/APK hashes and all raw samples are retained. The pilot is excluded from this formal result. capture.json.gz preserves unedited run output and temperature snapshots; general device properties are restricted to build/model/ABI metadata.",
-    "See [PERFORMANCE.md](../../PERFORMANCE.md) for reproduction, JVM flags, timing boundaries and instrumentation limitations.",
+    "Both DSOs use the same workload source. Compiler and libc differences contribute to the observed overhead. Raw samples and process CPU are in the capture.",
     "",
 ]
 (output / "REPORT.md").write_text("\n".join(report))

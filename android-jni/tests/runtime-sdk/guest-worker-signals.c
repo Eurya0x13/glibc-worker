@@ -140,14 +140,22 @@ static void check_child_admission(void) {
   assert(!pthread_sigmask(SIG_SETMASK, &previous, NULL));
 }
 
-jint sdk_worker_signal_probe(JNIEnv *env, jclass cls) {
-  (void)cls;
+static void *exercise_guest_thread(void *unused) {
+  (void)unused;
   check_one_shot();
   check_child_admission();
   extern void sdk_guest_signalfd_probe(void);
   sdk_guest_signalfd_probe();
 
   assert(raise(SIGUSR2) == -1 && errno == EBUSY);
+  return NULL;
+}
+
+jint sdk_worker_signal_probe(JNIEnv *env, jclass cls) {
+  (void)cls;
+  pthread_t thread;
+  assert(!pthread_create(&thread, NULL, exercise_guest_thread, NULL));
+  assert(!pthread_join(thread, NULL));
   return (*env)->GetVersion(env) >= JNI_VERSION_1_6
              ? (WORKER_CHILDREN << 16) | CANCELLED_CHILDREN
              : -1;

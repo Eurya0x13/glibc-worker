@@ -41,7 +41,6 @@
 
 struct application {
   JavaVM *vm;
-  int worker;
   int worker_signals;
   int adopted_signals;
   int nonlocal;
@@ -1598,7 +1597,6 @@ static void router_quarantine_case(struct application *app, JNIEnv *env,
 static void *application_run(void *argument) {
   struct application *app = argument;
   JavaVM *vm = app->vm;
-  int worker = app->worker;
   JNIEnv *env;
   assert((*vm)->AttachCurrentThread(vm, &env, NULL) == JNI_OK);
   jclass cls = (*env)->FindClass(env, "SdkProbe");
@@ -1652,8 +1650,8 @@ static void *application_run(void *argument) {
     vm_suspend_and_sample(env, app->vm_signal_directory);
   }
   if (app->adopted_signals || app->worker_signals) {
-    extern void sdk_host_guest_fds(JNIEnv *, jclass, int, int);
-    sdk_host_guest_fds(env, cls, worker, app->adopted_signals);
+    extern void sdk_host_guest_fds(JNIEnv *, jclass, int);
+    sdk_host_guest_fds(env, cls, app->adopted_signals);
   }
   jmethodID probe = (*env)->GetStaticMethodID(env, cls, "probe", "(I[B)I");
   jmethodID tid = (*env)->GetStaticMethodID(env, cls, "tid", "()J");
@@ -1669,8 +1667,7 @@ static void *application_run(void *argument) {
   }
   jlong guest_tid = (*env)->CallStaticLongMethod(env, cls, tid);
   assert(!(*env)->ExceptionCheck(env));
-  assert(worker ? guest_tid != syscall(SYS_gettid)
-                : guest_tid == syscall(SYS_gettid));
+  assert(guest_tid == syscall(SYS_gettid));
   if (app->adopted_signals || app->worker_signals) {
     extern int sdk_host_held_guest_fd(JNIEnv *, jclass);
     app->held_guest_fd = sdk_host_held_guest_fd(env, cls);
@@ -1686,6 +1683,11 @@ static void retry_preclaim_failure(JNIEnv *env,
                                    int borrowed_relay) {
   sigset_t before, after;
   assert(!pthread_sigmask(SIG_SETMASK, NULL, &before));
+
+  struct gw_host_runtime_config retired = *config;
+  retired.backend = (enum gw_execution_backend)1;
+  assert(gw_host_runtime_start(env, &retired) == EINVAL);
+  assert(full_host_state() == GW_HOST_NEW);
 
   for (int invalid = 0; invalid < 2; ++invalid) {
     struct gw_host_bridge_config bridge = *config->bridge;
@@ -1748,7 +1750,7 @@ int main(int argc, char **argv) {
   assert(!gw_nonlocal_init());
 #endif
   assert(!gw_host_signal_bootstrap());
-  if (getenv("GW_TEST_HOST_FAULT_MASK") || test_adopted_signals) {
+  if (getenv("GW_TEST_HOST_FAULT_MASK") || test_guest_signalfd) {
     const int notifications[] = {SIGRTMIN,     SIGRTMIN + 1, SIGRTMIN + 2,
                                  SIGRTMIN + 3, SIGRTMIN + 4, SIGRTMIN + 5};
     assert(!gw_host_signal_channel_enable(notifications, 6));
@@ -1796,11 +1798,6 @@ int main(int argc, char **argv) {
                                           .bridge = &bridge,
                                           .signals = &signals};
   int worker_signals = !strcmp(argv[8], "worker-signals");
-  int worker = worker_signals || !strcmp(argv[8], "worker") ||
-               !strcmp(argv[8], "worker-borrowed-relay");
-  if (worker) {
-    config.backend = GW_EXECUTION_WORKER;
-  }
   if (worker_signals) {
     config.version = GW_HOST_RUNTIME_CONFIG_V2;
     config.guest_notification = 54;
@@ -1866,7 +1863,6 @@ int main(int argc, char **argv) {
   int nonlocal = !strcmp(argv[8], "nonlocal");
   struct application app = {
       .vm = vm,
-      .worker = worker,
       .worker_signals = worker_signals,
       .adopted_signals = test_adopted_signals,
       .nonlocal = nonlocal,
@@ -1911,10 +1907,9 @@ int main(int argc, char **argv) {
   assert((*vm)->DestroyJavaVM(vm) == JNI_OK);
   assert(!gw_host_signal_restore());
   printf(
-      "{\"result\":\"PASS\",\"backend\":\"%s\",\"array_bytes\":%d,"
+      "{\"result\":\"PASS\",\"backend\":\"same-thread\",\"array_bytes\":%d,"
       "\"nonlocal\":%s}\n",
-      worker ? "worker" : "same-thread", nonlocal ? 0 : 1048576,
-      nonlocal ? "true" : "false");
+      nonlocal ? 0 : 1048576, nonlocal ? "true" : "false");
   /* The Guest supervisor and idle VM bindings deliberately remain pinned. */
   fflush(NULL);
   _exit(0);

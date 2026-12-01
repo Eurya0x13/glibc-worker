@@ -80,7 +80,7 @@ APK 包名为 `dev.glibc.worker.domains.bootstrap`。Activity 按显式选定的
 位于该子进程，ART 位于 Activity 所在的父进程。测试限时 120 秒，报告记录
 子进程退出状态。
 
-输出位于本项目 `build/tests/same-thread/`：`linux/`、`android/` 保存构建 manifest、stdout/stderr 和成功 summary；`android-app-evidence/` 保存应用报告和 APK 哈希。失败时清除上一轮成功摘要。
+输出位于本项目 `build/tests/same-thread/`：`linux/`、`android/` 保存构建 manifest、stdout/stderr 和成功 summary；`hotspot-<ABI>-evidence/` 保存应用报告和 APK 哈希。失败时清除上一轮成功摘要。
 
 已观察到的通过平台为桌面 OpenJDK 17、Android ARM64 JRE 17 shell 和 V2239A Android 13 应用身份。报告中的 `full_guest_jni_bridge_validated`、`production_ready` 和 `performance_measured` 均保持 `false`。
 
@@ -94,4 +94,4 @@ Android exec 子进程复用 `jre_exec_compat.c`，在启动旧 HotSpot 前关�
 
 真实装载钩子、ClassLoader 自动卸载和应用 UID 下的启动期路由见 [System.load 接入](../../docs/zh/SYSTEM_LOAD.md)。此夹具支持固定的 Android JRE17 和 JRE21 制品。
 
-同一 APK 中的 worker、同线程后端与普通 bionic JNI 对比见 [性能测试](../../docs/zh/PERFORMANCE.md)。
+同一 APK 中同线程后端与普通 bionic JNI 对比见 [性能测试](../../docs/zh/PERFORMANCE.md)。

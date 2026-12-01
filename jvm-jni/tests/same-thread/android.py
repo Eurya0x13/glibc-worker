@@ -1,6 +1,7 @@
 """Package the pinned Android HotSpot/domain fixture under application UID."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -13,13 +14,17 @@ source = Path(__file__).resolve().parent
 project = source.parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--native", type=Path, required=True)
-parser.add_argument("--jre-assets", type=Path, required=True)
-parser.add_argument("--jre-libs", type=Path, required=True)
-parser.add_argument("--runtime", type=Path, required=True)
-parser.add_argument("--gradle", type=Path, required=True)
-parser.add_argument("--sdk", type=Path, required=True)
+parser.add_argument("--jre-assets", type=Path)
+parser.add_argument("--jre-libs", type=Path)
+parser.add_argument("--runtime", type=Path)
+parser.add_argument("--gradle", type=Path)
+parser.add_argument("--sdk", type=Path)
 parser.add_argument("--serial")
-parser.add_argument("--build-only", action="store_true")
+phase = parser.add_mutually_exclusive_group()
+phase.add_argument("--build-only", action="store_true")
+phase.add_argument("--reuse-apk", action="store_true")
+parser.add_argument("--output", type=Path)
+parser.add_argument("--timeout", type=int, default=180)
 parser.add_argument(
     "--jni-domain",
     action="store_true",
@@ -31,86 +36,143 @@ if not args.build_only and not args.serial:
     parser.error("--serial is required unless --build-only is selected")
 if args.system_load and args.jni_domain:
     parser.error("Choose one fixture")
-native, runtime = args.native.resolve(), args.runtime.resolve()
+native = args.native.resolve()
 manifest = json.loads((native / "manifest.json").read_text())
-if manifest["abi"] != "arm64-v8a" or manifest["host_libc"] != "bionic":
-    parser.error("This APK fixture requires a built ARM64 bionic Host")
+abi = manifest["abi"]
+if abi not in ("arm64-v8a", "x86_64") or manifest["host_libc"] != "bionic":
+    parser.error("This APK fixture requires a built Android bionic Host")
 output = project / "build/tests/same-thread"
-libraries = output / "android-jniLibs/arm64-v8a"
-if libraries.parent.exists():
-    shutil.rmtree(libraries.parent)
-libraries.mkdir(parents=True)
-payload = {
-    native / "host": "libdomain_host.so",
-    native / "guest": "libdomain_guest.so",
-    native / "probe.so": "libdomain_probe.so",
-    native / "libgcc_s.so.1": "libdomain_gcc.so",
-    runtime / "ld-linux-aarch64.so.1": "libdomain_loader.so",
-    runtime / "libc.so.6": "libdomain_libc.so",
-    runtime / "libm.so.6": "libdomain_libm.so",
-}
-if args.jni_domain:
-    payload[native / "conformance.so"] = "libdomain_conformance.so"
-if args.system_load:
-    if not (manifest.get("system_load") and manifest.get("signal_bootstrap")):
-        parser.error("System.load native fixture required")
-    for item in ("load", "reject", "ordinary"):
-        payload[native / ("system-" + item + ".so")] = (
-            "libdomain_system_" + item + ".so"
-        )
-for path, name in payload.items():
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    if manifest["sha256"].get(str(path)) != digest:
-        parser.error(f"Payload differs from the recorded native build: {path}")
-    shutil.copyfile(path, libraries / name)
 profile = manifest["jre_artifact"]
-for key in ("libjvm", "libjava"):
-    path = args.jre_libs / Path(profile[key]["path"]).name
-    if hashlib.sha256(path.read_bytes()).hexdigest() != profile[key]["sha256"]:
-        parser.error(f"JRE artifact mismatch: {path}")
-for name in ("jvm", "java", "verify", "net", "nio", "zip", "jimage"):
-    filename = "lib" + name + ".so"
-    shutil.copyfile(args.jre_libs / filename, libraries / filename)
-assets = output / "android-assets"
-(assets / "jre/lib/server").mkdir(parents=True, exist_ok=True)
-(assets / "jre/artifact.json").write_text(json.dumps(profile, indent=2) + "\n")
-for item in ("release", "conf", "lib/modules", "lib/tzdb.dat"):
-    src, dst = args.jre_assets / item, assets / "jre" / item
-    if src.is_dir():
-        shutil.copytree(src, dst, dirs_exist_ok=True)
-    else:
-        shutil.copyfile(src, dst)
-jar = native / "domain-probe.jar"
-if hashlib.sha256(jar.read_bytes()).hexdigest() != manifest["sha256"][str(jar)]:
-    parser.error("Java probe differs from recorded build")
-shutil.copyfile(jar, assets / jar.name)
-(assets / "system-fixture.jar").unlink(missing_ok=True)
-if args.system_load:
-    isolated = native / "system-fixture.jar"
-    if (
-        hashlib.sha256(isolated.read_bytes()).hexdigest()
-        != manifest["sha256"][str(isolated)]
-    ):
-        parser.error("Isolated ClassLoader fixture changed")
-    shutil.copyfile(isolated, assets / isolated.name)
-environment = {**os.environ, "ANDROID_HOME": str(args.sdk.resolve())}
-subprocess.run(
-    [
-        str(args.gradle.resolve()),
-        "-p",
-        str(source / "android"),
-        "--no-daemon",
-        "--console=plain",
-        "assembleDebug",
-    ],
-    env=environment,
-    check=True,
+fixture = (
+    "smoke"
+    if args.system_load
+    else "coverage"
+    if args.jni_domain
+    else "hotspot"
 )
-apk = output / "android-app/outputs/apk/debug/app-debug.apk"
+apk = output / f"{fixture}-{abi}.apk"
+identity = apk.with_suffix(".json")
+
+
+def digest_file(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+build_hash = digest_file(native / "manifest.json")
+if args.reuse_apk:
+    if json.loads(identity.read_text()) != {
+        "manifest": build_hash,
+        "apk": digest_file(apk),
+    }:
+        parser.error("Prepared APK does not match this fixture build")
+else:
+    if not all(
+        (args.runtime, args.jre_assets, args.jre_libs, args.gradle, args.sdk)
+    ):
+        parser.error(
+            "Building requires --runtime, --jre-assets, --jre-libs, --gradle and --sdk"
+        )
+    output.mkdir(parents=True, exist_ok=True)
+    with (output / "package.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        runtime = args.runtime.resolve()
+        libraries = output / "android-jniLibs" / abi
+        if libraries.parent.exists():
+            shutil.rmtree(libraries.parent)
+        libraries.mkdir(parents=True)
+        payload = {
+            native / "host": "libdomain_host.so",
+            native / "guest": "libdomain_guest.so",
+            native / "probe.so": "libdomain_probe.so",
+            native / "libgcc_s.so.1": "libdomain_gcc.so",
+            runtime
+            / manifest.get(
+                "loader", "ld-linux-aarch64.so.1"
+            ): "libdomain_loader.so",
+            runtime / "libc.so.6": "libdomain_libc.so",
+            runtime / "libm.so.6": "libdomain_libm.so",
+        }
+        if args.jni_domain:
+            payload[native / "conformance.so"] = "libdomain_conformance.so"
+        if args.system_load:
+            if not (
+                manifest.get("system_load") and manifest.get("signal_bootstrap")
+            ):
+                parser.error("System.load native fixture required")
+            for item in ("load", "reject", "ordinary"):
+                payload[native / ("system-" + item + ".so")] = (
+                    "libdomain_system_" + item + ".so"
+                )
+        for path, name in payload.items():
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if manifest["sha256"].get(str(path)) != digest:
+                parser.error(
+                    f"Payload differs from the recorded native build: {path}"
+                )
+            shutil.copyfile(path, libraries / name)
+        for key in ("libjvm", "libjava"):
+            path = args.jre_libs / Path(profile[key]["path"]).name
+            if (
+                hashlib.sha256(path.read_bytes()).hexdigest()
+                != profile[key]["sha256"]
+            ):
+                parser.error(f"JRE artifact mismatch: {path}")
+        for name in ("jvm", "java", "verify", "net", "nio", "zip", "jimage"):
+            filename = "lib" + name + ".so"
+            shutil.copyfile(args.jre_libs / filename, libraries / filename)
+        assets = output / "android-assets"
+        if assets.exists():
+            shutil.rmtree(assets)
+        (assets / "jre/lib/server").mkdir(parents=True, exist_ok=True)
+        (assets / "jre/artifact.json").write_text(
+            json.dumps(profile, indent=2) + "\n"
+        )
+        for item in ("release", "conf", "lib/modules", "lib/tzdb.dat"):
+            src, dst = args.jre_assets / item, assets / "jre" / item
+            if src.is_dir():
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+            else:
+                shutil.copyfile(src, dst)
+        jar = native / "domain-probe.jar"
+        if (
+            hashlib.sha256(jar.read_bytes()).hexdigest()
+            != manifest["sha256"][str(jar)]
+        ):
+            parser.error("Java probe differs from recorded build")
+        shutil.copyfile(jar, assets / jar.name)
+        if args.system_load:
+            isolated = native / "system-fixture.jar"
+            if (
+                hashlib.sha256(isolated.read_bytes()).hexdigest()
+                != manifest["sha256"][str(isolated)]
+            ):
+                parser.error("Isolated ClassLoader fixture changed")
+            shutil.copyfile(isolated, assets / isolated.name)
+        environment = {**os.environ, "ANDROID_HOME": str(args.sdk.resolve())}
+        subprocess.run(
+            [
+                str(args.gradle.resolve()),
+                "-p",
+                str(source / "android"),
+                f"-PfixtureAbi={abi}",
+                "--no-daemon",
+                "--console=plain",
+                "assembleDebug",
+            ],
+            env=environment,
+            check=True,
+        )
+        shutil.copyfile(
+            output / "android-app/outputs/apk/debug/app-debug.apk", apk
+        )
+        identity.write_text(
+            json.dumps({"manifest": build_hash, "apk": digest_file(apk)}) + "\n"
+        )
 if args.build_only:
     print(apk)
     raise SystemExit(0)
-evidence = output / "android-app-evidence"
+evidence = args.output or output / f"{fixture}-{abi}-evidence"
 evidence.mkdir(parents=True, exist_ok=True)
 (evidence / "summary.json").unlink(missing_ok=True)
 (evidence / "native-manifest.json").write_text(
@@ -142,7 +204,7 @@ if "package:" + package in installed.stdout.splitlines():
         check=True,
     )
 subprocess.run(
-    ["android", "install", "--device=" + args.serial, "--apks=" + str(apk)],
+    [*adb, "install", "-r", str(apk)],
     check=True,
 )
 installed = subprocess.check_output(
@@ -160,7 +222,7 @@ options = ["--ez", "signalPressure", "true"] if args.system_load else []
 subprocess.run(
     [*adb, "shell", "am", "start", "-n", activity, *options], check=True
 )
-deadline = time.monotonic() + 180
+deadline = time.monotonic() + args.timeout
 report = ""
 while time.monotonic() < deadline:
     read = subprocess.run(

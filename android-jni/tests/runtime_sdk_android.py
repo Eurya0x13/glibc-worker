@@ -307,9 +307,7 @@ def write_manifest():
 rows = []
 cases = [
     ("default", False),
-    ("worker", False),
     ("borrowed-relay", False),
-    ("worker-borrowed-relay", False),
     ("reject-ordinary-libc", True),
     ("reject-service", True),
 ]
