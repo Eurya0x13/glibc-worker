@@ -36,6 +36,6 @@ python3 core/tests/mutex_contract.py \
 
 The runner first executes the standard-host positive control under ASan/UBSan, then the fixture under the selected loader/libc. Without runtime arguments it runs only the host control. QEMU success does not validate Android or dual-libc execution. `summary.json` records mode, artifact hashes and structured results.
 
-Android links the same C fixture into core's Guest probe. Smoke/coverage require a unique `MUTEX_CONTRACT` JSON confirming 12 robust rejections and ordinary-lock success. jvm-jni owns composition and the APK. After replacing a prebuilt runtime with `GW_DEPS_READY=1`, force preparation/packaging and verify APK hashes; an old APK's PASS is insufficient.
+The retired Android test APK used this C fixture inside a dual-libc process. The standalone test above checks the selected GNU runtime directly. Its summary records the loader and libc hashes and the observed mutex behavior.
 
 These tests do not cover SIGKILL, arbitrary signal termination, raw SYS_exit, process crashes or the full pthread specification. Explicit rejection avoids claiming robust recovery for those paths.

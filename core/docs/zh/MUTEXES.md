@@ -36,6 +36,6 @@ python3 core/tests/mutex_contract.py \
 
 脚本先用 ASan/UBSan 执行主机标准 glibc 正对照，再由指定 loader/libc 执行 GNU 夹具。省略 runtime 参数只运行主机正对照；QEMU 结果不代表 Android 或双 libc 验证。`summary.json` 记录运行方式、制品散列和结构化结果。
 
-真实 Android 测试将同一纯 C 夹具链接进 core 的 Guest probe；smoke/coverage 都要求唯一 `MUTEX_CONTRACT` JSON，确认 12 种 robust 配置拒绝且普通锁检查通过。组合测试与 APK 的所有权仍归 jvm-jni。若刚刚替换了预构建 GNU runtime 并使用 `GW_DEPS_READY=1`，应强制重跑准备/打包任务并核对 APK 内制品散列，不能使用旧 APK 的 PASS。
+已退役的 Android 测试 APK 曾在双 libc 进程中执行这套 C 用例。上面的独立测试直接验证所选 GNU runtime，结果记录 loader 和 libc 的散列及实际观察到的锁行为。
 
 专项检查不覆盖 SIGKILL、任意信号终止、raw SYS_exit、进程崩溃或完整 pthread 规范；显式拒绝 robust 初始化使本项目不再为这些恢复路径宣称能力。

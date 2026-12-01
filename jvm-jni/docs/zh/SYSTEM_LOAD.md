@@ -60,8 +60,6 @@ python3 jvm-jni/tests/same-thread/system-load.py \
 # 显式选择固定的 Android JRE 制品。
 export JAVA_HOME="$JDK17"
 export PATH="$JAVA_HOME/bin:$PATH"
-GW_ABI=arm64-v8a python3 jvm-jni/tests/scripts/prepare-zstd.py --fetch-only
-python3 android-jni/tests/gen-binding-capacity.py --output jvm-jni/build/native/generated
 GW_ABI=arm64-v8a GW_JRE_ARTIFACT=angelaura-21-arm64 \
   python3 jvm-jni/tests/scripts/prepare-jre.py
 

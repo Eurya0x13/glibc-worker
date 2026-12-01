@@ -21,21 +21,15 @@ JRE/zstd hashes are in tests/config/targets.json; extra JAR/source-JAR/per-ABI n
 
 Android deploys lib*.so images. Guest preloads dependencies by absolute installed paths then resolves original SONAMEs. JARs still extract their own resources and call System.load; content policy finds identical installed bytes. No assume-loaded/native-path bypass or symbol whitelist is used.
 
-## Running
+## Current coverage
 
-From the workspace root:
-
-```sh
-jvm-jni/tests/coverage/run.sh --device SERIAL --native-jar lz4
-jvm-jni/tests/coverage/run.sh --device SERIAL --native-jar snappy --reuse-apk
-jvm-jni/tests/coverage/run.sh --device SERIAL --native-jar rocksdb --reuse-apk
-```
-
-The first build enables GW_NATIVE_JARS=1; --native-jar configures it. Each library uses a new app test process, first completing basic JNI/SQLite/zstd coverage, then its data/lifecycle checks. Do not concurrently contend for the same test package.
+The paired-thread test APK provided the LZ4, Snappy and RocksDB cases above.
+Those cases are historical. The same-thread System.load fixture exercises the
+unmodified zstd-jni JAR. See the [4 KiB round-trip procedure](PERFORMANCE.md#4-kib-zstd-jni-round-trip).
 
 ## Pass criteria and limits
 
-Require regular app UID, correct JRE/ABI, unmodified hashes, all functional assertions, two resource lifecycles, logical ClassLoader unload, reference cleanup, Guest stop and JVM destruction. Timeout, CheckJNI violation, wrong data or incomplete exit fails. tests/check.py enforces results under build/test-results/.
+Require regular app UID, correct JRE/ABI, unmodified hashes, all functional assertions, two resource lifecycles, logical ClassLoader unload, reference cleanup, Guest stop and JVM destruction. Timeout, CheckJNI violation, wrong data or incomplete exit fails.
 
 Logical unload does not guarantee mappings disappear; GNU UNIQUE and upstream behavior can retain DSOs. Closing RocksDB need not immediately stop process-wide background pools. Record resource ownership, threads and mappings separately rather than equating them with leaks or complete unload.
 

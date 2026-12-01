@@ -21,21 +21,15 @@ JRE/zstd 的散列位于 `tests/config/targets.json`；额外 JAR、source JAR �
 
 Android 按 lib*.so 部署映像。Guest loader 按绝对安装路径预加载依赖，再通过原始 SONAME 解析。JAR 仍自行解包资源并调用 System.load；公共内容策略找到已安装的相同字节映像。测试不设置 assume-loaded 或 native-path 绕过，也不维护函数符号白名单。
 
-## 执行
+## 当前覆盖
 
-从工作区根目录运行：
-
-```sh
-jvm-jni/tests/coverage/run.sh --device SERIAL --native-jar lz4
-jvm-jni/tests/coverage/run.sh --device SERIAL --native-jar snappy --reuse-apk
-jvm-jni/tests/coverage/run.sh --device SERIAL --native-jar rocksdb --reuse-apk
-```
-
-首次构建启用 `GW_NATIVE_JARS=1`；runner 会为 `--native-jar` 设置它。每个库在新的应用测试进程中运行，先完成基础 JNI/SQLite/zstd 覆盖，再执行所选库的完整数据与生命周期检查。不要并行争用同一个测试包。
+上表的 LZ4、Snappy 和 RocksDB 用例由已退役的双线程测试 APK 执行，现保留为历史记录。
+同线程 System.load 测试运行上游原版 zstd-jni JAR。复现步骤见
+[4 KiB 压缩往返](PERFORMANCE.md#4-kib-zstd-jni-压缩往返)。
 
 ## 通过标准和限制
 
-结果必须包含普通应用 UID、正确 JRE/ABI、未修改制品散列、全部功能断言、两次资源生命周期、类加载器逻辑卸载、JNI 引用清理、Guest 停止和 JVM 销毁。超时、CheckJNI 违规、错误数据或退出不完整均为失败。具体检查由 `tests/check.py` 执行，结果位于 `build/test-results/`。
+结果必须包含普通应用 UID、正确 JRE/ABI、未修改制品散列、全部功能断言、两次资源生命周期、类加载器逻辑卸载、JNI 引用清理、Guest 停止和 JVM 销毁。超时、CheckJNI 违规、错误数据或退出不完整均为失败。
 
 逻辑卸载不保证映像物理消失，GNU UNIQUE 等上游行为可能保留 DSO。RocksDB 关闭数据库也不保证其进程级后台线程池立即退出。必须分别记录资源所有权、线程和映射，不能把它们混为泄漏或完全卸载的证明。
 

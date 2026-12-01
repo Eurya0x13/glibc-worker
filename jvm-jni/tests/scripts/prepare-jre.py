@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -39,6 +38,9 @@ if assets.exists():
 assets.mkdir(parents=True)
 native = root / "jvm-jni/build/tests/android/jniLibs" / ABI
 native.mkdir(parents=True, exist_ok=True)
+metadata = root / "jvm-jni/build/native"
+metadata.mkdir(parents=True, exist_ok=True)
+
 # Only explicitly reviewed artifacts may use the private startup cache.
 jvm = jre / artifact["libjvm"]["path"]
 jvm_sha = artifact["libjvm"]["sha256"]
@@ -57,7 +59,7 @@ if artifact["startup"] == "saved-jvm-path":
     ):
         raise SystemExit("Private JVM path cache symbol changed")
     offset = int(matches[0][1], 16)
-(root / "jvm-jni/build/native/jre-layout.h").write_text(
+(metadata / "jre-layout.h").write_text(
     "#define JRE_USE_JLI %d\n"
     "#define JRE_LAUNCHER_JNI_BASELINE %d\n"
     "#define JRE_PATH_CACHE_OFFSET 0x%xUL\n#define JRE_PATH_CACHE_SIZE %d\n"
@@ -90,7 +92,7 @@ if artifact["startup"] == "saved-jvm-path":
 )
 libjava_sha = artifact["libjava"]["sha256"]
 profile = artifact["id"]
-(root / "jvm-jni/build/native/jre-adapter-profile.h").write_text(
+(metadata / "jre-adapter-profile.h").write_text(
     '#define GW_JVM_PROFILE_NAME "%s"\n'
     '#define GW_JVM_LIBJAVA_SHA256 "%s"\n'
     '#define GW_JVM_LIBJVM_SHA256 "%s"\n'
@@ -108,7 +110,7 @@ layout = ["F\ttest-target.properties", "F\tjre-artifact.json"]
     + TARGET["zstd_resource"]
     + "\n"
 )
-previous = root / "jvm-jni/build/native/android-jre.json"
+previous = metadata / "android-jre.json"
 if previous.is_file():
     for name in json.loads(previous.read_text()).get("libraries", {}):
         (native / name).unlink(missing_ok=True)
@@ -150,50 +152,6 @@ for support in artifact.get("ndk_libraries", []):
     shutil.copy2(source, native / source.name)
 shutil.copy2(jre / "release", assets / "release")
 layout.append("F\trelease")
-classes = root / "jvm-jni/build/jre-smoke-classes"
-if classes.exists():
-    shutil.rmtree(classes)
-classes.mkdir(parents=True, exist_ok=True)
-native_jars = os.environ.get("GW_NATIVE_JARS", "0") == "1"
-sources = sorted(
-    str(p)
-    for base in [
-        root / "android-jni/src/java",
-        root / "jvm-jni/src/java",
-        root / "android-jni/tests/java",
-        root / "jvm-jni/tests/java",
-        root / "jvm-jni/build/native/generated/java",
-    ]
-    for p in base.rglob("*.java")
-    if native_jars
-    or not (p.parent.name == "compat" and p.name.endswith("Workload.java"))
-)
-classpath = [str(root / "jvm-jni/vendor/zstd-jni-1.5.7-6.jar")]
-if native_jars:
-    for pin in json.loads(
-        (root / "jvm-jni/tests/config/native-jars.json").read_text()
-    ):
-        classpath.append(
-            str(root / "jvm-jni/vendor" / pin["url"].rsplit("/", 1)[1])
-        )
-subprocess.run(
-    [
-        "javac",
-        "--release",
-        "8",
-        "-cp",
-        os.pathsep.join(classpath),
-        "-d",
-        str(classes),
-        *sources,
-    ],
-    check=True,
-)
-subprocess.run(
-    ["jar", "cf", str(assets / "smoke.jar"), "-C", str(classes), "."],
-    check=True,
-)
-layout.append("F\tsmoke.jar")
 (assets / "layout.tsv").write_text("\n".join(layout) + "\n")
 manifest = {
     "abi": ABI,
@@ -214,7 +172,7 @@ manifest = {
         "size": 4096 if offset else 0,
     },
 }
-(root / "jvm-jni/build/native/android-jre.json").write_text(
+(metadata / "android-jre.json").write_text(
     json.dumps(manifest, indent=2) + "\n"
 )
 print("Android JRE prepared:", len(libs), "libraries; archive SHA256", sha)

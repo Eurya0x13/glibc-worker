@@ -268,7 +268,6 @@ jobs:
         id: android-test-app
         if: ${{ !cancelled() && matrix.abi == 'x86_64' && steps.runtime-build.outcome == 'success' }}
         env:
-          GW_DEPS_READY: '1'
           GW_JRE_ARTIFACT: pojav-17-ec28559-x86_64
         run: |
           sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
@@ -277,8 +276,12 @@ jobs:
           "$ANDROID_HOME/platform-tools/adb" version
           printf '%s\n' "$sdk_tools" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
-          jvm-jni/tests/smoke/run.sh --abi "$GW_ABI" --build-only
-          jvm-jni/tests/coverage/run.sh --abi "$GW_ABI" --build-only
+          results="$PWD/jvm-jni/build/ci-android"
+          mkdir -p "$results"
+          for suite in smoke coverage; do
+            jvm-jni/tests/"$suite"/run.sh --abi "$GW_ABI" --build-only \
+              2>&1 | tee "$results/build-$suite.log"
+          done
           python3 jvm-jni/tests/scripts/test-jre-artifacts.py
       - name: Test Android smoke and coverage in an emulator
         if: ${{ !cancelled() && steps.android-test-app.outcome == 'success' }}
