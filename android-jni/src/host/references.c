@@ -219,25 +219,33 @@ jclass fh_declaring_class(struct host_context *c, jobject member) {
   return cls;
 }
 
-/* Token -> raw VM reference. Locals resolve only for their owning context:
-   a JNI local reference is invalid off its own thread, so cross-context use
-   is reported as an error rather than returned. */
-jobject fh_ref(struct host_context *c, jobject t) {
-  if (!t) {
+/* Called with handles_lock held. A local belongs to one context; global and
+   weak tokens can be used by any context. */
+static jobject resolve_ref_locked(struct host_context *c, jobject token) {
+  struct handle *h = get_handle(token);
+  if (!h || h->kind > H_WEAK || (h->kind == H_LOCAL && h->owner != c->id)) {
+    return NULL;
+  }
+  return h->value;
+}
+
+static void invalid_reference(struct host_context *c) {
+  handle_error(c, FB_FAILURE_STATE, "Stale or foreign JNI reference token");
+}
+
+jobject fh_ref(struct host_context *c, jobject token) {
+  if (!token) {
     return NULL;
   }
 
   pthread_mutex_lock(&handles_lock);
-  struct handle *h = get_handle(t);
-  void *v = NULL;
-  if (h && h->kind <= H_WEAK && (h->kind != H_LOCAL || h->owner == c->id)) {
-    v = h->value;
-  }
+  jobject value = resolve_ref_locked(c, token);
   pthread_mutex_unlock(&handles_lock);
-  if (!v) {
-    handle_error(c, FB_FAILURE_STATE, "Stale or foreign JNI reference token");
+
+  if (!value) {
+    invalid_reference(c);
   }
-  return v;
+  return value;
 }
 
 /* Token -> interned method/field pointer, requiring the exact kind; a
@@ -325,8 +333,9 @@ const char *fh_describe(struct host_context *c, jobject member) {
 /* Decode call arguments for a method token. Variant 'A' reads a prepared
    jvalue array; otherwise a va_list is widened per the stored parameter types
    (JNI promotes sub-int and float arguments). Object arguments arrive as
-   tokens and are resolved with fh_ref. Returns 0 when the handle is not a
-   method, its descriptor cannot be marshalled, or required args are absent. */
+   tokens and are resolved after the arguments are copied. Returns 0 when the
+   handle is not a method, its descriptor cannot be marshalled, or required args
+   are absent. */
 int fh_decode(struct host_context *c, jobject id, jobject raw, char variant,
               jvalue *out) {
   char types[FB_ARGS];
@@ -395,9 +404,25 @@ int fh_decode(struct host_context *c, jobject id, jobject raw, char variant,
     va_end(va);
   }
 
-  for (int i = 0; i < n; i++) {
-    if (types[i] == 'L') {
-      out[i].l = fh_ref(c, out[i].l);
+  int first = 0;
+  while (first < n && (types[first] != 'L' || !out[first].l)) {
+    first++;
+  }
+  if (first < n) {
+    /* Only private argument storage is accessed under the lock. Throwing a
+       JNI exception may reenter the VM, so report failures after unlock. */
+    int invalid = 0;
+    pthread_mutex_lock(&handles_lock);
+    for (int i = first; i < n; i++) {
+      if (types[i] == 'L' && out[i].l) {
+        out[i].l = resolve_ref_locked(c, out[i].l);
+        invalid += !out[i].l;
+      }
+    }
+    pthread_mutex_unlock(&handles_lock);
+
+    for (int failure = 0; failure < invalid; failure++) {
+      invalid_reference(c);
     }
   }
   return !c->marshal_error;

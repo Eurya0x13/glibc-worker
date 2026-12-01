@@ -529,6 +529,61 @@ static void method_parameters(void) {
   assert(!weak_count);
 }
 
+static int decode_varargs(struct host_context *c, jobject method, jvalue *out,
+                          ...) {
+  va_list args;
+  va_start(args, out);
+  int ok = fh_decode(c, method, (jobject)&args, 'V', out);
+  va_end(args);
+  return ok;
+}
+
+static void decode_references(void) {
+  struct host_context owner = {.env = &env}, other = {.id = 1, .env = &env};
+  struct vm_class clazz = {4};
+  jobject method = fh_add_id(&owner, (void *)(uintptr_t)19, H_METHOD,
+                             "([BI[CLx;Lx;Lx;)V", (jclass)&clazz);
+  jobject value = (jobject)(uintptr_t)73;
+  jobject local = fh_add_ref(&owner, value, H_LOCAL);
+  jobject global = fh_add_ref(&other, value, H_GLOBAL);
+  jobject weak = fh_add_ref(&other, value, H_WEAK);
+  jobject foreign = fh_add_ref(&other, value, H_LOCAL);
+  jobject stale = fh_add_ref(&owner, value, H_GLOBAL);
+  fh_drop_token(stale);
+  jvalue args[] = {{.l = local},  {.i = 19},   {.l = NULL},
+                   {.l = global}, {.l = weak}, {.l = local}};
+  jvalue out[FB_ARGS];
+
+  for (int variant = 0; variant < 2; variant++) {
+    int ok = variant ? decode_varargs(&owner, method, out, local, 19,
+                                      (jobject)NULL, global, weak, local)
+                     : fh_decode(&owner, method, (jobject)args, 'A', out);
+    assert(ok && out[0].l == value && out[1].i == 19 && !out[2].l);
+    assert(out[3].l == value && out[4].l == value && out[5].l == value);
+  }
+
+  /* Resolve valid neighbors even when other arguments are stale, belong to
+     another context, or represent an ID. Preserve the pending exception. */
+  args[0].l = stale;
+  args[2].l = foreign;
+  args[5].l = method;
+  int errors = atomic_load(&counters.errors);
+  pending_exception = 1;
+  assert(!fh_decode(&owner, method, (jobject)args, 'A', out));
+  assert(!out[0].l && !out[2].l && !out[5].l);
+  assert(out[3].l == value && out[4].l == value);
+  assert(owner.marshal_error == FB_FAILURE_STATE && pending_exception);
+  assert(atomic_load(&counters.errors) == errors + 3);
+  pending_exception = 0;
+
+  fh_drop_locals(&owner, 0);
+  fh_drop_locals(&other, 0);
+  fh_drop_token(global);
+  fh_drop_token(weak);
+  sweep_ids(&env, 1);
+  assert(!weak_count);
+}
+
 static void reflection_boundaries(void) {
   struct host_context c = {.env = &env};
   char text[FB_SIG + 1];
@@ -557,6 +612,7 @@ int main(void) {
   dynamic_owners();
   references();
   method_parameters();
+  decode_references();
   reflection_boundaries();
 
   printf(
