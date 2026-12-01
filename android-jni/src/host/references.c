@@ -6,14 +6,20 @@
 #include "slot_store.h"
 #include "resource_limits.h"
 
-/* C owns VM references and signatures; the backend owns stable slots and
-   dense per-context local indexes. All accesses hold handles_lock. Tokens
-   are private opaque values, never raw VM pointers or Guest dereferences. */
+struct method_parameters {
+  int count; /* Negative when the descriptor cannot be used for a call. */
+  char types[];
+};
+
+/* C owns VM references and method parameter types; the backend owns stable
+   slots and dense per-context local indexes. All accesses hold handles_lock.
+   Tokens are private opaque values, never raw VM pointers or Guest
+   dereferences. */
 struct handle {
   void *value;
   int kind, owner;
   jweak clazz;
-  char *signature; /* Owned only by a method ID with a descriptor. */
+  struct method_parameters *parameters;
 };
 static struct gw_slot_store *handles;
 static pthread_mutex_t handles_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -91,6 +97,20 @@ jobject fh_add_ref(struct host_context *c, jobject value, int kind) {
   return (jobject)(uintptr_t)token;
 }
 
+/* Keep an ID usable for identity/reflection even if its descriptor cannot
+   be marshalled. Decoding such an ID reports the error at invocation. */
+static struct method_parameters *method_parameters_create(const char *sig) {
+  char types[FB_ARGS], ret;
+  int count = 0;
+  int valid = sig_types(sig, types, &count, &ret);
+  struct method_parameters *params = malloc(sizeof *params + count);
+  if (params) {
+    params->count = valid ? count : -1;
+    memcpy(params->types, types, count);
+  }
+  return params;
+}
+
 /* Intern a method/field ID keyed by (kind, value, same declaring class).
    Interned entries carry owner -1 and no frame level: they are not tied to
    any local frame and stay valid until the class is collected (sweep_ids)
@@ -127,13 +147,14 @@ jobject fh_add_id(struct host_context *c, void *value, int kind,
     handle_error(c, FB_FAILURE_MEMORY, "Cannot retain declaring class");
     return NULL;
   }
-  /* A method descriptor belongs to the ID until its declaring class is
-     swept. Field IDs only need the weak class identity. */
-  int needs_signature = kind == H_METHOD && sig && sig[0];
-  char *signature = needs_signature ? strdup(sig) : NULL;
+  /* Prepare arguments once, on an intern miss. Field IDs only need the
+     weak declaring class. */
+  int needs_parameters = kind == H_METHOD && sig && sig[0];
+  struct method_parameters *params =
+      needs_parameters ? method_parameters_create(sig) : NULL;
   uint64_t token = 0;
   struct handle *h = NULL;
-  if (!needs_signature || signature) {
+  if (!needs_parameters || params) {
     h = insert_handle(-1, 0, &token);
   }
 
@@ -142,13 +163,13 @@ jobject fh_add_id(struct host_context *c, void *value, int kind,
     h->kind = kind;
     h->owner = -1;
     h->clazz = weak;
-    h->signature = signature;
+    h->parameters = params;
     atomic_fetch_add(&gw_host_bridge->id_cache_weak, 1);
   } else {
     if (h) {
       gw_slot_erase(handles, token);
     }
-    free(signature);
+    free(params);
     (*env)->DeleteWeakGlobalRef(env, weak);
     token = 0;
   }
@@ -172,7 +193,7 @@ void sweep_ids(JNIEnv *env, int all) {
     if (h && h->kind >= H_METHOD &&
         (all || (*env)->IsSameObject(env, h->clazz, NULL))) {
       (*env)->DeleteWeakGlobalRef(env, h->clazz);
-      free(h->signature);
+      free(h->parameters);
       gw_slot_erase(handles, token);
       atomic_fetch_sub(&gw_host_bridge->id_cache_weak, 1);
     } else {
@@ -302,22 +323,23 @@ const char *fh_describe(struct host_context *c, jobject member) {
 }
 
 /* Decode call arguments for a method token. Variant 'A' reads a prepared
-   jvalue array; otherwise a va_list is widened per the stored descriptor
+   jvalue array; otherwise a va_list is widened per the stored parameter types
    (JNI promotes sub-int and float arguments). Object arguments arrive as
    tokens and are resolved with fh_ref. Returns 0 when the handle is not a
-   method, its signature no longer parses, or required args are absent. */
+   method, its descriptor cannot be marshalled, or required args are absent. */
 int fh_decode(struct host_context *c, jobject id, jobject raw, char variant,
               jvalue *out) {
-  char types[FB_ARGS], ret;
-  int n;
-
+  char types[FB_ARGS];
   pthread_mutex_lock(&handles_lock);
   struct handle *h = get_handle(id);
-  int parsed =
-      h && h->kind == H_METHOD && sig_types(h->signature, types, &n, &ret);
+  int n = h && h->kind == H_METHOD && h->parameters ? h->parameters->count : -1;
+  if (n > 0) {
+    /* A class sweep may release the ID as soon as the lock is dropped. */
+    memcpy(types, h->parameters->types, n);
+  }
   pthread_mutex_unlock(&handles_lock);
 
-  if (!parsed) {
+  if (n < 0) {
     handle_error(c, FB_FAILURE_ARGUMENT, "Invalid method token or descriptor");
     return 0;
   }

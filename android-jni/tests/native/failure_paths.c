@@ -21,10 +21,10 @@ static _Atomic int fail_memory, fail_tls, tls_scope, fail_pages, fail_private;
 void *__real_calloc(size_t, size_t);
 
 static _Atomic int fail_signature;
-char *__real_strdup(const char *text);
+void *__real_malloc(size_t size);
 
-char *__wrap_strdup(const char *text) {
-  return atomic_load(&fail_signature) ? NULL : __real_strdup(text);
+void *__wrap_malloc(size_t size) {
+  return atomic_load(&fail_signature) ? NULL : __real_malloc(size);
 }
 
 void *__wrap_calloc(size_t count, size_t size) {

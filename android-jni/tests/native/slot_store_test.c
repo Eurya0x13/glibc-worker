@@ -496,6 +496,39 @@ static void references(void) {
   pending_exception = 0;
 }
 
+static void method_parameters(void) {
+  struct host_context c = {.env = &env};
+  struct vm_class clazz = {3};
+  char signature[FB_ARGS + 4];
+  signature[0] = '(';
+  memset(signature + 1, 'I', FB_ARGS);
+  memcpy(signature + 1 + FB_ARGS, ")V", 3);
+  jobject id =
+      fh_add_id(&c, (void *)(uintptr_t)50, H_METHOD, signature, (jclass)&clazz);
+  jvalue args[FB_ARGS], decoded[FB_ARGS];
+  for (int i = 0; i < FB_ARGS; i++) {
+    args[i].i = i + 1;
+  }
+  assert(id && fh_decode(&c, id, (jobject)args, 'A', decoded));
+  for (int i = 0; i < FB_ARGS; i++) {
+    assert(decoded[i].i == args[i].i);
+  }
+
+  /* The VM identity may still be needed for reflection even if the
+     descriptor is unavailable or cannot be used to marshal a call. */
+  const char *invalid[] = {NULL, "", "(IX)V"};
+  for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; i++) {
+    void *value = (void *)(uintptr_t)(51 + i);
+    id = fh_add_id(&c, value, H_METHOD, invalid[i], (jclass)&clazz);
+    assert(id && fh_id(&c, id, H_METHOD) == value);
+    assert(!fh_decode(&c, id, (jobject)args, 'A', decoded));
+    assert(c.marshal_error == FB_FAILURE_ARGUMENT);
+    c.marshal_error = pending_exception = 0;
+  }
+  sweep_ids(&env, 1);
+  assert(!weak_count);
+}
+
 static void reflection_boundaries(void) {
   struct host_context c = {.env = &env};
   char text[FB_SIG + 1];
@@ -523,6 +556,7 @@ int main(void) {
   frame_retirement();
   dynamic_owners();
   references();
+  method_parameters();
   reflection_boundaries();
 
   printf(
