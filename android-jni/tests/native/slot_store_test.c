@@ -60,13 +60,13 @@ static void storage_failures(void) {
 
     if (s) {
       for (size_t i = 0; i < 160; i++) {
-        uint64_t *p = gw_slot_insert(s, (int)(i % 3), &tokens[i]);
+        uint64_t *p = gw_slot_insert(s, (int)(i % 3), 0, &tokens[i]);
         if (p) {
           *p = i + 1;
         } else {
           assert(!tokens[i]);
           fail_at = SIZE_MAX;
-          p = gw_slot_insert(s, (int)(i % 3), &tokens[i]);
+          p = gw_slot_insert(s, (int)(i % 3), 0, &tokens[i]);
           assert(p);
           *p = i + 1;
         }
@@ -81,7 +81,7 @@ static void storage_failures(void) {
 
       for (int owner = 0; owner < 3; owner++) {
         uint64_t token = 123;
-        assert(!gw_slot_owned(s, owner, 0, &token) && !token);
+        assert(!gw_slot_last_owned(s, owner, 0, &token) && !token);
       }
 
       assert(gw_slot_destroy(s));
@@ -102,7 +102,7 @@ static void generations_and_owners(void) {
   assert(s);
   uint64_t stale[128];
   for (size_t i = 0; i < 128; i++) {
-    assert(gw_slot_insert(s, 1, &stale[i]));
+    assert(gw_slot_insert(s, 1, 0, &stale[i]));
     assert(gw_slot_index_insert(s, stale[i], 1, 7));
     assert(gw_slot_erase(s, stale[i]));
     assert(!gw_slot_index_candidate(s, 1, 7, 0) && !gw_slot_index_at(s, 0));
@@ -111,7 +111,7 @@ static void generations_and_owners(void) {
     }
   }
   uint64_t token;
-  void *p = gw_slot_insert(s, 1, &token);
+  void *p = gw_slot_insert(s, 1, 0, &token);
   assert(p && (uint32_t)token > 64);
   assert(gw_slot_erase(s, token));
   assert(gw_slot_destroy(s) && !outstanding);
@@ -120,7 +120,7 @@ static void generations_and_owners(void) {
   uint64_t tokens[160];
   void *first = NULL;
   for (size_t i = 0; i < 160; i++) {
-    void *object = gw_slot_insert(s, (int)(i % 3), &tokens[i]);
+    void *object = gw_slot_insert(s, (int)(i % 3), 0, &tokens[i]);
     assert(object);
     if (!i) {
       first = object;
@@ -132,20 +132,20 @@ static void generations_and_owners(void) {
   }
   size_t seen = 0;
   for (int owner = 0; owner < 3; owner++) {
-    while (gw_slot_owned(s, owner, 0, &token)) {
+    while (gw_slot_last_owned(s, owner, 0, &token)) {
       assert(gw_slot_erase(s, token));
       seen++;
     }
   }
   assert(seen == 80 && gw_slot_destroy(s) && !outstanding);
   token = 123;
-  assert(!gw_slot_insert(NULL, -1, &token) && !token);
+  assert(!gw_slot_insert(NULL, -1, 0, &token) && !token);
   assert(!gw_slot_create(NULL));
   c = config;
   c.object_size = SIZE_MAX - 15;
   s = gw_slot_create(&c);
   if (s) {
-    assert(!gw_slot_insert(s, -1, &token));
+    assert(!gw_slot_insert(s, -1, 0, &token));
     assert(gw_slot_destroy(s));
   }
   assert(!outstanding);
@@ -160,16 +160,16 @@ static void index_failures(void) {
     uint64_t tokens[160];
     fail_at = attempts + fault;
     for (size_t i = 0; i < 160; i++) {
-      if (!gw_slot_insert(s, -1, &tokens[i])) {
+      if (!gw_slot_insert(s, -1, 0, &tokens[i])) {
         fail_at = SIZE_MAX;
-        assert(gw_slot_insert(s, -1, &tokens[i]));
+        assert(gw_slot_insert(s, -1, 0, &tokens[i]));
       }
       if (!gw_slot_index_insert(s, tokens[i], (int)(i % 2), i % 8)) {
         assert(!gw_slot_index_at(s, i));
         uint64_t stale = tokens[i];
         assert(gw_slot_erase(s, stale) && !gw_slot_get(s, stale));
         fail_at = SIZE_MAX;
-        assert(gw_slot_insert(s, -1, &tokens[i]));
+        assert(gw_slot_insert(s, -1, 0, &tokens[i]));
         assert(tokens[i] != stale);
         assert(gw_slot_index_insert(s, tokens[i], (int)(i % 2), i % 8));
       }
@@ -209,7 +209,7 @@ static void index_growth(void) {
   assert(s);
   uint64_t tokens[4096];
   for (size_t i = 0; i < 4096; i++) {
-    assert(gw_slot_insert(s, -1, &tokens[i]));
+    assert(gw_slot_insert(s, -1, 0, &tokens[i]));
     assert(gw_slot_index_insert(s, tokens[i], (int)(i % 2), i));
   }
   assert(!gw_slot_destroy(s));
@@ -236,7 +236,7 @@ static void initial_reservations(void) {
     size_t before = attempts;
     void *first = NULL;
     for (size_t i = 0; i < sizes[variant]; i++) {
-      void *p = gw_slot_insert(s, -1, &tokens[i]);
+      void *p = gw_slot_insert(s, -1, 0, &tokens[i]);
       assert(p);
       if (!i) {
         first = p;
@@ -244,7 +244,7 @@ static void initial_reservations(void) {
     }
 
     assert(attempts == before); /* No allocation while the reserve has room. */
-    assert(gw_slot_insert(s, -1, &tokens[sizes[variant]]));
+    assert(gw_slot_insert(s, -1, 0, &tokens[sizes[variant]]));
     assert(attempts > before && gw_slot_capacity(s) == sizes[variant] + 64);
     assert(gw_slot_get(s, tokens[0]) == first);
 
@@ -255,7 +255,7 @@ static void initial_reservations(void) {
     size_t peak = gw_slot_capacity(s);
     before = attempts;
     uint64_t reused;
-    assert(gw_slot_insert(s, -1, &reused) && gw_slot_capacity(s) == peak &&
+    assert(gw_slot_insert(s, -1, 0, &reused) && gw_slot_capacity(s) == peak &&
            attempts == before);
     assert(gw_slot_erase(s, reused) && gw_slot_destroy(s) && !outstanding);
     free(tokens);
@@ -272,20 +272,41 @@ static void initial_reservations(void) {
   }
 }
 
+static void frame_retirement(void) {
+  struct gw_slot_store *s = gw_slot_create(&config);
+  uint64_t outer, removed, inner, found;
+  assert(s && gw_slot_insert(s, 0, 1, &outer));
+  assert(gw_slot_insert(s, 0, 1, &removed));
+
+  /* A failed deeper reservation must not change the deepest live frame. */
+  fail_at = attempts;
+  assert(!gw_slot_insert(s, 0, 37, &inner) && !inner);
+  fail_at = SIZE_MAX;
+  assert(!gw_slot_last_owned(s, 0, 2, &found) && !found);
+
+  assert(gw_slot_insert(s, 0, 37, &inner));
+  assert(gw_slot_erase(s, removed));
+  assert(gw_slot_last_owned(s, 0, 2, &found) && found == inner);
+  assert(gw_slot_erase(s, inner));
+  assert(!gw_slot_last_owned(s, 0, 2, &found));
+  assert(gw_slot_last_owned(s, 0, 1, &found) && found == outer);
+  assert(gw_slot_erase(s, outer) && gw_slot_destroy(s) && !outstanding);
+}
+
 static void dynamic_owners(void) {
   struct gw_slot_store *s = gw_slot_create(&config);
   uint64_t first, expanded, last;
-  void *stable = gw_slot_insert(s, 1, &first);
-  assert(stable && gw_slot_insert(s, 1024, &expanded));
+  void *stable = gw_slot_insert(s, 1, 0, &first);
+  assert(stable && gw_slot_insert(s, 1024, 0, &expanded));
   uint64_t found;
-  assert(gw_slot_owned(s, 1024, 0, &found) && found == expanded);
+  assert(gw_slot_last_owned(s, 1024, 0, &found) && found == expanded);
 
   fail_at = attempts;
-  assert(!gw_slot_insert(s, 8192, &last) && !last);
+  assert(!gw_slot_insert(s, 8192, 0, &last) && !last);
   fail_at = SIZE_MAX;
 
   assert(gw_slot_get(s, first) == stable && gw_slot_get(s, expanded));
-  assert(gw_slot_insert(s, 8192, &last));
+  assert(gw_slot_insert(s, 8192, 0, &last));
   assert(gw_slot_erase(s, expanded) && gw_slot_erase(s, first) &&
          gw_slot_erase(s, last));
   assert(gw_slot_destroy(s) && !outstanding);
@@ -493,6 +514,7 @@ int main(void) {
   index_failures();
   index_growth();
   initial_reservations();
+  frame_retirement();
   dynamic_owners();
   references();
   reflection_boundaries();

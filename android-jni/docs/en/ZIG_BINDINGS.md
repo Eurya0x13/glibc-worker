@@ -33,7 +33,7 @@ Defaults live in [resource_limits.h](../../src/host/resource_limits.h); module l
 
 All modules share one binding pool and have per-module hashes of Guest address/full descriptor plus contiguous release vectors. Sixty-four modules with eight entries each consume 512 slots, not 512 reserved per module. Freed bindings return to the shared pool; module exit leaves no blocks usable only by that module.
 
-Published objects/descriptors/CIFs/type arrays never move. Hot calls carry direct binding pointers without store scans/hash lookup. Reference tokens directly index blocks; local membership uses contiguous token vectors and swap-remove with backfilled positions, not lists.
+Published objects/descriptors/CIFs/type arrays never move. Hot calls carry direct binding pointers without store scans/hash lookup. Reference tokens directly index blocks; each context groups its local tokens into contiguous frame vectors. A pop drains the deepest live frames down to its cutoff. Explicit deletion swaps tokens only within their original frame.
 
 Tokens encode generation in high 32 bits and index+1 in low 32 bits; zero is null. At UINT32_MAX a slot permanently retires rather than reviving stale tokens. Reference/class pools represent at most 4,294,967,232 slots, practically limited by memory. Bindings are limited by address space, allocator and hash representation, without another business cap. Tokens are neither pointers nor persistent across store/bridge closure/processes.
 

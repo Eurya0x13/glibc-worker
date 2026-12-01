@@ -11,7 +11,7 @@
    are private opaque values, never raw VM pointers or Guest dereferences. */
 struct handle {
   void *value;
-  int kind, owner, level;
+  int kind, owner;
   jweak clazz;
   char sig[FB_SIG];
 };
@@ -22,13 +22,13 @@ static struct handle *get_handle(jobject token) {
   return gw_slot_get(handles, (uint64_t)(uintptr_t)token);
 }
 
-static struct handle *insert_handle(int owner, uint64_t *token) {
+static struct handle *insert_handle(int owner, int level, uint64_t *token) {
   if (!handles) {
     handles = fh_slot_create(sizeof(struct handle), _Alignof(struct handle),
                              FB_CONTEXTS, GW_HANDLE_INITIAL_CAPACITY);
   }
 
-  return gw_slot_insert(handles, owner, token);
+  return gw_slot_insert(handles, owner, level, token);
 }
 
 static void handle_error(struct host_context *c, enum fb_failure kind,
@@ -73,12 +73,13 @@ jobject fh_add_ref(struct host_context *c, jobject value, int kind) {
 
   pthread_mutex_lock(&handles_lock);
   uint64_t token;
-  struct handle *h = insert_handle(kind == H_LOCAL ? c->id : -1, &token);
+  struct handle *h =
+      insert_handle(kind == H_LOCAL ? c->id : -1,
+                    kind == H_LOCAL ? c->local_depth : 0, &token);
   if (h) {
     h->value = value;
     h->kind = kind;
     h->owner = c ? c->id : -1;
-    h->level = c ? c->local_depth : 0;
     adjust_count(kind, 1);
   }
   pthread_mutex_unlock(&handles_lock);
@@ -127,7 +128,7 @@ jobject fh_add_id(struct host_context *c, void *value, int kind,
     return NULL;
   }
   uint64_t token;
-  struct handle *h = insert_handle(-1, &token);
+  struct handle *h = insert_handle(-1, 0, &token);
   if (h) {
     h->value = value;
     h->kind = kind;
@@ -247,20 +248,15 @@ void fh_drop_token(jobject token) {
   pthread_mutex_unlock(&handles_lock);
 }
 
-/* Only this context's contiguous token vector is visited, regardless of the
-   total handle capacity. Revisit a position after swap-removing its item. */
+/* The store groups local tokens by owner and frame. Explicit deletion from
+   an outer frame never moves an inner token into that frame. */
 void fh_drop_locals(struct host_context *c, int level) {
   pthread_mutex_lock(&handles_lock);
-  size_t position = 0;
   uint64_t token;
   struct handle *h;
 
-  while ((h = gw_slot_owned(handles, c->id, position, &token))) {
-    if (h->level >= level) {
-      retire_handle(h, token);
-    } else {
-      position++;
-    }
+  while ((h = gw_slot_last_owned(handles, c->id, level, &token))) {
+    retire_handle(h, token);
   }
   pthread_mutex_unlock(&handles_lock);
 }

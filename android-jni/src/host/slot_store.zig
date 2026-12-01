@@ -22,9 +22,25 @@ const Chunk = struct {
     indexed: u64 = 0,
     generation: [width]u32 = @splat(0),
     owner: [width]i32 = @splat(-1),
+    level: [width]u32 = @splat(0),
     position: [width]usize = @splat(0),
 };
-const Owner = std.ArrayList(u64);
+const Frame = std.ArrayList(u64);
+const Owner = struct {
+    frames: std.ArrayList(Frame) = .empty,
+    // One past the deepest nonempty frame. Empty buffers are reused.
+    active_depth: usize = 0,
+
+    fn reserve(self: *Owner, allocator: Allocator, level: usize) !void {
+        if (level >= self.frames.items.len) {
+            const first = self.frames.items.len;
+            try self.frames.resize(allocator, level + 1);
+            for (self.frames.items[first..]) |*frame| frame.* = .empty;
+        }
+
+        try self.frames.items[level].ensureUnusedCapacity(allocator, 1);
+    }
+};
 const Store = struct {
     config: Config,
     chunks: std.ArrayList(*Chunk) = .empty,
@@ -96,7 +112,7 @@ fn create(config_: ?*const Config) callconv(.c) ?*Store {
         config.deallocate.?(config.context, store);
         return null;
     };
-    for (store.owners.items) |*owner| owner.* = .empty;
+    for (store.owners.items) |*owner| owner.* = .{};
     const chunks = std.math.divCeil(usize, config.initial_capacity, width) catch unreachable;
     for (0..chunks) |_| store.grow() catch {
         _ = destroy(store);
@@ -105,17 +121,18 @@ fn create(config_: ?*const Config) callconv(.c) ?*Store {
     return store;
 }
 
-fn insert(store_: ?*Store, owner: c_int, token: *u64) callconv(.c) ?*anyopaque {
+fn insert(store_: ?*Store, owner: c_int, depth: c_int, token: *u64) callconv(.c) ?*anyopaque {
     token.* = 0;
     const store = store_ orelse return null;
-    if (owner < -1) return null;
+    if (owner < -1 or depth < 0) return null;
+    const level: usize = @intCast(depth);
     if (owner >= 0 and @as(usize, @intCast(owner)) >= store.owners.items.len) {
         const old = store.owners.items.len;
         store.owners.resize(store.allocator(), @as(usize, @intCast(owner)) + 1) catch return null;
-        for (store.owners.items[old..]) |*list| list.* = .empty;
+        for (store.owners.items[old..]) |*list| list.* = .{};
     }
     // Reserve everything before publishing a slot. Erase never allocates.
-    if (owner >= 0) store.owners.items[@intCast(owner)].ensureUnusedCapacity(store.allocator(), 1) catch return null;
+    if (owner >= 0) store.owners.items[@intCast(owner)].reserve(store.allocator(), level) catch return null;
     if (store.available.items.len == 0) store.grow() catch return null;
     const chunk_id = store.available.items[store.available.items.len - 1];
     const chunk = store.chunks.items[chunk_id];
@@ -125,7 +142,10 @@ fn insert(store_: ?*Store, owner: c_int, token: *u64) callconv(.c) ?*anyopaque {
     token.* = (@as(u64, chunk.generation[slot]) << 32) | (index + 1);
     chunk.owner[slot] = owner;
     if (owner >= 0) {
-        const list = &store.owners.items[@intCast(owner)];
+        const row = &store.owners.items[@intCast(owner)];
+        const list = &row.frames.items[level];
+        row.active_depth = @max(row.active_depth, level + 1);
+        chunk.level[slot] = @intCast(level);
         chunk.position[slot] = list.items.len;
         list.appendAssumeCapacity(token.*);
     }
@@ -151,13 +171,14 @@ fn at(store_: ?*Store, index: usize, token: *u64) callconv(.c) ?*anyopaque {
     token.* = (@as(u64, chunk.generation[slot]) << 32) | (index + 1);
     return store.object(index);
 }
-fn owned(store_: ?*Store, owner: c_int, position: usize, token: *u64) callconv(.c) ?*anyopaque {
+fn lastOwned(store_: ?*Store, owner: c_int, minimum: c_int, token: *u64) callconv(.c) ?*anyopaque {
     token.* = 0;
     const store = store_ orelse return null;
     if (owner < 0 or @as(usize, @intCast(owner)) >= store.owners.items.len) return null;
-    const list = store.owners.items[@intCast(owner)].items;
-    if (position >= list.len) return null;
-    token.* = list[position];
+    const row = &store.owners.items[@intCast(owner)];
+    if (row.active_depth <= @as(usize, @intCast(@max(0, minimum)))) return null;
+
+    token.* = row.frames.items[row.active_depth - 1].getLast();
     return get(store, token.*);
 }
 fn capacity(store_: ?*Store) callconv(.c) usize {
@@ -174,12 +195,16 @@ fn erase(store_: ?*Store, token: u64) callconv(.c) c_int {
     }
     const owner = chunk.owner[slot];
     if (owner >= 0) {
-        const list = &store.owners.items[@intCast(owner)];
+        const row = &store.owners.items[@intCast(owner)];
+        const list = &row.frames.items[chunk.level[slot]];
         const position = chunk.position[slot];
         _ = list.swapRemove(position);
         if (position < list.items.len) {
             const moved = store.validIndex(list.items[position]).?;
             store.chunks.items[moved / width].position[moved % width] = position;
+        }
+        while (row.active_depth > 0 and row.frames.items[row.active_depth - 1].items.len == 0) {
+            row.active_depth -= 1;
         }
     }
     const was_full = chunk.live | chunk.burned == std.math.maxInt(u64);
@@ -201,7 +226,10 @@ fn destroy(store_: ?*Store) callconv(.c) c_int {
     }
     store.chunks.deinit(allocator);
     store.available.deinit(allocator);
-    for (store.owners.items) |*list| list.deinit(allocator);
+    for (store.owners.items) |*row| {
+        for (row.frames.items) |*frame| frame.deinit(allocator);
+        row.frames.deinit(allocator);
+    }
     store.owners.deinit(allocator);
     config.deallocate.?(config.context, store);
     return 1;
@@ -232,7 +260,7 @@ comptime {
     @export(&insert, .{ .name = "gw_slot_insert", .visibility = .hidden });
     @export(&get, .{ .name = "gw_slot_get", .visibility = .hidden });
     @export(&at, .{ .name = "gw_slot_at", .visibility = .hidden });
-    @export(&owned, .{ .name = "gw_slot_owned", .visibility = .hidden });
+    @export(&lastOwned, .{ .name = "gw_slot_last_owned", .visibility = .hidden });
     @export(&capacity, .{ .name = "gw_slot_capacity", .visibility = .hidden });
     @export(&erase, .{ .name = "gw_slot_erase", .visibility = .hidden });
     @export(&destroy, .{ .name = "gw_slot_destroy", .visibility = .hidden });

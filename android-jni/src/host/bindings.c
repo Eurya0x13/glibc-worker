@@ -320,7 +320,8 @@ static uint64_t new_registration(JNIEnv *env, jclass cls, uint64_t module) {
   }
 
   uint64_t token = 0;
-  struct registered_class *record = gw_slot_insert(registrations, -1, &token);
+  struct registered_class *record =
+      gw_slot_insert(registrations, -1, 0, &token);
   if (record) {
     jweak weak = (*env)->NewWeakGlobalRef(env, cls);
     if (weak) {

@@ -9,7 +9,7 @@
    Tokens are opaque 64-bit integers: high generation, low index+1. A slot
    reaching generation_max is permanently retired, never wrapped. No live
    object may remain at destroy. Failed insertions publish neither object nor
-   owner membership. at/owned pointers remain valid until erase/destroy.
+   owner membership. Returned object pointers remain valid until erase/destroy.
    initial_capacity reserves storage at creation; the store then grows in
    blocks. owner_count is the initial owner-vector reservation; nonnegative
    owner IDs grow the private owner directory as needed, before publication. */
@@ -27,16 +27,16 @@ struct gw_slot_store *gw_slot_create(const struct gw_slot_config *);
 /* Publish one zeroed object under owner (-1 leaves it unowned) and write its
    token; on failure *token stays 0 and nothing is published — owner growth
    and slot reservation happen before any state becomes visible. */
-void *gw_slot_insert(struct gw_slot_store *, int owner, uint64_t *token);
+void *gw_slot_insert(struct gw_slot_store *, int owner, int level,
+                     uint64_t *token);
 /* Resolve a token to its object; NULL when stale, burned, or erased. */
 void *gw_slot_get(struct gw_slot_store *, uint64_t token);
 /* Dense index scan: visit slot 'index' and receive its current token; NULL
    (and *token 0) when the index is vacant. */
 void *gw_slot_at(struct gw_slot_store *, size_t index, uint64_t *token);
-/* Walk one owner's dense member list; swap-removal reorders positions, so
-   re-read a position after erasing the item it yielded. */
-void *gw_slot_owned(struct gw_slot_store *, int owner, size_t position,
-                    uint64_t *token);
+/* Last token in the deepest nonempty frame at or above minimum_level. */
+void *gw_slot_last_owned(struct gw_slot_store *, int owner, int minimum_level,
+                         uint64_t *token);
 /* Addressable slot count, live plus vacant; the scan bound for gw_slot_at. */
 size_t gw_slot_capacity(struct gw_slot_store *);
 /* Retire a live token and its owner membership; 0 for a stale token. Never
