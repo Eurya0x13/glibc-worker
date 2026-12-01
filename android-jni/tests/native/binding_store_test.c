@@ -682,7 +682,7 @@ static void guest_plans(void) {
   assert(lookup_native_plan(&plans, "invalid", &scratch, &plan) == 4);
 
   /* These descriptors differ outside the sampled characters of the hash.
-     Fill both ways, use a private plan, then reuse the second published CIF. */
+     Fill both home slots, then reuse the displaced CIF and its neighbors. */
   static struct native_plan_cache collisions;
   struct native_plan *second;
   assert(!lookup_native_plan(&collisions, "(Lfoo;)D", &scratch, &plan));
@@ -690,7 +690,11 @@ static void guest_plans(void) {
   assert(!lookup_native_plan(&collisions, "(Lboo;)D", &scratch, &second));
   assert(second != plan && second != &scratch);
   assert(!lookup_native_plan(&collisions, "(Lzoo;)D", &scratch, &plan));
-  assert(plan == &scratch && plan->cif.rtype == &ffi_type_double);
+  assert(plan != &scratch && plan != second &&
+         plan->cif.rtype == &ffi_type_double);
+  struct native_plan *third = plan;
+  assert(!lookup_native_plan(&collisions, "(Lzoo;)D", &scratch, &plan));
+  assert(plan == third);
   assert(!lookup_native_plan(&collisions, "(Lboo;)D", &scratch, &plan));
   assert(plan == second);
 
