@@ -91,6 +91,8 @@ jobs:
           java-version: |
             11
             17
+      - name: Test zstd timing-window validation
+        run: python3 jvm-jni/tests/same-thread/test_zstd_roundtrip.py
       - name: Test result publishing and recovery
         run: python3 jvm-jni/tests/scripts/test-evidence.py
       - name: Test JRE 8, 11, 17, 21 and 25 adapters

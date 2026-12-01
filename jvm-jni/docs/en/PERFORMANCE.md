@@ -79,3 +79,42 @@ To generate a report from a completed capture:
 python3 jvm-jni/tests/same-thread/report-performance.py "$CAPTURE" \
   --output jvm-jni/build/tests/system-load/arm64-v8a/performance-report
 ```
+
+## 4 KiB zstd-jni round trip
+
+The System.load shell fixture can measure the published zstd-jni 1.5.7-6 JAR
+with its original GNU library on the same-thread backend. Build the System.load
+fixture for the target, then run the following from the repository root. For
+desktop Linux, use the x86_64 build and omit `--serial`.
+
+```sh
+python3 jvm-jni/tests/scripts/prepare-zstd.py --fetch-only
+python3 jvm-jni/tests/same-thread/system-load.py \
+  --jdk "$JAVA_HOME" --build jvm-jni/build/tests/system-load/arm64-v8a \
+  --serial "$ANDROID_SERIAL" \
+  --zstd-roundtrip jvm-jni/vendor/zstd-jni-1.5.7-6.jar
+```
+
+Each call compresses 4 KiB at level 1, decompresses the result, and checks
+every byte. The allocating Java APIs, context creation, and GC contribute to
+the elapsed time. The first 100 and next 400 calls are recorded separately to
+show startup. Three warmup batches of 4,096 calls and four measured batches of
+4,096 calls then execute the same loop. In one ARM64 trace the original
+400-call window contained 73 ms of C2 compiler CPU and an 18 ms young GC pause.
+
+The printed directory contains both raw streams and `zstd.json`. Each window
+has monotonic timestamps and a HotSpot compilation event count. A compilation
+event in a measured window leaves the median unset and makes the run exit
+unsuccessfully. GC pauses remain included. Compare fresh processes in
+alternating order and keep an identical-binary control for small changes.
+
+The [ARM64 paired measurements](../../tests/results/same-thread/zstd-4k-arm64.csv)
+used ten blocks of four fresh VMs on a V2239A with Android 13 and Pojav JRE 17.
+`prior` is `7ecb58e`, `shipped` is `11420f1`, and `sham` runs the identical
+`shipped` binary. `skip` changes only the final same-thread response to bypass
+`full_host_poll` when complete. Each adjacent pair of blocks reverses its
+order. The cold columns cover the 400 calls after the first 100. The warm
+columns cover the final 8,000 calls after 10,100 warmup calls. All values are
+microseconds per round trip. C2 and caller columns are thread CPU, and the CPU
+column covers the whole VM process. In steady state both `skip` and `sham`
+beat `shipped` in five of ten wall-time comparisons.

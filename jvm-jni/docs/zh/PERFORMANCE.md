@@ -58,3 +58,37 @@ native 制品身份、APK 散列、设备状态、压缩原始输出和结构化
 python3 jvm-jni/tests/same-thread/report-performance.py "$CAPTURE" \
   --output jvm-jni/build/tests/system-load/arm64-v8a/performance-report
 ```
+
+## 4 KiB zstd-jni 压缩往返
+
+System.load 的 shell 测试可以在同线程后端运行上游 zstd-jni 1.5.7-6 JAR 和其中的
+GNU 原生库。先为目标架构构建 System.load 测试程序，再在仓库根目录执行以下命令。
+在 Linux 桌面上使用 x86_64 构建并省略 `--serial`。
+
+```sh
+python3 jvm-jni/tests/scripts/prepare-zstd.py --fetch-only
+python3 jvm-jni/tests/same-thread/system-load.py \
+  --jdk "$JAVA_HOME" --build jvm-jni/build/tests/system-load/arm64-v8a \
+  --serial "$ANDROID_SERIAL" \
+  --zstd-roundtrip jvm-jni/vendor/zstd-jni-1.5.7-6.jar
+```
+
+每次将 4 KiB 数据按级别 1 压缩、解压，再逐字节校验。计时包括上游 Java API
+分配数组、创建压缩和解压上下文以及 GC 的成本。前 100 次和随后的 400 次分别记录，
+用来观察启动期。此后在同一个循环中预热 3 批、测量 4 批，每批 4,096 次。
+一次 ARM64 真机采样中，原先用于计分的 400 次调用包含 73 ms 的 C2 编译线程 CPU
+时间，并遇到了 18 ms 的年轻代 GC 暂停。
+
+命令输出的目录保存两路原始日志和 `zstd.json`。每个窗口都有单调时钟时间戳和
+HotSpot 编译事件计数。若测量窗口出现编译事件，脚本保留所有窗口、中位数留空并以
+失败状态退出。GC 暂停计入耗时。比较小幅修改时，交替启动新进程跑 A/B，
+再用同一二进制跑 A/A，估计同机波动。
+
+[ARM64 配对数据](../../tests/results/same-thread/zstd-4k-arm64.csv)来自 Android 13
+的 V2239A 和 Pojav JRE 17。共跑 10 组，每组启动四个新 VM。`prior` 对应
+`7ecb58e`，`shipped` 对应 `11420f1`，`sham` 使用与 `shipped` 完全相同的二进制。
+`skip` 只在同线程调用已收到最终响应时跳过 `full_host_poll`。相邻两组顺序反转。
+cold 栏统计前 100 次之后的 400 次，warm 栏统计预热 10,100 次之后的最后 8,000 次。
+单位均为每次往返的微秒数。C2 和 caller 分别是编译线程和调用线程的 CPU 时间，
+CPU 栏是整个 VM 进程的 CPU 时间。按稳态墙钟耗时，`skip` 和 `sham` 各有 5/10 组
+快于 `shipped`。

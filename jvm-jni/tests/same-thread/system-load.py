@@ -42,6 +42,12 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--build", type=Path, required=True)
 parser.add_argument("--jdk", type=Path, required=True)
 parser.add_argument("--serial")
+parser.add_argument(
+    "--zstd-roundtrip",
+    type=Path,
+    metavar="UPSTREAM_JAR",
+    help="Measure the 4 KiB same-thread workload with the pinned zstd-jni JAR",
+)
 args = parser.parse_args()
 build = args.build.resolve()
 manifest = json.loads((build / "manifest.json").read_text())
@@ -63,9 +69,12 @@ evidence.mkdir(parents=True)
 runtime = Path(manifest["runtime"])
 environment = os.environ.copy()
 environment.pop("GW_DOMAIN_MODE", None)
+adb = remote = payload = None
 if android:
     adb = ["adb", "-s", args.serial]
-    remote = "/data/local/tmp/gw-production-jni-" + identity
+    remote = "/data/local/tmp/gw-production-jni-" + (
+        stamp if args.zstd_roundtrip else identity
+    )
     payload = build / "payload"
     payload.mkdir(exist_ok=True)
     home = payload / "jre"
@@ -103,8 +112,9 @@ if android:
     )
     for name in [manifest["loader"], "libc.so.6", "libm.so.6"]:
         shutil.copyfile(runtime / name, payload / name)
-    subprocess.run([*adb, "shell", "mkdir", "-p", remote], check=True)
-    subprocess.run([*adb, "push", str(payload) + "/.", remote], check=True)
+    if not args.zstd_roundtrip:
+        subprocess.run([*adb, "shell", "mkdir", "-p", remote], check=True)
+        subprocess.run([*adb, "push", str(payload) + "/.", remote], check=True)
     env = {
         "GW_CONFORMANCE": remote + "/conformance.so",
         "GW_JAVA_HOME": remote + "/jre",
@@ -147,18 +157,9 @@ env.update(
     GW_SYSTEM_REJECT=location + "/system-reject.so",
     GW_SYSTEM_ORDINARY=location + "/system-ordinary.so" if android else "",
 )
-results = []
-for requested in (None, "worker", "domain"):
-    mode = "domain" if requested is None else requested
-    label = "default" if requested is None else requested
-    settings = {
-        **env,
-        "GW_THREADS": "1",
-        "GW_BENCH": "0",
-        "GW_SYSTEM_LOAD_REGRESSIONS": "1",
-    }
-    if requested is not None:
-        settings["GW_DOMAIN_MODE"] = requested
+
+
+def execute(settings):
     command = (
         [
             *adb,
@@ -171,7 +172,7 @@ for requested in (None, "worker", "domain"):
         if android
         else native
     )
-    completed = subprocess.run(
+    return subprocess.run(
         command,
         env={**environment, **settings},
         cwd=build,
@@ -180,6 +181,37 @@ for requested in (None, "worker", "domain"):
         timeout=130,
         check=False,
     )
+
+
+if args.zstd_roundtrip:
+    from zstd_roundtrip import benchmark
+
+    benchmark(
+        args,
+        manifest,
+        evidence,
+        env,
+        execute,
+        adb=adb,
+        remote=remote,
+        payload=payload,
+    )
+    print(evidence)
+    raise SystemExit(0)
+
+results = []
+for requested in (None, "worker", "domain"):
+    mode = "domain" if requested is None else requested
+    label = "default" if requested is None else requested
+    settings = {
+        **env,
+        "GW_THREADS": "1",
+        "GW_BENCH": "0",
+        "GW_SYSTEM_LOAD_REGRESSIONS": "1",
+    }
+    if requested is not None:
+        settings["GW_DOMAIN_MODE"] = requested
+    completed = execute(settings)
     (evidence / (label + ".stdout")).write_text(completed.stdout)
     (evidence / (label + ".stderr")).write_text(completed.stderr)
     output = completed.stdout + completed.stderr
@@ -239,7 +271,7 @@ for requested in (None, "worker", "domain"):
             "contract": rows[0],
             "regressions": regressions[0],
             "lifecycle": life[0],
-            "command": command,
+            "command": completed.args,
         }
     )
     print(label, rows[0], regressions[0], life[0], flush=True)

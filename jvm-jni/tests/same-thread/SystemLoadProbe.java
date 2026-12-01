@@ -100,6 +100,20 @@ public final class SystemLoadProbe {
 
   private static WeakReference<ClassLoader> benchmark(String jar, String image) throws Exception {
     try (URLClassLoader owner = loader(jar, image)) {
+      if ("1".equals(System.getenv("GW_ZSTD_ROUNDTRIP"))) {
+        String previous = System.setProperty("ZstdNativePath", image);
+        try {
+          call(owner.loadClass("ZstdRoundtrip"), "run", new Class<?>[] {});
+        } finally {
+          if (previous == null) {
+            System.clearProperty("ZstdNativePath");
+          } else {
+            System.setProperty("ZstdNativePath", previous);
+          }
+        }
+        return new WeakReference<>(owner);
+      }
+
       Class<?> fixture = owner.loadClass("SystemLoadFixture");
       call(fixture, "load", new Class<?>[] {String.class}, image);
       Class<?> bench = owner.loadClass("SystemLoadBenchmark");
