@@ -77,9 +77,14 @@ ART 启动后的故障用例验证 Guest 与 Host 分别按各自的故障 PC �
 
 ## 覆盖范围
 
-[内嵌 JNI 套件](../../tests/embedded-jni/README.md)在 Android ARM64 和 x86_64 上运行同一组用例。
-它验证原版 Snappy、逻辑 GNU general-dynamic TLS 及静态和动态的 TLSDESC 路径。
-私有等待、信号与托管恢复在借用载体上执行。
+[内嵌 JNI 套件](../../tests/embedded-jni/README.md)在 ARM64 上以 BambooJDK 17、21 和 25
+运行原版 Snappy。用例覆盖三种装载入口、general-dynamic TLS、两种 TLSDESC 路径，
+以及借用载体上的私有等待、信号和托管恢复。同一套件可通过固定的 Pojav 17 制品复现
+早期的 x86_64 验证。
+
+[原生库清单](../../tests/native-catalog/README.md)在两种 ABI 的原生 Host 进程中测试
+LZ4、Snappy、Zstd、SQLite 和 RocksDB。该测试使用真实 GNU owner，在 C 边界运行原版 ELF。
+内嵌套件使用实际 JVM 提供的 `JNIEnv`。
 
 ARM64 验证包运行了 Minecraft 1.20.1 Fabric、JRE 17 和原版 Snappy 1.1.10.12 DSO。
 覆盖自动 `System.load`、渲染线程借用载体上的原生地址 JNI、保存、正常退出，

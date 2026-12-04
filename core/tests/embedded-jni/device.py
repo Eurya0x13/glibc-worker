@@ -3,16 +3,19 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
 import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "arm64-carrier/embedded-hotspot"))
 from artifact import NATIVES
-from jre import BAMBOO_ID, DEFAULT_JRE, JRE_NAMES, profile_for
+from jre import BAMBOO_JRES, DEFAULT_JRE, JRE_NAMES, profile_for
 from run import Device
 
 PACKAGE = "dev.glibcworker.embeddedload"
@@ -386,16 +389,18 @@ def verify_result(row, raw, logs):
                 f"Missing successful JRE adapter {operation} for this VM"
             )
 
-    monitor = f"VM_UNLOAD_MONITOR pid={pid} tid={cleanup} hotspot={hotspot} "
-    entered = monitor + "stage=entered"
+    named_lock = profile_for(row["artifact"])["family"] == 6
+    lock = "NAME_LOCK" if named_lock else "MONITOR"
+    marker = f"VM_UNLOAD_{lock} pid={pid} tid={cleanup} hotspot={hotspot} "
+    entered = marker + "stage=entered"
     restored = f"VM_ADAPTER pid={pid} tid={cleanup} hotspot={hotspot} operation=restore "
-    exited = monitor + "stage=exited status=0"
+    exited = marker + "stage=exited status=0"
     if not (
         logs.count(entered) == logs.count(exited) == 1
         and logs.index(entered) < logs.index(restored) < logs.index(exited)
     ):
         raise ValueError(
-            "Expected the JRE unload monitor to enclose adapter restore"
+            "Expected the JRE unload lock to enclose adapter restore"
         )
     return {
         **image,
@@ -405,6 +410,7 @@ def verify_result(row, raw, logs):
         "cleanup_tid": cleanup,
         "art_vm": art_vm,
         "hotspot_vm": hotspot,
+        "vm_unload_lock": "library-name" if named_lock else "set-monitor",
         "tagged_host_allocation": heap_tag == "1",
         "load_entry": entry,
         "resident": resident,
@@ -482,7 +488,18 @@ def verify_worker(row, lines, logs, prefix):
     }
 
 
-def exercise(device, row, directory, timeout):
+def await_log_end(capture, logger, pid, mode):
+    marker = f"GWEmbedded: pid={pid} mode={mode} ".encode()
+    deadline = time.monotonic() + 3
+    fd = capture.fileno()
+    while logger.poll() is None and time.monotonic() < deadline:
+        size = os.fstat(fd).st_size
+        if marker in os.pread(fd, 65536, max(0, size - 65536)):
+            return
+        time.sleep(0.03)
+
+
+def exercise(device, row, directory, timeout, *, resume_activity=None):
     mode, nonce = row["mode"], row["nonce"]
     since = device.run("shell", "date", "+%s") + ".000"
     if not re.fullmatch(r"[0-9]{9,12}\.000", since):
@@ -520,30 +537,54 @@ def exercise(device, row, directory, timeout):
             str(CARRIER_FAULTS[row["carrier_fault"]]),
         ]
     output = directory / (mode + ".instrumentation.txt")
-    row["observer"] = device.instrument(command, output, timeout)
-    raw = output.read_text(errors="replace")
-    # The nonce-bearing start is also sent over the instrumentation channel.
-    # Use it for PID discovery even if Android rotated the start log line.
-    row["pid"] = started_pid(raw, nonce, mode)
-
-    logs = device.run(
+    logging = device.prefix + [
         "logcat",
-        "-d",
         "-b",
-        "all",
+        "main",
+        "-b",
+        "crash",
         "-T",
         since,
-        "--pid=" + str(row["pid"]),
         "-v",
         "threadtime,usec",
-    )
+        "GWEmbedded:I",
+        "GWSnappyVM:I",
+        "GWHotSpot:I",
+        "libc:F",
+        "*:S",
+    ]
+    # Capture evidence while the app runs. A busy device can discard its
+    # main buffer entries before instrumentation returns.
+    with tempfile.TemporaryFile() as capture:
+        with subprocess.Popen(
+            logging, stdout=capture, stderr=subprocess.STDOUT
+        ) as logger:
+            try:
+                row["observer"] = device.instrument(
+                    command, output, timeout, resume_activity=resume_activity
+                )
+                raw = output.read_text(errors="replace")
+                row["pid"] = started_pid(raw, nonce, mode)
+                if row["observer"]["result_codes"] == [-1]:
+                    # The app logs its final counters before reporting success.
+                    # Wait for this record to reach the live reader.
+                    await_log_end(capture, logger, row["pid"], mode)
+            finally:
+                logger.terminate()
+
+        capture.seek(0)
+        pid = str(row["pid"]).encode()
+        lines = [
+            line for line in capture if line.split(maxsplit=3)[2:3] == [pid]
+        ]
+    logs = b"".join(lines).decode(errors="replace").rstrip("\n")
     logfile = directory / (mode + ".log")
     logfile.write_text(logs + "\n")
     row["pid_log"] = logfile.name
     row.update(verify_result(row, raw, logs))
 
 
-def installed_run(device, apk, sha, row, directory, timeout):
+def installed_run(device, apk, sha, row, directory, timeout, resume_activity):
     installed = False
     try:
         listed = device.run(
@@ -565,7 +606,9 @@ def installed_run(device, apk, sha, row, directory, timeout):
         row["installed_sha256"] = device.installed_sha()
         if row["installed_sha256"] != sha:
             raise ValueError("Installed base.apk differs from local APK")
-        exercise(device, row, directory, timeout)
+        exercise(
+            device, row, directory, timeout, resume_activity=resume_activity
+        )
         row["status"] = "PASS"
     except ERRORS as error:
         row["error"] = str(error)
@@ -584,7 +627,7 @@ def installed_run(device, apk, sha, row, directory, timeout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--abi", choices=DEFAULT_JRE, default="arm64-v8a")
+    parser.add_argument("--abi", choices=NATIVE_ARCH, default="arm64-v8a")
     parser.add_argument("--serial", required=True)
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -626,8 +669,15 @@ def main():
         help="Select the packaged Linux JNI resource",
     )
     parser.add_argument("--timeout", type=int, default=100)
+    parser.add_argument(
+        "--resume-frozen-start",
+        action="store_true",
+        help="bring the test activity forward if its startup is frozen",
+    )
     args = parser.parse_args()
-    artifact_id = args.artifact or DEFAULT_JRE[args.abi]
+    artifact_id = args.artifact or DEFAULT_JRE.get(args.abi)
+    if not artifact_id:
+        parser.error("Specify a reviewed JRE with --artifact for this ABI")
     if profile_for(artifact_id)["abi"] != args.abi:
         parser.error("The JRE artifact must match --abi")
     if args.timeout <= 0:
@@ -646,7 +696,7 @@ def main():
         jit = "interpreted"
     linux_resource = args.linux_resource
     if linux_resource is None:
-        linux_resource = artifact_id == BAMBOO_ID or args.abi == "x86_64"
+        linux_resource = artifact_id in BAMBOO_JRES or args.abi == "x86_64"
 
     with args.apk.open("rb") as source:
         sha = hashlib.file_digest(source, "sha256").hexdigest()
@@ -668,6 +718,9 @@ def main():
         modes = WORKER_MODES
     pids = set()
     print(f"Evidence: {directory}", flush=True)
+    activity = (
+        PACKAGE + "/.Runner$Foreground" if args.resume_frozen_start else None
+    )
     for mode in modes:
         row = {
             "mode": mode,
@@ -686,7 +739,9 @@ def main():
             "cleanup": "not installed",
         }
         summary["runs"].append(row)
-        installed_run(device, args.apk, sha, row, directory, args.timeout)
+        installed_run(
+            device, args.apk, sha, row, directory, args.timeout, activity
+        )
         if row.get("pid") in pids:
             row.update(
                 status="FAIL",

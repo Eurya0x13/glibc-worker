@@ -327,7 +327,7 @@ static void *cleanup_main(void *opaque) {
   }
 
   if (!await_close(t, env)) {
-    if ((rc = embedded_vm_restore(env))) {
+    if ((rc = embedded_vm_restore(env, guest_unload_key()))) {
       fail(t, "restore JRE adapter", rc);
     } else if ((rc = guest_stop())) {
       fail(t, "stop Guest loader", rc);

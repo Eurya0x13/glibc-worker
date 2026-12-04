@@ -24,7 +24,7 @@ python3 core/scripts/build-borrowed-runtime.py --carrier-compat "$DOMAIN_RUNTIME
 (cd core/build/compat-qemu && qemu-aarch64 -L /usr/aarch64-linux-gnu ./host compat)
 "$f/retirement/build.sh" "$variant" core/build/compat-android
 ANDROID_SERIAL="$SERIAL" "$f/retirement/device.sh" core/build/compat-android compat
-python3 "$f/gnu-compat/catalog.py" --variant "$variant" \
+python3 core/tests/native-catalog/catalog.py --variant "$variant" \
   --baseline "$DOMAIN_RUNTIME" --sqlite "$SQLITE_ELF" --zstd "$ZSTD_ELF" \
   --out core/build/compat-catalog --serial "$SERIAL"
 ```

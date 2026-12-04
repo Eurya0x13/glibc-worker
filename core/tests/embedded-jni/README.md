@@ -30,22 +30,45 @@ Build the SDK modules for `GW_ABI=arm64-v8a` or `GW_ABI=x86_64`. Set `JAVA_HOME`
 Snappy JAR from the [test artifact catalog](../../../jvm-jni/tests/config).
 Set `GW_CORE_SDK` to the installed core SDK for the selected ABI.
 
+The ARM64 matrix uses BambooJDK. Each profile pins `libjava.so`, `libjvm.so`
+and the `modules` image. Use a matching unpacked BambooJDK archive for `JRE_HOME`.
+
+| BambooJDK | `--artifact` | HotSpot unload lock |
+| --- | --- | --- |
+| 17 | `bamboojdk-17-0c2fe2c-arm64-v8a` | `loadedLibraryNames` monitor |
+| 21 | `bamboojdk-21-92440dc-arm64-v8a` | Library name |
+| 25 | `bamboojdk-25-a51da80-arm64-v8a` | Library name |
+
+The 21 and 25 profiles are named by their archive digest prefixes. Both use
+the library name supplied by HotSpot during the load to serialize adapter
+restoration with the Cleaner. The Android x86_64 BambooJDK matrix requires a
+reviewed BambooJDK x86_64 artifact. An explicit Pojav artifact can replay the
+earlier x86_64 results.
+
 ```sh
 fixture=core/tests/embedded-jni
-out=core/build/embedded-snappy/$GW_ABI
+out=core/build/embedded-snappy/$GW_ABI/$GW_JRE_ARTIFACT
 baseline=$(python3 core/scripts/build-domain-runtime.py --abi "$GW_ABI")
 python3 core/scripts/build-borrowed-runtime.py --abi "$GW_ABI" --carrier-compat \
   "$baseline" "$out/provider"
 python3 "$fixture/build.py" --abi "$GW_ABI" --borrowed-runtime "$out/provider" \
-  --core-sdk "$GW_CORE_SDK" --out "$out/app"
-"$fixture/run-suite.sh" "$GW_ABI" "$ANDROID_SERIAL" "$out/app/embeddedload.apk" "$out/runs"
+  --artifact "$GW_JRE_ARTIFACT" --jre "$JRE_HOME" --core-sdk "$GW_CORE_SDK" --out "$out/app"
+"$fixture/run-suite.sh" "$GW_ABI" "$ANDROID_SERIAL" "$out/app/embeddedload.apk" "$out/runs" \
+  --artifact "$GW_JRE_ARTIFACT"
 ```
 
 With `device.py`, use `--mode bundled --carrier-compat` to verify
 signal waits, signal descriptor readiness and restart policy on borrowed
-threads. Use `--mode all` for all automatic loading routes or `--mode workers` for GNU
-worker callback and retirement checks. The runner uses a fresh application
-process for each mode and leaves the reports in the requested local directory.
+threads. Use `--mode all` to run the three automatic loading routes alone or
+`--mode workers` for GNU worker callback and retirement checks. The full
+suite runs the absolute path, logical name and bundled JAR loading routes
+before the signal and recovery cases. Each case uses a fresh application
+process and leaves the report in the requested local directory.
+
+On devices that freeze the test process before ART reports its start, pass
+`--resume-frozen-start` to bring the test activity forward when the runner
+observes the frozen cgroup. The debug APK grants that activity to callers
+with `android.permission.DUMP`, including the ADB shell.
 
 The suite checks asynchronous delivery during a native Host loop and during
 both compiled and interpreted Java. The Java probes confirm the interrupted

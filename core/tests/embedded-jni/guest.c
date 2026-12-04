@@ -24,6 +24,7 @@ extern long launch_guest(unsigned long, void *, void *);
 
 static struct session session;
 static char installed_image[PATH_MAX];
+static char unload_key[GW_LOADER_PATH];
 static struct full_bridge counters;
 static const struct gw_loader_api_v1 *api;
 static pthread_mutex_t owner_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -187,7 +188,9 @@ static int resolve(JNIEnv *env, const char *path, char image[GW_LOADER_PATH],
     return gw_loader_fail(error, GW_E_IMAGE, "Unexpected GNU image");
   }
   const char *chosen = dir ? resolved : installed_image;
-  if (snprintf(image, GW_LOADER_PATH, "%s", chosen) >= GW_LOADER_PATH) {
+  if (snprintf(image, GW_LOADER_PATH, "%s", chosen) >= GW_LOADER_PATH ||
+      snprintf(unload_key, sizeof unload_key, "%s", path) >=
+          (int)sizeof unload_key) {
     return gw_loader_fail(error, GW_E_IMAGE,
                           "Snappy image path exceeds loader capacity");
   }
@@ -975,6 +978,10 @@ int guest_is_closed(void) {
   uint64_t id = atomic_load(&handle);
   return api && id && atomic_load(&counters.unloads) == 1 &&
          api->module_state(id) == GW_MODULE_STALE;
+}
+
+const char *guest_unload_key(void) {
+  return unload_key;
 }
 
 void guest_evidence(struct guest_evidence *out) {

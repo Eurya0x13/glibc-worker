@@ -14,10 +14,12 @@
 #define REPORT(...) \
   __android_log_print(ANDROID_LOG_INFO, "GWSnappyVM", __VA_ARGS__)
 
-_Static_assert(JRE_EXPECTED_MAJOR == 17 &&
-                   (GW_JVM_PROFILE_FAMILY == GW_JVM_NATIVE_LIBRARIES_15 ||
-                    GW_JVM_PROFILE_FAMILY == GW_JVM_NATIVE_LIBRARIES_18),
-               "This fixture selects a pinned Java 17 family");
+_Static_assert((JRE_EXPECTED_MAJOR == 17 &&
+                (GW_JVM_PROFILE_FAMILY == GW_JVM_NATIVE_LIBRARIES_15 ||
+                 GW_JVM_PROFILE_FAMILY == GW_JVM_NATIVE_LIBRARIES_18)) ||
+                   ((JRE_EXPECTED_MAJOR == 21 || JRE_EXPECTED_MAJOR == 25) &&
+                    GW_JVM_PROFILE_FAMILY == GW_JVM_NATIVE_LIBRARIES_19),
+               "This fixture selects a reviewed modular Java release");
 static const struct gw_jvm_profile_v2 profile = {
     .abi_version = GW_JVM_PROFILE_ABI_V2,
     .struct_size = sizeof profile,
@@ -113,8 +115,8 @@ int embedded_vm_install(JNIEnv *env) {
   return report_adapter("install", rc, &error);
 }
 
-/* The cleanup carrier owns these JNI diagnostics; it must release any
- * acquired monitor even if restoring the original natives raised an exception.
+/* The cleanup carrier owns these JNI diagnostics and must release the VM's
+ * unload lock even if restoring the original natives raises an exception.
  */
 static int restore_exception(JNIEnv *env, const char *operation) {
   if (!(*env)->ExceptionCheck(env)) {
@@ -143,13 +145,16 @@ static jobject unload_monitor(JNIEnv *env) {
   return restore_exception(env, "read_loadedLibraryNames") ? NULL : lock;
 }
 
-int embedded_vm_restore(JNIEnv *env) {
-  if (!hotspot_environment(env) || (*env)->ExceptionCheck(env)) {
-    return EINVAL;
-  }
-  // The pinned Unloader.run holds this Set across its native unload call,
-  // including the trailing JvmAdapter.forget after the SDK marks the handle
-  // stale. build.py verifies the modules image that supplies this contract.
+static int restore_adapter(JNIEnv *env) {
+  struct gw_loader_error error = {0};
+  int status = gw_jvm_adapter_restore(env, &error);
+  int failed = report_adapter("restore", status, &error);
+  return restore_exception(env, "restore") ? EPROTO : failed;
+}
+
+static int restore_with_monitor(JNIEnv *env) {
+  /* The pinned Java 17 Unloader.run holds this Set across native unload,
+   * including JvmAdapter.forget after the backend marks the handle stale. */
   jobject lock = unload_monitor(env);
   if (!lock) {
     return EPROTO;
@@ -163,13 +168,8 @@ int embedded_vm_restore(JNIEnv *env) {
   }
   REPORT("VM_UNLOAD_MONITOR pid=%d tid=%d hotspot=%p stage=entered", getpid(),
          gettid(), started);
-  struct gw_loader_error error = {0};
   if (!failed) {
-    int status = gw_jvm_adapter_restore(env, &error);
-    failed = report_adapter("restore", status, &error);
-    if (restore_exception(env, "restore")) {
-      failed = EPROTO;
-    }
+    failed = restore_adapter(env);
   }
 
   jint exited = (*env)->MonitorExit(env, lock);
@@ -178,4 +178,58 @@ int embedded_vm_restore(JNIEnv *env) {
   REPORT("VM_UNLOAD_MONITOR pid=%d tid=%d hotspot=%p stage=exited status=%d",
          getpid(), gettid(), started, exited);
   return failed || exited != JNI_OK || exit_exception ? EPROTO : 0;
+}
+
+static int restore_with_name_lock(JNIEnv *env, const char *key) {
+  jclass cls = (*env)->FindClass(env, "jdk/internal/loader/NativeLibraries");
+  if (restore_exception(env, "NativeLibraries") || !cls) {
+    return EPROTO;
+  }
+
+  jmethodID acquire = (*env)->GetStaticMethodID(
+      env, cls, "acquireNativeLibraryLock", "(Ljava/lang/String;)V");
+  if (restore_exception(env, "resolve unload lock acquire") || !acquire) {
+    return EPROTO;
+  }
+  jmethodID release = (*env)->GetStaticMethodID(
+      env, cls, "releaseNativeLibraryLock", "(Ljava/lang/String;)V");
+  if (restore_exception(env, "resolve unload lock release") || !release) {
+    return EPROTO;
+  }
+
+  /* Java 21 and 25 serialize Unloader.run on the original library name.
+   * The GNU image path can differ after the backend resolves an alias. */
+  jstring name = (*env)->NewStringUTF(env, key);
+  if (restore_exception(env, "create unload lock key") || !name) {
+    return EPROTO;
+  }
+  (*env)->CallStaticVoidMethod(env, cls, acquire, name);
+  if (restore_exception(env, "acquire unload lock")) {
+    return EPROTO;
+  }
+  REPORT("VM_UNLOAD_NAME_LOCK pid=%d tid=%d hotspot=%p stage=entered", getpid(),
+         gettid(), started);
+  int failed = restore_adapter(env);
+
+  (*env)->CallStaticVoidMethod(env, cls, release, name);
+  int error = restore_exception(env, "release unload lock");
+  REPORT("VM_UNLOAD_NAME_LOCK pid=%d tid=%d hotspot=%p stage=exited status=%d",
+         getpid(), gettid(), started, error);
+  return failed || error ? EPROTO : 0;
+}
+
+int embedded_vm_restore(JNIEnv *env, const char *unload_key) {
+  if (!hotspot_environment(env) || (*env)->ExceptionCheck(env) || !unload_key ||
+      !*unload_key) {
+    return EINVAL;
+  }
+  if ((*env)->PushLocalFrame(env, 4) != JNI_OK) {
+    return ENOMEM;
+  }
+
+  int status = profile.family == GW_JVM_NATIVE_LIBRARIES_19
+                   ? restore_with_name_lock(env, unload_key)
+                   : restore_with_monitor(env);
+  (*env)->PopLocalFrame(env, NULL);
+  return status;
 }

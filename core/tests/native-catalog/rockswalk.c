@@ -1,5 +1,4 @@
-/* GNU user-mode control for the unmodified ARM64 JNI artifact's public C ABI.
- */
+/* GNU user-mode control for the original JNI artifact's public C ABI. */
 #include <dlfcn.h>
 #include <signal.h>
 #include <stdio.h>

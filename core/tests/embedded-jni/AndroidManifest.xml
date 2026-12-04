@@ -4,7 +4,8 @@
   <uses-permission android:name="android.permission.INTERNET" />
   <application android:debuggable="true" android:extractNativeLibs="true"
       android:allowBackup="false" android:label="Embedded JRE loader test">
-    <activity android:name=".Runner$Foreground" android:exported="false" />
+    <activity android:name=".Runner$Foreground" android:exported="true"
+        android:permission="android.permission.DUMP" />
   </application>
   <instrumentation android:name=".Runner" android:targetPackage="dev.glibcworker.embeddedload" />
 </manifest>

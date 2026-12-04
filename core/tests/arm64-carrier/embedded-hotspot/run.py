@@ -67,10 +67,45 @@ class Device:
             "*:S",
         )
 
-    def instrument(self, command, output, timeout):
+    def resume_frozen_start(self, observer, output, activity):
+        deadline = time.monotonic() + 15
+        while (
+            observer.poll() is None
+            and output.stat().st_size == 0
+            and time.monotonic() < deadline
+        ):
+            pids = self.run("shell", "pidof", self.package, check=False).split()
+            if len(pids) == 1 and pids[0].isdigit():
+                groups = self.run(
+                    "shell", "cat", f"/proc/{pids[0]}/cgroup", check=False
+                )
+                if any(
+                    line.endswith(":freezer:/frozen")
+                    for line in groups.splitlines()
+                ):
+                    launch = self.run(
+                        "shell",
+                        "am",
+                        "start",
+                        "-W",
+                        "-n",
+                        shlex.quote(activity),
+                        check=False,
+                        timeout=8,
+                    )
+                    return (
+                        launch.startswith("Starting: Intent")
+                        and "Exception" not in launch
+                        and "Error:" not in launch
+                    )
+            time.sleep(0.2)
+        return False
+
+    def instrument(self, command, output, timeout, *, resume_activity=None):
         """Keep the shell watcher attached until Android reports its result."""
         timed_out = False
         groups = {}
+        resumed = False
         with (
             output.open("wb") as stdout,
             subprocess.Popen(
@@ -78,6 +113,10 @@ class Device:
             ) as observer,
         ):
             try:
+                if resume_activity:
+                    resumed = self.resume_frozen_start(
+                        observer, output, resume_activity
+                    )
                 returncode = observer.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 timed_out = True
@@ -111,6 +150,7 @@ class Device:
             "result_codes": [int(code) for code in codes],
             "timed_out": timed_out,
             "timeout_cgroups": groups,
+            "resumed_frozen_start": resumed,
         }
 
     def wait_activity(self, since, nonce, timeout):

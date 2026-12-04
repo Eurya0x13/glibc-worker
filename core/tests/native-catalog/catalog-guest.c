@@ -1,12 +1,14 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <jni.h>
+#include <linux/futex.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 int gw_rocks_walk(const char *library, const char *directory);
@@ -178,7 +180,10 @@ int main(int argc, char **argv) {
   fflush(stdout);
   fflush(stderr);
   atomic_store(status, ok ? 1 : -1);
+
+  /* Android x86_64 filters the legacy pause syscall. */
+  unsigned idle = 0;
   while (1) {
-    pause();
+    syscall(SYS_futex, &idle, FUTEX_WAIT_PRIVATE, 0, NULL, NULL, 0);
   }
 }

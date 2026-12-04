@@ -8,5 +8,5 @@
 int embedded_vm_start(JavaVM *art_vm, JavaVM **hotspot, JNIEnv **env,
                       int interpreted);
 int embedded_vm_install(JNIEnv *env);
-int embedded_vm_restore(JNIEnv *env);
+int embedded_vm_restore(JNIEnv *env, const char *unload_key);
 #endif

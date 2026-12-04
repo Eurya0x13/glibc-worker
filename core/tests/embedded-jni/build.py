@@ -483,7 +483,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.abi == "x86_64" and not args.borrowed_runtime:
         parser.error("x86_64 requires --borrowed-runtime")
-    artifact_id = args.artifact or DEFAULT_JRE[args.abi]
+    artifact_id = args.artifact or DEFAULT_JRE.get(args.abi)
+    if not artifact_id:
+        parser.error("Specify a reviewed JRE with --artifact for this ABI")
     profile = profile_for(artifact_id)
     if profile["abi"] != args.abi:
         parser.error("The JRE artifact must match --abi")

@@ -18,7 +18,7 @@ int main(int argc, char **arguments) {
   }
 
   struct gw_bootstrap_image image;
-  if (gw_bootstrap_map_checked("./ld-linux-aarch64.so.1", &image)) {
+  if (gw_bootstrap_map_checked(GW_CATALOG_LOADER, &image)) {
     return 2;
   }
 
@@ -31,8 +31,8 @@ int main(int argc, char **arguments) {
 
   char shared[32];
   snprintf(shared, sizeof shared, "%lx", (unsigned long)&result);
-  char *argv[] = {"./ld-linux-aarch64.so.1", "--library-path", ".",
-                  "./catalog-guest",         arguments[1],     shared};
+  char *argv[] = {GW_CATALOG_LOADER, "--library-path", ".",
+                  "./catalog-guest", arguments[1],     shared};
   void *sp;
   if (gw_bootstrap_stack_checked(image, stack, bytes, argv, 6, &sp)) {
     return 2;

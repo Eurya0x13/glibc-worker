@@ -11,9 +11,11 @@ abi=$1 serial=$2 apk=$3 output=$4
 shift 4
 status=0
 
-for probe in fault-bus fault-ill fault-segv fault-trap fault-sys fault-fpe \
+for probe in absolute logical bundled \
+  fault-bus fault-ill fault-segv fault-trap fault-sys fault-fpe \
   wait compat recovery worker-async host-signal java-compiled java-interpreted; do
   case "$probe" in
+    absolute | logical | bundled) args=(--mode "$probe") ;;
     fault-*) args=(--mode bundled --carrier-fault "${probe#fault-}") ;;
     worker-async) args=(--mode worker-async) ;;
     host-signal) args=(--mode bundled --carrier-signal) ;;

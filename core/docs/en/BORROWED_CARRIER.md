@@ -96,10 +96,16 @@ trap capability.
 
 ## Coverage
 
-The [embedded JNI suite](../../tests/embedded-jni/README.md) uses the same
-checks on Android ARM64 and x86_64. It verifies the original Snappy image,
-logical general-dynamic TLS and the static and dynamic TLSDESC paths. The
-private waits, signals and managed recovery run on the borrowed carrier.
+The [embedded JNI suite](../../tests/embedded-jni/README.md) exercises the
+original Snappy image with BambooJDK 17, 21 and 25 on ARM64. It covers the
+three loading routes, general-dynamic TLS, both TLSDESC paths, private waits,
+signals and managed recovery on the borrowed carrier. The same suite can
+replay the earlier x86_64 results with the reviewed Pojav 17 artifact.
+
+The [native library catalog](../../tests/native-catalog/README.md) tests LZ4,
+Snappy, Zstd, SQLite and RocksDB inside a native Host process on both ABIs.
+That catalog uses a real GNU owner to exercise the release ELF files at the C
+boundary. The embedded suite exercises a live JVM `JNIEnv`.
 
 The ARM64 validation package ran Minecraft 1.20.1 Fabric with JRE 17 and the
 unmodified Snappy 1.1.10.12 DSO. It verified automatic `System.load`, an

@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "-Wall",
             "-Wextra",
             "-Werror",
-            HERE / "rockswalk.c",
+            HERE.parents[1] / "native-catalog/rockswalk.c",
             "-ldl",
             "-o",
             probe,

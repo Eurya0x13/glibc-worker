@@ -1,4 +1,4 @@
-"""Run release GNU ELF controls under the ARM64 carrier runtime."""
+"""Run release GNU ELF controls in a host process with a native GNU owner."""
 
 import argparse
 import hashlib
@@ -12,8 +12,13 @@ import tempfile
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-CORE = HERE.parents[2]
+CORE = HERE.parents[1]
 ROOT = CORE.parent
+TARGETS = json.loads((CORE / "config/targets.json").read_text())
+SQLITE_SHA256 = {
+    "arm64-v8a": "d669b6d270d35dc8527d5193ee6de1b294bf3d07c3db0c816a8fcc24b8e1b4cf",
+    "x86_64": "d0ebe6049f3b4949d7ee0e5b42d8a7e836704e83eccd0ec4e7426ffd34f6bb7f",
+}
 CASES = {
     "lz4": "native XXH64 digest",
     "snappy": "native JNI address decode and 257-byte direct-buffer round trip on GNU owner",
@@ -32,51 +37,50 @@ def command(*args, **options):
     subprocess.run([str(a) for a in args], check=True, **options)
 
 
-def stage_elfs(output, sqlite, zstd, vendor):
-    catalog = json.loads(
-        (ROOT / "jvm-jni/tests/config/native-jars.json").read_text()
-    )
+def stage_elfs(args, output):
+    config = ROOT / "jvm-jni/tests/config"
+    catalog = json.loads((config / "native-jars.json").read_text())
     pins = {}
     for record in catalog:
         name = record["id"]
         if name not in CASES:
             continue
-        jar = vendor / f"{record['name']}-{record['version']}.jar"
+        jar = args.vendor / f"{record['name']}-{record['version']}.jar"
         if sha(jar) != record["jar_sha256"]:
             raise ValueError(f"Unexpected JAR: {jar}")
-        pin = record["targets"]["arm64-v8a"]
+        pin = record["targets"][args.abi]
         with zipfile.ZipFile(jar) as archive:
             (output / f"{name}.so").write_bytes(archive.read(pin["resource"]))
         pins[name] = pin["sha256"]
 
-    inventory = json.loads((HERE / "../elf/inventory.json").read_text())
-    for name, artifact, match in (
-        ("sqlite", sqlite, "libsqlitejdbc.so"),
-        ("zstd", zstd, "libzstd-jni-1.5.7-6.so"),
-    ):
-        (entry,) = [
-            row for row in inventory["images"] if row["name"].endswith(match)
-        ]
-        pins[name] = entry["sha256"]
-        shutil.copyfile(artifact, output / f"{name}.so")
+    pins["sqlite"] = SQLITE_SHA256[args.abi]
+    pins["zstd"] = json.loads((config / "targets.json").read_text())[args.abi][
+        "zstd_sha256"
+    ]
+    shutil.copyfile(args.sqlite, output / "sqlite.so")
+    shutil.copyfile(args.zstd, output / "zstd.so")
     for name in CASES:
         if sha(output / f"{name}.so") != pins[name]:
-            raise ValueError(f"Unexpected ARM64 image for {name}")
+            raise ValueError(f"Unexpected {args.abi} image for {name}")
 
 
 def build(args, output):
-    cc, cxx = "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-g++"
+    target = TARGETS[args.abi]
+    cc = target["guest_cc"]
+    cxx = cc.removesuffix("gcc") + "g++"
     ndk = Path(os.environ["ANDROID_NDK_HOME"])
-    android_cc = (
-        ndk
-        / "toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
-    )
+    tools = ndk / "toolchains/llvm/prebuilt/linux-x86_64/bin"
+    android_cc = tools / f"{target['ndk_triplet']}29-clang"
+    strip = tools / "llvm-strip"
     jdk = Path(os.environ["JAVA_HOME"])
-    flags = ["-std=gnu17", "-O2", "-ffixed-x18", "-Wall", "-Wextra", "-Werror"]
-    stage_elfs(output, args.sqlite, args.zstd, args.vendor)
+    flags = ["-std=gnu17", "-O2", "-Wall", "-Wextra", "-Werror"]
+    if args.abi == "arm64-v8a":
+        flags.append("-ffixed-x18")
+
+    stage_elfs(args, output)
     for name, source in {
         "libc.so.6": args.variant / "obj/libc.so",
-        "ld-linux-aarch64.so.1": args.variant / "obj/elf/ld.so",
+        target["loader"]: args.variant / "obj/elf/ld.so",
         "libm.so.6": args.variant / "libm.so.6",
         **{
             name: args.baseline / name
@@ -84,7 +88,7 @@ def build(args, output):
         },
     }.items():
         command(
-            "aarch64-linux-gnu-strip",
+            strip,
             "--strip-debug",
             source,
             "-o",
@@ -95,7 +99,7 @@ def build(args, output):
             [cxx, f"-print-file-name={name}"], text=True
         )
         command(
-            "aarch64-linux-gnu-strip",
+            strip,
             "--strip-debug",
             path.strip(),
             "-o",
@@ -114,7 +118,7 @@ def build(args, output):
         "-pie",
         "-Wl,-z,now",
         HERE / "catalog-guest.c",
-        HERE / "../elf/rockswalk.c",
+        HERE / "rockswalk.c",
         "-ldl",
         "-o",
         output / "catalog-guest",
@@ -127,6 +131,7 @@ def build(args, output):
         command(
             compiler,
             *flags,
+            f'-DGW_CATALOG_LOADER="./{target["loader"]}"',
             "-I",
             bootstrap,
             "-I",
@@ -184,7 +189,7 @@ def exercise(args, stage, platform, report):
                     "shell",
                     f"cd {remote} && ./catalog-android {case}",
                 ]
-            else:
+            elif platform == "qemu":
                 shell = [
                     "qemu-aarch64",
                     "-L",
@@ -192,6 +197,8 @@ def exercise(args, stage, platform, report):
                     "./catalog-linux",
                     case,
                 ]
+            else:
+                shell = ["./catalog-linux", case]
             status, log = run_case(shell, stage)
             path = args.out / f"{platform}-{case}.log"
             path.write_text(log)
@@ -222,19 +229,43 @@ def exercise(args, stage, platform, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--abi", choices=TARGETS, default="arm64-v8a")
     for name in ("variant", "baseline", "sqlite", "zstd", "out"):
         parser.add_argument(
             "--" + name, type=lambda value: Path(value).resolve(), required=True
         )
     parser.add_argument("--vendor", type=Path, default=ROOT / "jvm-jni/vendor")
-    parser.add_argument("--serial", help="run Android cases as well as QEMU")
+    parser.add_argument(
+        "--serial", help="also run the cases on this Android device"
+    )
     args = parser.parse_args()
+    if args.serial:
+        abi = subprocess.check_output(
+            [
+                "adb",
+                "-s",
+                args.serial,
+                "shell",
+                "getprop",
+                "ro.product.cpu.abi",
+            ],
+            text=True,
+            timeout=10,
+        ).strip()
+        if abi != args.abi:
+            parser.error("The selected Android device must match --abi")
+
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.out) as temp:
         stage = Path(temp)
-        report = {"inputs_sha256": build(args, stage), "cases": []}
+        report = {
+            "abi": args.abi,
+            "inputs_sha256": build(args, stage),
+            "cases": [],
+        }
         try:
-            exercise(args, stage, "qemu", report)
+            desktop = "qemu" if args.abi == "arm64-v8a" else "linux"
+            exercise(args, stage, desktop, report)
             if args.serial:
                 exercise(args, stage, "android", report)
         finally:

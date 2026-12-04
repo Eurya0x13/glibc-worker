@@ -10,7 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
-/** App-private data layout used by the embedded JRE 17 fixtures. */
+/** App-private data layout used by the modular embedded JRE fixtures. */
 public final class RuntimeFiles {
   private RuntimeFiles() {}
 

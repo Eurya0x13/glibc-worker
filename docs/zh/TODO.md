@@ -8,7 +8,7 @@
   [Runtime 接入](../../android-jni/docs/zh/RUNTIME.md#打包后的-glibc-库名)
 - [ ] 提供可复用的 Android 借用载体 SDK 启动和回收接口。
   用更多发行版 DSO 验证准入、回调注册、并发关闭和重启。
-- [ ] 扩大借用载体的 JRE 和模组矩阵。
+- [ ] 有对应制品时，用 x86_64 BambooJDK 运行内嵌套件。增加更多原版库的 JNI 负载。
   [接入与覆盖](../../core/docs/zh/BORROWED_CARRIER.md)
 - [ ] 有可置位 `FPCR.IOE` 的 ARM64 设备时，验证硬件 `SIGFPE`。
   [条件验收](../../core/docs/zh/BORROWED_CARRIER.md#arm64-硬件-sigfpe)
