@@ -36,8 +36,14 @@ jobs:
           persist-credentials: false
       - name: Install test tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang libclang-rt-dev
+          probe="$RUNNER_TEMP/sanitizer-probe"
+          if printf 'int main(void) { return 0; }\n' | \
+            clang -x c -fsanitize=address,undefined - -o "$probe" && "$probe"; then
+            exit 0
+          fi
+          apt_options=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2)
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends clang libclang-rt-dev
       - name: Build native test targets
         id: native-build
         run: |
@@ -321,9 +327,26 @@ jobs:
             jvm-jni/build/${{ matrix.abi }}/ci-sdk/build.log
           if-no-files-found: ignore
 
+  prepare-embedded-jars:
+    name: Fetch pinned embedded JNI JARs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download and verify original codec JARs
+        run: python3 core/tests/embedded-jni/artifact.py fetch --out "$RUNNER_TEMP/embedded-jni-jars"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: embedded-jni-release-jars
+          path: ${{ runner.temp }}/embedded-jni-jars/
+          compression-level: 0
+          if-no-files-found: error
+
   test-bamboo:
     name: Test embedded BambooJDK ${{ matrix.java }} (Android x86_64)
-    needs: build
+    needs: [build, prepare-embedded-jars]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -365,6 +388,10 @@ jobs:
         with:
           name: embedded-jni-gnu-x86_64
           path: ${{ runner.temp }}/embedded-jni-gnu
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: embedded-jni-release-jars
+          path: ${{ runner.temp }}/embedded-jni-jars
       - name: Install Android NDK
         run: scripts/ci/install-android-ndk.sh
       - name: Install Android test tools and system image
@@ -387,19 +414,14 @@ jobs:
             --proto-redir '=https' "$BAMBOOJDK_RELEASE_URL/$GW_JRE_ARCHIVE" -o "$jre"
           printf '%s  %s\n' "$GW_JRE_SHA256" "$jre" | sha256sum --check
           python3 -m tarfile --extract "$jre" "$RUNNER_TEMP/bamboo" --filter data
-
-          snappy=$(jq -er '.[] | select(.id == "snappy") | .url' jvm-jni/tests/config/native-jars.json)
-          curl --fail --silent --show-error --location --retry 3 "$snappy" -o "$RUNNER_TEMP/snappy.jar"
-          lz4=$(jq -er '.[] | select(.id == "lz4") | .url' jvm-jni/tests/config/native-jars.json)
-          curl --fail --silent --show-error --location --retry 3 "$lz4" -o "$RUNNER_TEMP/lz4.jar"
-          python3 jvm-jni/tests/scripts/prepare-zstd.py --fetch-only
       - name: Build the embedded JNI app
         run: |
+          jars="$RUNNER_TEMP/embedded-jni-jars"
           python3 core/tests/embedded-jni/build.py --abi "$GW_ABI" \
             --artifact "$GW_JRE_ARTIFACT" --jre "$RUNNER_TEMP/bamboo" \
             --borrowed-runtime "$RUNNER_TEMP/embedded-jni-gnu" \
-            --sdk-prefixes "$RUNNER_TEMP/worker-sdk/prefixes" --snappy "$RUNNER_TEMP/snappy.jar" \
-            --lz4 "$RUNNER_TEMP/lz4.jar" \
+            --sdk-prefixes "$RUNNER_TEMP/worker-sdk/prefixes" \
+            --snappy "$jars/snappy.jar" --lz4 "$jars/lz4.jar" --zstd "$jars/zstd.jar" \
             --guest-pthread "$RUNNER_TEMP/worker-sdk/compat/libguest_pthread.so" \
             --out "$RUNNER_TEMP/embedded-jni-app" 2>&1 | tee "$RESULTS/build.log"
           cp "$RUNNER_TEMP/embedded-jni-app/inputs.json" "$RESULTS/"

@@ -1,4 +1,4 @@
-"""Prepare the pinned Snappy consumer and run its HotSpot desktop controls."""
+"""Fetch pinned codec JARs and run the Snappy HotSpot desktop controls."""
 
 import argparse
 import hashlib
@@ -10,11 +10,19 @@ import struct
 import subprocess
 import tempfile
 import zipfile
+from http.client import HTTPException
 from pathlib import Path
+from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
 CONFIG = HERE.parents[2] / "jvm-jni/tests/config"
 JAR_SHA = "1c03ce77b3f2e926c25a952612e372404d80bc88c6c8052bede964804fabd732"
+MAVEN_CENTRAL = "https://repo.maven.apache.org/maven2/"
+MAVEN_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
+ZSTD_JAR_PATH = "com/github/luben/zstd-jni/1.5.7-6/zstd-jni-1.5.7-6.jar"
+ZSTD_JAR_SHA = (
+    "8d6feb1da335f3ab13c584c613e23c7b3c61b392e37956872057baf8f0ca1d6f"
+)
 NATIVES = {
     "aarch64": (
         183,
@@ -32,6 +40,43 @@ RESULT = (
 )
 
 
+def fetch_jar(name, url, sha, out):
+    path = out / f"{name}.jar"
+    if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == sha:
+        print(f"{path.name}: cached SHA-256 verified", flush=True)
+        return
+
+    urls = [url]
+    if url.startswith(MAVEN_CENTRAL):
+        urls.append(MAVEN_MIRROR + url.removeprefix(MAVEN_CENTRAL))
+
+    for source in urls:
+        try:
+            with urlopen(source, timeout=20) as response:
+                data = response.read()
+        except (OSError, HTTPException) as error:
+            print(f"{source}: {error}", flush=True)
+            continue
+        if hashlib.sha256(data).hexdigest() != sha:
+            print(f"{source}: unexpected SHA-256 for {path.name}", flush=True)
+            continue
+
+        path.write_bytes(data)
+        print(f"{source}: {path.name} SHA-256 verified", flush=True)
+        return
+
+    raise SystemExit(f"Unable to fetch a verified {path.name}")
+
+
+def fetch_release_jars(out):
+    out.mkdir(exist_ok=True, parents=True)
+    catalog = json.loads((CONFIG / "native-jars.json").read_text())
+    pins = {row["id"]: row for row in catalog}
+    fetch_jar("snappy", pins["snappy"]["url"], JAR_SHA, out)
+    fetch_jar("lz4", pins["lz4"]["url"], pins["lz4"]["jar_sha256"], out)
+    fetch_jar("zstd", MAVEN_CENTRAL + ZSTD_JAR_PATH, ZSTD_JAR_SHA, out)
+
+
 def stage_codecs(lz4, zstd, abi, lib):
     catalog = json.loads((CONFIG / "native-jars.json").read_text())
     lz4_release = next(row for row in catalog if row["id"] == "lz4")
@@ -40,7 +85,7 @@ def stage_codecs(lz4, zstd, abi, lib):
         "lz4": (lz4, lz4_release["jar_sha256"], lz4_release["targets"][abi]),
         "zstd": (
             zstd,
-            "8d6feb1da335f3ab13c584c613e23c7b3c61b392e37956872057baf8f0ca1d6f",
+            ZSTD_JAR_SHA,
             {
                 "resource": zstd_release["zstd_resource"],
                 "sha256": zstd_release["zstd_sha256"],
@@ -285,13 +330,19 @@ def bundled_controls(jar, out, jdk, payload, empty):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["prepare", "desktop"])
-    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("command", choices=["fetch", "prepare", "desktop"])
+    parser.add_argument("--jar", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument(
         "--java-home", type=Path, default=os.environ.get("JAVA_HOME")
     )
     args = parser.parse_args()
+    if args.command == "fetch":
+        fetch_release_jars(args.out)
+        return
+    if args.jar is None:
+        parser.error("--jar is required for prepare and desktop")
+
     jdk = args.java_home or Path(shutil.which("javac")).resolve().parents[1]
     jar, out = args.jar.resolve(), args.out.resolve()
     payload = prepare(jar, out, jdk)
