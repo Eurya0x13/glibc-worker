@@ -33,10 +33,10 @@ TARGETS = json.loads((CORE / "config/targets.json").read_text())
 NATIVE_ARCH = {"arm64-v8a": "aarch64", "x86_64": "x86_64"}
 JVM = ROOT / "jvm-jni"
 HARNESS = JVM / "tests/native/harness"
-SDK_PROJECTS = {
-    "jvm-jni": "libgw_jvm_jni.so",
-    "android-jni": "libgw_android_jni.so",
-    "bionic-dlopen": "libgw_dlopen.so",
+SDK_LIBRARIES = {
+    "jvm-jni": ("jvm_jni", "libgw_jvm_jni.so"),
+    "android-jni": ("android_jni", "libgw_android_jni.so"),
+    "bionic-dlopen": ("dlopen", "libgw_dlopen.so"),
 }
 
 
@@ -321,23 +321,30 @@ def build(
     worker_provider,
     borrowed_runtime,
     core_sdk,
+    sdk_prefixes,
 ):
     sdk = Path(os.environ["ANDROID_HOME"])
     ndk = Path(os.environ["ANDROID_NDK_HOME"])
     java = Path(os.environ["JAVA_HOME"]) / "bin"
     abi = profile["abi"]
     triplet = TARGETS[abi]["ndk_triplet"]
+    prefixes = {
+        project: sdk_prefixes / prefix
+        if sdk_prefixes
+        else ROOT / project / "build" / abi / "install"
+        for project, (prefix, _) in SDK_LIBRARIES.items()
+    }
     cc = ndk / f"toolchains/llvm/prebuilt/linux-x86_64/bin/{triplet}29-clang"
     android = sdk / "platforms/android-36/android.jar"
     tools = sdk / "build-tools/36.0.0"
     out.mkdir(parents=True, exist_ok=True)
     (out / "dex").mkdir(exist_ok=True)
     apk = out / "embeddedload.apk"
-    modules = jre / "lib/modules"
+    class_image = jre / profile["classes"]["path"]
     private_vm = profile["startup"] == "public-layout"
-    if digest(modules) != profile["modules_sha256"]:
+    if digest(class_image) != profile["classes"]["sha256"]:
         raise ValueError(
-            "JRE modules do not match the reviewed unload monitor protocol"
+            "JRE class image does not match the reviewed unload protocol"
         )
 
     # A fresh native staging directory prevents accidental packaging of
@@ -347,21 +354,28 @@ def build(
         lib = work / "lib"
         lib.mkdir()
         create_header(jre, profile, work / "jre-layout.h")
-        stage_jre(jre, lib, private_vm=private_vm)
+        stage_jre(
+            jre,
+            lib,
+            private_vm=private_vm,
+            boot_dir=Path(profile["libjava"]["path"]).parent,
+        )
         if borrowed_runtime:
             stage_borrowed_runtime(borrowed_runtime, lib, abi)
         else:
             stage_guest(guest_libs, lib, worker_provider)
-        payload = artifact.prepare(snappy, work, java.parent)
+        payload = artifact.prepare(
+            snappy,
+            work,
+            java.parent,
+            rt_jar=class_image if profile["major"] == 8 else None,
+        )
         native_arch = NATIVE_ARCH[abi]
         shutil.copyfile(
             work / native_arch / "libsnappyjava.so", lib / "libtrial_snappy.so"
         )
-        for project, name in SDK_PROJECTS.items():
-            shutil.copyfile(
-                ROOT / project / "build" / abi / "install/lib" / name,
-                lib / name,
-            )
+        for project, (_, name) in SDK_LIBRARIES.items():
+            shutil.copyfile(prefixes[project] / "lib" / name, lib / name)
         compile_native(
             work, lib, cc, java.parent, profile, jit_stress, core_sdk
         )
@@ -391,19 +405,15 @@ def build(
             work / "art.jar",
         )
         helpers = (
-            JVM
-            / "build"
-            / abi
-            / "install/share/glibc-worker/jvm-jni/jvm-jni-helpers.jar"
+            prefixes["jvm-jni"]
+            / "share/glibc-worker/jvm-jni/jvm-jni-helpers.jar"
         )
         assets = {
             "payload.jar": payload,
             "snappy.jar": snappy,
             "helpers.jar": helpers,
-            "android-helpers.jar": ROOT
-            / "android-jni/build"
-            / abi
-            / "install/share/glibc-worker/android-jni/android-jni-helpers.jar",
+            "android-helpers.jar": prefixes["android-jni"]
+            / "share/glibc-worker/android-jni/android-jni-helpers.jar",
         }
         # The public launcher derives the JRE tree from libjvm's real path.
         if private_vm:
@@ -421,7 +431,7 @@ def build(
             abi=abi,
         )
         inputs = {"assets/" + name: path for name, path in assets.items()}
-        inputs["assets/jre/lib/modules"] = modules
+        inputs["assets/jre/" + profile["classes"]["path"]] = class_image
         inputs.update(
             {f"lib/{abi}/{path.name}": path for path in lib.glob("*.so")}
         )
@@ -471,6 +481,11 @@ if __name__ == "__main__":
     )
     parser.add_argument("--core-sdk", type=Path)
     parser.add_argument(
+        "--sdk-prefixes",
+        type=Path,
+        help="Prefixes from the Android SDK archive",
+    )
+    parser.add_argument(
         "--snappy", type=Path, default=JVM / "vendor/snappy-java-1.1.10.12.jar"
     )
     parser.add_argument(
@@ -492,7 +507,11 @@ if __name__ == "__main__":
     home = args.jre or (JVM / "vendor" / f"android-{artifact_id}")
     if not home.is_dir():
         parser.error(f"Extract {artifact_id} into {home} or pass --jre.")
-    sdk = args.core_sdk or (CORE / "build" / args.abi / "install")
+    sdk = args.core_sdk or (
+        args.sdk_prefixes / "core"
+        if args.sdk_prefixes
+        else CORE / "build" / args.abi / "install"
+    )
     build(
         args.out.resolve(),
         args.guest_libs.resolve(),
@@ -503,4 +522,5 @@ if __name__ == "__main__":
         args.worker_provider,
         args.borrowed_runtime.resolve() if args.borrowed_runtime else None,
         sdk.resolve(),
+        args.sdk_prefixes.resolve() if args.sdk_prefixes else None,
     )

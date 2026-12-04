@@ -30,7 +30,7 @@ RESULT = (
 )
 
 
-def prepare(jar, out, jdk):
+def prepare(jar, out, jdk, *, rt_jar=None):
     if hashlib.sha256(jar.read_bytes()).hexdigest() != JAR_SHA:
         raise ValueError("Expected the unmodified snappy-java 1.1.10.12 JAR")
     with zipfile.ZipFile(jar) as archive:
@@ -47,12 +47,16 @@ def prepare(jar, out, jdk):
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_bytes(elf)
 
+    target = (
+        ["-source", "8", "-target", "8", "-bootclasspath", rt_jar]
+        if rt_jar
+        else ["--release", "11"]
+    )
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         subprocess.run(
             [
                 jdk / "bin/javac",
-                "--release",
-                "11",
+                *target,
                 "-cp",
                 jar,
                 "-d",

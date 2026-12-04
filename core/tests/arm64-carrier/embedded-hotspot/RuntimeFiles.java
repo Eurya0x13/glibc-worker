@@ -10,7 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
-/** App-private data layout used by the modular embedded JRE fixtures. */
+/** App-private data layout used by the embedded JRE fixtures. */
 public final class RuntimeFiles {
   private RuntimeFiles() {}
 
@@ -61,7 +61,21 @@ public final class RuntimeFiles {
     extract(context, "jre");
     String home = new File(context.getFilesDir(), "jre").toString();
     String lib = context.getApplicationInfo().nativeLibraryDir;
-    File privateVm = new File(home, "lib/server/libjvm.so");
+    boolean legacy = new File(home, "lib/rt.jar").isFile();
+    String boot = "lib/";
+    if (legacy) {
+      switch (Build.SUPPORTED_ABIS[0]) {
+        case "arm64-v8a":
+          boot = "lib/aarch64/";
+          break;
+        case "x86_64":
+          boot = "lib/amd64/";
+          break;
+        default:
+          throw new IllegalStateException("Unsupported Java 8 ABI " + Build.SUPPORTED_ABIS[0]);
+      }
+    }
+    File privateVm = new File(home, boot + "server/libjvm.so");
     String[] privateLibraries = context.getAssets().list("private-jvm");
     boolean packagedVm = privateLibraries != null && privateLibraries.length == 1
         && "libjvm.so".equals(privateLibraries[0]);
@@ -70,11 +84,12 @@ public final class RuntimeFiles {
     }
     for (String name :
         new String[] {"jvm", "java", "verify", "net", "nio", "extnet", "zip", "jimage"}) {
-      if (packagedVm && "jvm".equals(name)) {
+      if ((packagedVm && "jvm".equals(name))
+          || (legacy && ("extnet".equals(name) || "jimage".equals(name)))) {
         continue;
       }
       String file = "lib" + name + ".so";
-      link(home, "lib/" + ("jvm".equals(name) ? "server/" : "") + file, lib + "/" + file);
+      link(home, boot + ("jvm".equals(name) ? "server/" : "") + file, lib + "/" + file);
     }
 
     if (packagedVm) {

@@ -389,7 +389,8 @@ def verify_result(row, raw, logs):
                 f"Missing successful JRE adapter {operation} for this VM"
             )
 
-    named_lock = profile_for(row["artifact"])["family"] == 6
+    family = profile_for(row["artifact"])["family"]
+    named_lock = family == 6
     lock = "NAME_LOCK" if named_lock else "MONITOR"
     marker = f"VM_UNLOAD_{lock} pid={pid} tid={cleanup} hotspot={hotspot} "
     entered = marker + "stage=entered"
@@ -410,7 +411,9 @@ def verify_result(row, raw, logs):
         "cleanup_tid": cleanup,
         "art_vm": art_vm,
         "hotspot_vm": hotspot,
-        "vm_unload_lock": "library-name" if named_lock else "set-monitor",
+        "vm_unload_lock": {1: "vector-monitor", 6: "library-name"}.get(
+            family, "set-monitor"
+        ),
         "tagged_host_allocation": heap_tag == "1",
         "load_entry": entry,
         "resident": resident,
@@ -488,8 +491,7 @@ def verify_worker(row, lines, logs, prefix):
     }
 
 
-def await_log_end(capture, logger, pid, mode):
-    marker = f"GWEmbedded: pid={pid} mode={mode} ".encode()
+def await_log_end(capture, logger, marker):
     deadline = time.monotonic() + 3
     fd = capture.fileno()
     while logger.poll() is None and time.monotonic() < deadline:
@@ -537,14 +539,11 @@ def exercise(device, row, directory, timeout, *, resume_activity=None):
             str(CARRIER_FAULTS[row["carrier_fault"]]),
         ]
     output = directory / (mode + ".instrumentation.txt")
-    logging = device.prefix + [
-        "logcat",
+    log_options = [
         "-b",
         "main",
         "-b",
         "crash",
-        "-T",
-        since,
         "-v",
         "threadtime,usec",
         "GWEmbedded:I",
@@ -557,7 +556,9 @@ def exercise(device, row, directory, timeout, *, resume_activity=None):
     # main buffer entries before instrumentation returns.
     with tempfile.TemporaryFile() as capture:
         with subprocess.Popen(
-            logging, stdout=capture, stderr=subprocess.STDOUT
+            device.prefix + ["logcat", "-T", since, *log_options],
+            stdout=capture,
+            stderr=subprocess.STDOUT,
         ) as logger:
             try:
                 row["observer"] = device.instrument(
@@ -565,10 +566,12 @@ def exercise(device, row, directory, timeout, *, resume_activity=None):
                 )
                 raw = output.read_text(errors="replace")
                 row["pid"] = started_pid(raw, nonce, mode)
-                if row["observer"]["result_codes"] == [-1]:
+                complete = row["observer"]["result_codes"] == [-1]
+                finished = f"GWEmbedded: pid={row['pid']} mode={mode} "
+                if complete:
                     # The app logs its final counters before reporting success.
                     # Wait for this record to reach the live reader.
-                    await_log_end(capture, logger, row["pid"], mode)
+                    await_log_end(capture, logger, finished.encode())
             finally:
                 logger.terminate()
 
@@ -578,9 +581,29 @@ def exercise(device, row, directory, timeout, *, resume_activity=None):
             line for line in capture if line.split(maxsplit=3)[2:3] == [pid]
         ]
     logs = b"".join(lines).decode(errors="replace").rstrip("\n")
+    if complete and finished not in logs:
+        # The live reader can miss records while instrumentation completes.
+        # Check the PID and nonce independently of the reader's time filter.
+        dump = device.run(
+            "logcat",
+            "-d",
+            f"--pid={row['pid']}",
+            *log_options,
+            check=False,
+            timeout=10,
+        )
+        start = (
+            f"GWEmbedded: ART_BEGIN nonce={nonce} mode={mode} pid={row['pid']}"
+        )
+        if start in dump and finished in dump:
+            logs = dump
+
     logfile = directory / (mode + ".log")
     logfile.write_text(logs + "\n")
     row["pid_log"] = logfile.name
+    if complete and finished not in logs:
+        raise ValueError("Instrumentation finished without a complete PID log")
+
     row.update(verify_result(row, raw, logs))
 
 

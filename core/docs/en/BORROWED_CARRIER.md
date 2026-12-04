@@ -97,10 +97,9 @@ trap capability.
 ## Coverage
 
 The [embedded JNI suite](../../tests/embedded-jni/README.md) exercises the
-original Snappy image with BambooJDK 17, 21 and 25 on ARM64. It covers the
-three loading routes, general-dynamic TLS, both TLSDESC paths, private waits,
-signals and managed recovery on the borrowed carrier. The same suite can
-replay the earlier x86_64 results with the reviewed Pojav 17 artifact.
+original Snappy image with BambooJDK 8, 17, 21 and 25 on ARM64 and x86_64.
+It covers the three loading routes, general-dynamic TLS, both TLSDESC paths,
+private waits, signals and managed recovery on the borrowed carrier.
 
 The [native library catalog](../../tests/native-catalog/README.md) tests LZ4,
 Snappy, Zstd, SQLite and RocksDB inside a native Host process on both ABIs.

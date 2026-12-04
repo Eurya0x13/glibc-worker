@@ -30,7 +30,8 @@ public final class Overloads {
   }
 
   private static void guards(ByteBuffer storage, int start, int end) {
-    ByteBuffer all = storage.duplicate().clear();
+    ByteBuffer all = storage.duplicate();
+    all.clear();
     for (int i = 0; i < all.capacity(); ++i) {
       if (i < start || i >= end) {
         require(all.get(i) == GUARD, "overwrote guard at " + i);
@@ -148,7 +149,8 @@ public final class Overloads {
 
   private static void direct() throws IOException {
     ByteBuffer input = directBuffer(12), packed = directBuffer(64), out = directBuffer(16);
-    input.position(INPUT).put(TEXT).limit(INPUT + TEXT.length).position(INPUT);
+    input.position(INPUT);
+    input.put(TEXT).limit(INPUT + TEXT.length).position(INPUT);
     packed.position(PACKED).limit(PACKED + 1);
     int n = Snappy.compress(input, packed);
     require(n == BLOCK.length, "direct encoded length");
@@ -186,7 +188,8 @@ public final class Overloads {
     } catch (SnappyError type) {
       require(type.errorCode == SnappyErrorCode.NOT_A_DIRECT_BUFFER, "direct buffer type check");
     }
-    packed.limit(PACKED + n).put(PACKED + n - 1, (byte) '?');
+    packed.limit(PACKED + n);
+    packed.put(PACKED + n - 1, (byte) '?');
     require(Snappy.uncompress(packed, out) == TEXT.length, "direct recovery");
     window(out, OUTPUT, OUTPUT + TEXT.length);
     window(packed, PACKED, PACKED + n);

@@ -274,6 +274,7 @@ static void *carrier_main(void *opaque) {
       fail(t, "start GNU worker", rc);
     }
   } else if ((rc = embedded_vm_install(env))) {
+    java_error(t, env, "install JRE adapter");
     fail(t, "install JRE adapter", rc);
   } else if ((*env)->PushLocalFrame(env, 12) != JNI_OK) {
     fail(t, "create JNI local frame", ENOMEM);
@@ -306,7 +307,7 @@ static int await_close(struct trial *t, JNIEnv *env) {
     return fail(t, "collect Snappy ClassLoader", ETIMEDOUT);
   }
 
-  /* Cleaner may close the native handle after GC clears the weak reference. */
+  /* Native unload can follow weak-reference clearing on either VM layout. */
   for (int attempt = 0; attempt < 500 && !guest_is_closed(); ++attempt) {
     usleep(20000);
   }

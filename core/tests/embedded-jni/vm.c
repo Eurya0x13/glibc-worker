@@ -14,12 +14,14 @@
 #define REPORT(...) \
   __android_log_print(ANDROID_LOG_INFO, "GWSnappyVM", __VA_ARGS__)
 
-_Static_assert((JRE_EXPECTED_MAJOR == 17 &&
-                (GW_JVM_PROFILE_FAMILY == GW_JVM_NATIVE_LIBRARIES_15 ||
-                 GW_JVM_PROFILE_FAMILY == GW_JVM_NATIVE_LIBRARIES_18)) ||
+_Static_assert((JRE_EXPECTED_MAJOR == 8 &&
+                GW_JVM_PROFILE_FAMILY == GW_JVM_CLASSLOADER_8) ||
+                   (JRE_EXPECTED_MAJOR == 17 &&
+                    (GW_JVM_PROFILE_FAMILY == GW_JVM_NATIVE_LIBRARIES_15 ||
+                     GW_JVM_PROFILE_FAMILY == GW_JVM_NATIVE_LIBRARIES_18)) ||
                    ((JRE_EXPECTED_MAJOR == 21 || JRE_EXPECTED_MAJOR == 25) &&
                     GW_JVM_PROFILE_FAMILY == GW_JVM_NATIVE_LIBRARIES_19),
-               "This fixture selects a reviewed modular Java release");
+               "This fixture selects a reviewed Java load and unload ABI");
 static const struct gw_jvm_profile_v2 profile = {
     .abi_version = GW_JVM_PROFILE_ABI_V2,
     .struct_size = sizeof profile,
@@ -130,12 +132,17 @@ static int restore_exception(JNIEnv *env, const char *operation) {
 }
 
 static jobject unload_monitor(JNIEnv *env) {
-  jclass cls = (*env)->FindClass(env, "jdk/internal/loader/NativeLibraries");
-  if (restore_exception(env, "NativeLibraries") || !cls) {
+  int legacy = profile.family == GW_JVM_CLASSLOADER_8;
+  const char *owner =
+      legacy ? "java/lang/ClassLoader" : "jdk/internal/loader/NativeLibraries";
+  const char *type = legacy ? "Ljava/util/Vector;" : "Ljava/util/Set;";
+  jclass cls = (*env)->FindClass(env, owner);
+  if (restore_exception(env, owner) || !cls) {
     return NULL;
   }
-  jfieldID field = (*env)->GetStaticFieldID(env, cls, "loadedLibraryNames",
-                                            "Ljava/util/Set;");
+
+  jfieldID field =
+      (*env)->GetStaticFieldID(env, cls, "loadedLibraryNames", type);
   if (restore_exception(env, "loadedLibraryNames") || !field) {
     (*env)->DeleteLocalRef(env, cls);
     return NULL;
@@ -153,8 +160,8 @@ static int restore_adapter(JNIEnv *env) {
 }
 
 static int restore_with_monitor(JNIEnv *env) {
-  /* The pinned Java 17 Unloader.run holds this Set across native unload,
-   * including JvmAdapter.forget after the backend marks the handle stale. */
+  /* The Java 8 finalizer and Java 17 Cleaner both hold loadedLibraryNames
+   * across native unload, including JvmAdapter.forget. */
   jobject lock = unload_monitor(env);
   if (!lock) {
     return EPROTO;

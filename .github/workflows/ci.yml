@@ -149,18 +149,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
       - name: Install Android NDK
-        run: |
-          release=r30-beta3
-          archive="android-ndk-$release-linux.zip"
-          curl --fail --silent --show-error --location --retry 3 \
-            "https://dl.google.com/android/repository/$archive" -o "$RUNNER_TEMP/$archive"
-          sha=2698cca1e9f161048ecd84e1e70a556e1aa00b78409473d4c1e87969d40c3efc
-          echo "$sha  $RUNNER_TEMP/$archive" | sha256sum --check
-          unzip -q "$RUNNER_TEMP/$archive" -d "$RUNNER_TEMP"
-          rm -- "$RUNNER_TEMP/$archive"
-
-          ndk=$(ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-$release" python3 scripts/target.py --ndk)
-          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+        run: scripts/ci/install-android-ndk.sh
       - name: Install Zig 0.16.0
         run: |
           archive=zig-x86_64-linux-0.16.0.tar.xz
@@ -212,6 +201,23 @@ jobs:
           PY
           )
           echo "GW_TEST_DOMAIN_RUNTIME=$PWD/core/build/domain-runtime/$GW_ABI/$key" >> "$GITHUB_ENV"
+      - name: Build the embedded JNI GNU provider
+        id: embedded-provider
+        if: ${{ steps.linux-runtime.outcome == 'success' }}
+        run: |
+          python3 core/scripts/build-borrowed-runtime.py --abi "$GW_ABI" --carrier-compat \
+            --jobs "$GLIBC_BUILD_JOBS" "$GW_TEST_DOMAIN_RUNTIME" core/build/ci-borrowed-carrier
+      - name: Upload the embedded JNI GNU provider
+        if: ${{ steps.embedded-provider.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: embedded-jni-gnu-x86_64
+          path: |
+            core/build/ci-borrowed-carrier/probe-profile.h
+            core/build/ci-borrowed-carrier/obj/libc.so
+            core/build/ci-borrowed-carrier/obj/elf/ld.so
+            core/build/ci-borrowed-carrier/libm.so.6
+          if-no-files-found: error
       - name: Test JNI resources and failure handling on Linux
         if: ${{ !cancelled() && matrix.abi == 'x86_64' && steps.runtime-build.outcome == 'success' }}
         run: |
@@ -288,53 +294,12 @@ jobs:
         timeout-minutes: 20
         run: |
           results="$PWD/jvm-jni/build/ci-android"
-          avd='glibc-worker-ci'
-          emulator="$ANDROID_HOME/emulator/emulator"
-          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
-          mkdir -p "$results" "$ANDROID_AVD_HOME"
-          printf 'no\n' | avdmanager create avd --name "$avd" \
-            --package 'system-images;android-36;google_apis;x86_64' \
-            --path "$ANDROID_AVD_HOME/$avd.avd"
-          "$emulator" -list-avds | grep -Fx -- "$avd"
-          sudo chgrp "$(id -gn)" /dev/kvm
-          sudo chmod g+rw /dev/kvm
-
-          serial='emulator-5554'
-          adb start-server
-          "$emulator" -avd "$avd" -port 5554 -memory 3072 \
-            -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader -accel on \
-            >"$results/emulator.log" 2>&1 &
-          emulator_pid=$!
-          finish() {
-            local status=$?
-            if (( status != 0 )); then
-              tail -n 80 "$results/emulator.log" >&2
-            fi
-            if [[ $(timeout 5 adb -s "$serial" get-state 2>/dev/null) == device ]]; then
-              timeout 20 adb -s "$serial" logcat -d >"$results/logcat.txt" 2>&1 || true
-            fi
-            kill "$emulator_pid" 2>/dev/null || true
-            wait "$emulator_pid" 2>/dev/null || true
-          }
-          trap finish EXIT
-
-          boot_deadline=$((SECONDS + 300))
-          until [[ $(timeout 10 adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; do
-            if ! kill -0 "$emulator_pid" 2>/dev/null; then
-              echo 'Android emulator stopped before booting' >&2
-              exit 1
-            fi
-            if (( SECONDS >= boot_deadline )); then
-              echo 'Android emulator did not finish booting' >&2
-              exit 1
-            fi
-            sleep 2
-          done
-          adb -s "$serial" shell wm dismiss-keyguard
-          jvm-jni/tests/smoke/run.sh --device "$serial" --reuse-apk \
-            --timeout 240 --output "$results/smoke"
-          jvm-jni/tests/coverage/run.sh --device "$serial" --reuse-apk \
-            --timeout 420 --output "$results/coverage"
+          scripts/ci/run-android-emulator.sh "$results" bash -euo pipefail -s -- "$results" <<'BASH'
+          jvm-jni/tests/smoke/run.sh --device "$ANDROID_SERIAL" --reuse-apk \
+            --timeout 240 --output "$1/smoke"
+          jvm-jni/tests/coverage/run.sh --device "$ANDROID_SERIAL" --reuse-apk \
+            --timeout 420 --output "$1/coverage"
+          BASH
       - name: Upload Android test reports
         if: ${{ !cancelled() && matrix.abi == 'x86_64' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -352,5 +317,95 @@ jobs:
           path: |
             core/build/domain-runtime/${{ matrix.abi }}/*/configure.log
             core/build/domain-runtime/${{ matrix.abi }}/*/build.log
+            core/build/ci-borrowed-carrier/*.log
             jvm-jni/build/${{ matrix.abi }}/ci-sdk/build.log
+          if-no-files-found: ignore
+
+  test-bamboo:
+    name: Test embedded BambooJDK ${{ matrix.java }} (Android x86_64)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - java: 8
+            artifact: bamboojdk-8-656dbb2-x86_64
+            sha256: 656dbb2bd69e5ae25a6ce5cd95df9772d1cf05875b3c5908fd894097f2550eaf
+          - java: 17
+            artifact: bamboojdk-17-13c0548-x86_64
+            sha256: 13c05485ea226519f8b4e8f2699797993d366cce8de490e0e0878bce0e3e9ff1
+          - java: 21
+            artifact: bamboojdk-21-2b40181-x86_64
+            sha256: 2b40181ec42b2abf2cdb5e80549c952feb5e27a643f400161163e34747d88fae
+          - java: 25
+            artifact: bamboojdk-25-335e10f-x86_64
+            sha256: 335e10f7df90dfea51e2c6b71c012da21404c36e2cd350681de072e74299a606
+    env:
+      GW_ABI: x86_64
+      BAMBOOJDK_RELEASE_URL: https://github.com/Eurya0x13/BambooJDK/releases/download/android-x86_64-31b60ec
+      GW_JRE_ARTIFACT: ${{ matrix.artifact }}
+      GW_JRE_ARCHIVE: jre${{ matrix.java }}-android-x86_64.tar.xz
+      GW_JRE_SHA256: ${{ matrix.sha256 }}
+      RESULTS: core/build/ci-embedded-jni
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: glibc-worker-android-x86_64
+          path: ${{ runner.temp }}/android-sdk-artifact
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: embedded-jni-gnu-x86_64
+          path: ${{ runner.temp }}/embedded-jni-gnu
+      - name: Install Android NDK
+        run: scripts/ci/install-android-ndk.sh
+      - name: Install Android test tools and system image
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            emulator platform-tools 'platforms;android-36' 'build-tools;36.0.0' \
+            'system-images;android-36;google_apis;x86_64'
+      - name: Prepare pinned Android inputs
+        run: |
+          sdk_archive="glibc-worker-android-$GW_ABI.tar.gz"
+          sdk_artifact="$RUNNER_TEMP/android-sdk-artifact"
+          test "$(<"$sdk_artifact/source-commit.txt")" = "$GITHUB_SHA"
+          (cd "$sdk_artifact" && sha256sum --check "$sdk_archive.sha256")
+          mkdir -p "$RUNNER_TEMP/worker-sdk" "$RUNNER_TEMP/bamboo" "$RESULTS"
+          tar -xzf "$sdk_artifact/$sdk_archive" -C "$RUNNER_TEMP/worker-sdk" prefixes
+
+          jre="$RUNNER_TEMP/$GW_JRE_ARCHIVE"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            --proto-redir '=https' "$BAMBOOJDK_RELEASE_URL/$GW_JRE_ARCHIVE" -o "$jre"
+          printf '%s  %s\n' "$GW_JRE_SHA256" "$jre" | sha256sum --check
+          python3 -m tarfile --extract "$jre" "$RUNNER_TEMP/bamboo" --filter data
+
+          snappy=$(jq -er '.[] | select(.id == "snappy") | .url' jvm-jni/tests/config/native-jars.json)
+          curl --fail --silent --show-error --location --retry 3 "$snappy" -o "$RUNNER_TEMP/snappy.jar"
+      - name: Build the embedded JNI app
+        run: |
+          python3 core/tests/embedded-jni/build.py --abi "$GW_ABI" \
+            --artifact "$GW_JRE_ARTIFACT" --jre "$RUNNER_TEMP/bamboo" \
+            --borrowed-runtime "$RUNNER_TEMP/embedded-jni-gnu" \
+            --sdk-prefixes "$RUNNER_TEMP/worker-sdk/prefixes" --snappy "$RUNNER_TEMP/snappy.jar" \
+            --out "$RUNNER_TEMP/embedded-jni-app" 2>&1 | tee "$RESULTS/build.log"
+          cp "$RUNNER_TEMP/embedded-jni-app/inputs.json" "$RESULTS/"
+      - name: Run the embedded JNI suite in an emulator
+        run: |
+          scripts/ci/run-android-emulator.sh "$RESULTS" core/tests/embedded-jni/run-suite.sh \
+            "$GW_ABI" emulator-5554 "$RUNNER_TEMP/embedded-jni-app/embeddedload.apk" "$RESULTS/runs" \
+            --artifact "$GW_JRE_ARTIFACT"
+      - name: Upload embedded JNI reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: embedded-jni-results-${{ matrix.artifact }}
+          path: ${{ env.RESULTS }}/
           if-no-files-found: ignore

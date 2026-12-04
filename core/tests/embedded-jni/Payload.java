@@ -3,7 +3,6 @@ package probe.snappy;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -29,9 +28,40 @@ import sun.misc.Unsafe;
 
 public final class Payload {
   // The coordinator is loaded by the system loader. Its strong reference
-  // keeps HotSpot's Cleaner from unloading the DSO before the carrier exits.
+  // keeps HotSpot from unloading the DSO before the carrier exits.
   private static volatile ClassLoader carrierLoader;
   private static WeakReference<ClassLoader> lastLoader;
+  private static volatile ByteBuffer liveBuffer;
+
+  static final Unsafe MEMORY;
+  private static final long ADDRESS;
+
+  static {
+    try {
+      Field field = Unsafe.class.getDeclaredField("theUnsafe");
+      field.setAccessible(true);
+      MEMORY = (Unsafe) field.get(null);
+      ADDRESS = MEMORY.objectFieldOffset(Buffer.class.getDeclaredField("address"));
+    } catch (ReflectiveOperationException failure) {
+      throw new ExceptionInInitializerError(failure);
+    }
+  }
+
+  static long address(ByteBuffer buffer) {
+    long address = MEMORY.getLong(buffer, ADDRESS);
+    if (!buffer.isDirect() || address == 0) {
+      throw new IllegalArgumentException("Expected a direct buffer with a native address");
+    }
+    return address;
+  }
+
+  private static void keepAlive(ByteBuffer input, ByteBuffer output) {
+    // Publish the buffers after their raw addresses are no longer in use.
+    // Java 8 has no Reference.reachabilityFence.
+    liveBuffer = input;
+    liveBuffer = output;
+    liveBuffer = null;
+  }
 
   public static int workerReply(int value) {
     if (!Thread.currentThread().getName().equals("gw-worker-host") || value != 41) {
@@ -108,7 +138,8 @@ public final class Payload {
     }
     URL payload = Payload.class.getProtectionDomain().getCodeSource().getLocation();
     URL[] urls = {payload, jar.toURI().toURL()};
-    try (URLClassLoader loader = new URLClassLoader(urls, ClassLoader.getPlatformClassLoader())) {
+    ClassLoader platform = ClassLoader.getSystemClassLoader().getParent();
+    try (URLClassLoader loader = new URLClassLoader(urls, platform)) {
       lastLoader = new WeakReference<>(loader);
       carrierLoader = loader;
       return invoke(loader, mode, dso, urls[1]);
@@ -153,17 +184,6 @@ public final class Payload {
       }
     }
 
-    private static long address(ByteBuffer buffer) throws Exception {
-      // Use the test JRE's native address field to avoid loading another JNI library.
-      Field field = Unsafe.class.getDeclaredField("theUnsafe");
-      field.setAccessible(true);
-      Unsafe memory = (Unsafe) field.get(null);
-      long offset = memory.objectFieldOffset(Buffer.class.getDeclaredField("address"));
-      long result = memory.getLong(buffer, offset);
-      require(buffer.isDirect() && result != 0, "direct buffer address");
-      return result;
-    }
-
     private static void decode(long src, long dst, ByteBuffer output, int value)
         throws IOException {
       require(Snappy.isValidCompressedBuffer(src, 1, 6), "valid buffer");
@@ -188,8 +208,7 @@ public final class Payload {
       try {
         rejectDecode(address(input), address(output));
       } finally {
-        Reference.reachabilityFence(input);
-        Reference.reachabilityFence(output);
+        keepAlive(input, output);
       }
     }
 
@@ -261,7 +280,12 @@ public final class Payload {
         JarEntry elf = jar.getJarEntry(resource);
         require(elf != null && !elf.isDirectory(), "Missing original native resource " + resource);
         try (InputStream stream = jar.getInputStream(elf)) {
-          fingerprint = sha.digest(stream.readAllBytes());
+          byte[] buffer = new byte[8192];
+          int count;
+          while ((count = stream.read(buffer)) != -1) {
+            sha.update(buffer, 0, count);
+          }
+          fingerprint = sha.digest();
         }
       }
       require(MessageDigest.isEqual(fingerprint, sha.digest(Files.readAllBytes(image))),
@@ -330,8 +354,7 @@ public final class Payload {
         input.put(3, (byte) 'b');
         decode(src, dst, output, 'b');
       } finally {
-        Reference.reachabilityFence(input);
-        Reference.reachabilityFence(output);
+        keepAlive(input, output);
       }
       String extra = "";
       if (bundled) {

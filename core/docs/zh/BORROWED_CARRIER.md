@@ -77,10 +77,9 @@ ART 启动后的故障用例验证 Guest 与 Host 分别按各自的故障 PC �
 
 ## 覆盖范围
 
-[内嵌 JNI 套件](../../tests/embedded-jni/README.md)在 ARM64 上以 BambooJDK 17、21 和 25
-运行原版 Snappy。用例覆盖三种装载入口、general-dynamic TLS、两种 TLSDESC 路径，
-以及借用载体上的私有等待、信号和托管恢复。同一套件可通过固定的 Pojav 17 制品复现
-早期的 x86_64 验证。
+[内嵌 JNI 套件](../../tests/embedded-jni/README.md)在 ARM64 和 x86_64 上以 BambooJDK
+8、17、21、25 运行原版 Snappy。套件检查三条装载路径、GD TLS、
+两条 TLSDESC 路径、私有等待、信号和借用载体上的托管恢复。
 
 [原生库清单](../../tests/native-catalog/README.md)在两种 ABI 的原生 Host 进程中测试
 LZ4、Snappy、Zstd、SQLite 和 RocksDB。该测试使用真实 GNU owner，在 C 边界运行原版 ELF。

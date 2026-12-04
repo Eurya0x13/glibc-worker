@@ -55,22 +55,17 @@ def private_path_cache(libjvm):
     }
 
 
-def stage_jre(jre, lib, *, private_vm=False):
-    for name in (
-        "jvm",
-        "java",
-        "verify",
-        "zip",
-        "nio",
-        "net",
-        "extnet",
-        "jimage",
-    ):
+def stage_jre(jre, lib, *, private_vm=False, boot_dir=Path("lib")):
+    names = ("jvm", "java", "verify", "zip", "nio", "net")
+    if boot_dir == Path("lib"):
+        names += ("extnet", "jimage")
+
+    for name in names:
         if name == "jvm" and private_vm:
             continue
-        name = f"lib{name}.so"
-        source = jre / "lib" / ("server" if name == "libjvm.so" else "") / name
-        shutil.copyfile(source, lib / name)
+        filename = f"lib{name}.so"
+        source = jre / boot_dir / ("server" if name == "jvm" else "")
+        shutil.copyfile(source / filename, lib / filename)
 
 
 def package(
@@ -103,12 +98,23 @@ def package(
             z.write(path, "assets/" + name)
         for p in sorted(lib.glob("*.so")):
             z.write(p, f"lib/{abi}/" + p.name)
+
+        java_lib = jre / "lib"
+        classes = [java_lib / "modules"]
+        if (java_lib / "rt.jar").is_file():
+            classes = [
+                *sorted(java_lib.glob("*.jar")),
+                *sorted((java_lib / "ext").glob("*.jar")),
+                *sorted(java_lib.glob("*.properties")),
+                java_lib / "currency.data",
+                java_lib / "meta-index",
+            ]
         for p in [
             jre / "release",
-            jre / "lib/modules",
-            jre / "lib/tzdb.dat",
+            *classes,
+            java_lib / "tzdb.dat",
             *sorted((jre / "conf").rglob("*")),
-            *sorted((jre / "lib/security").rglob("*")),
+            *sorted((java_lib / "security").rglob("*")),
         ]:
             if p.is_file():
                 z.write(p, "assets/jre/" + str(p.relative_to(jre)))

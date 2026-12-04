@@ -43,7 +43,11 @@ android-jni 的 Host 资源存储固定使用 Zig 0.16.0，构建机器必须提
   信号及 SONAME 测试，以及跨两套 libc 的真实 JNI 和 `System.load` 套件。
 - Android API 36 x86_64 模拟器使用固定的 Pojav JRE 17 执行应用冒烟和覆盖测试。
   测试脚本校验已安装 APK 的散列，通过 ADB 启动各组已构建的 APK，并上传报告和
-  logcat。Android ARM64 的运行验证仍需真机。
+  logcat。
+- 内嵌 JNI 矩阵在 Android API 36 x86_64 上运行 BambooJDK 8、17、21 和 25。
+  各任务验证归档的 SHA256，并用同一轮构建产出的可迁移 SDK 打包测试应用。套件覆盖
+  Snappy 装载和卸载、Guest TLS、原生和 Java 执行期间的信号投递、Host 等待及跨域恢复。
+  报告按 JRE 上传。Android ARM64 可在真机运行同一套用例。[内嵌 JNI 套件](../../core/tests/embedded-jni/README.md)
 
 Android 构建任务交叉编译 arm64-v8a 和 x86_64，并验证 C/C++ 调用方能链接到迁移后的
 SDK。每个 `glibc-worker-android-<ABI>` 制品包含一份经过验证的归档，其中 `prefixes/`

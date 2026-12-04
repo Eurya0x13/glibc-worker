@@ -26,24 +26,26 @@ bash "$fixture/recovery-desktop.sh" "$JAVA_HOME" "$GW_DOMAIN_RUNTIME" "$desktop"
 ## Android
 
 Build the SDK modules for `GW_ABI=arm64-v8a` or `GW_ABI=x86_64`. Set `JAVA_HOME`,
-`ANDROID_HOME` and `ANDROID_NDK_HOME`. Provide the reviewed JRE and original
-Snappy JAR from the [test artifact catalog](../../../jvm-jni/tests/config).
-Set `GW_CORE_SDK` to the installed core SDK for the selected ABI.
+`ANDROID_HOME` and `ANDROID_NDK_HOME`. Set `GW_CORE_SDK` to the installed core
+SDK for the selected ABI. For a relocated SDK archive, pass its `prefixes/`
+directory with `--sdk-prefixes` in place of `--core-sdk`. Supply the original
+Snappy JAR through `--snappy` or place it under `jvm-jni/vendor/` using the
+filename and hash in the [test artifact catalog](../../../jvm-jni/tests/config/native-jars.json).
 
-The ARM64 matrix uses BambooJDK. Each profile pins `libjava.so`, `libjvm.so`
-and the `modules` image. Use a matching unpacked BambooJDK archive for `JRE_HOME`.
+Set `JRE_HOME` to the unpacked runtime matching `--artifact`. Each profile
+pins `libjava.so`, `libjvm.so` and the boot classes (`rt.jar` or `modules`).
 
-| BambooJDK | `--artifact` | HotSpot unload lock |
-| --- | --- | --- |
-| 17 | `bamboojdk-17-0c2fe2c-arm64-v8a` | `loadedLibraryNames` monitor |
-| 21 | `bamboojdk-21-92440dc-arm64-v8a` | Library name |
-| 25 | `bamboojdk-25-a51da80-arm64-v8a` | Library name |
+| BambooJDK | ARM64 `--artifact` | x86_64 `--artifact` | HotSpot unload lock |
+| --- | --- | --- | --- |
+| 8 | `bamboojdk-8-741ea6b-arm64-v8a` | `bamboojdk-8-656dbb2-x86_64` | `ClassLoader.loadedLibraryNames` vector monitor |
+| 17 | `bamboojdk-17-0c2fe2c-arm64-v8a` | `bamboojdk-17-13c0548-x86_64` | `NativeLibraries.loadedLibraryNames` set monitor |
+| 21 | `bamboojdk-21-92440dc-arm64-v8a` | `bamboojdk-21-2b40181-x86_64` | Library name |
+| 25 | `bamboojdk-25-a51da80-arm64-v8a` | `bamboojdk-25-335e10f-x86_64` | Library name |
 
-The 21 and 25 profiles are named by their archive digest prefixes. Both use
-the library name supplied by HotSpot during the load to serialize adapter
-restoration with the Cleaner. The Android x86_64 BambooJDK matrix requires a
-reviewed BambooJDK x86_64 artifact. An explicit Pojav artifact can replay the
-earlier x86_64 results.
+Java 8 uses the finalizer's vector monitor. For Java 21 and 25 the fixture
+serializes adapter restoration with the Cleaner using the library name passed
+by HotSpot. GitHub Actions verifies the x86_64 archive SHA256 for each version
+before extracting it. [BambooJDK x86_64 archives](https://github.com/Eurya0x13/BambooJDK/releases/tag/android-x86_64-31b60ec)
 
 ```sh
 fixture=core/tests/embedded-jni

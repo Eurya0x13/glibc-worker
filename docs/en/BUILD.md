@@ -46,7 +46,13 @@ with the required static JNI target. See the [bootstrap guide](../../core/docs/e
 - An Android API 36 x86_64 emulator runs the application smoke and coverage
   suites with the pinned Pojav JRE 17. The runner validates the installed APK
   hash and starts each test group through ADB using its prepared APK. It uploads the
-  reports and logcat. Android ARM64 execution still requires a device.
+  reports and logcat.
+- The embedded JNI matrix runs BambooJDK 8, 17, 21 and 25 on Android API 36
+  x86_64. Each job verifies the JRE archive digest and builds the test app from
+  the relocated SDK produced in the same run. The suite checks Snappy loading
+  and unloading, Guest TLS, native and Java signal delivery, Host waits and
+  cross-domain restoration. The runner uploads reports per JRE. Android ARM64
+  execution uses the same fixture on a device. [Embedded JNI suite](../../core/tests/embedded-jni/README.md)
 
 The Android build jobs cross-compile arm64-v8a and x86_64 and link relocated
 C/C++ SDK consumers. Each `glibc-worker-android-<ABI>` artifact contains a
