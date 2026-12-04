@@ -12,6 +12,13 @@
 _Static_assert(ATOMIC_POINTER_LOCK_FREE == 2 && ATOMIC_INT_LOCK_FREE == 2,
                "signal entry must use lock-free atomics");
 
+#define GW_SA_RESTORER 0x04000000UL
+
+struct kernel_sigaction {
+  uintptr_t handler, flags, restorer;
+  uint64_t mask;
+};
+
 struct gw_host_fault_route {
   struct gw_host_fault_route_config config;
   _Atomic unsigned active;
@@ -27,7 +34,7 @@ struct routes {
 
 struct chain {
   struct sigaction previous;
-  uint64_t kernel_before[4];
+  struct kernel_sigaction kernel_before;
   _Atomic(struct routes *) current;
   _Atomic unsigned selectors;
   _Atomic int entry_ready;
@@ -134,25 +141,39 @@ __attribute__((no_stack_protector)) static void entry(int number,
   forward(number, info, frame, &chain->previous);
 }
 
-static int kernel_action(int number, uint64_t raw[4]) {
-  return syscall(SYS_rt_sigaction, number, NULL, raw, sizeof(uint64_t)) ? errno
-                                                                        : 0;
+static int kernel_action(int number, struct kernel_sigaction *action) {
+  return syscall(SYS_rt_sigaction, number, NULL, action, sizeof action->mask)
+             ? errno
+             : 0;
+}
+
+static int same_kernel_action(const struct kernel_sigaction *a,
+                              const struct kernel_sigaction *b) {
+  /* AArch64 glibc leaves the restorer slot unspecified without SA_RESTORER.
+   * https://github.com/bminor/glibc/blob/glibc-2.39/sysdeps/unix/sysv/linux/aarch64/libc_sigaction.c
+   */
+  return a->handler == b->handler && a->flags == b->flags &&
+         a->mask == b->mask &&
+         (!(a->flags & GW_SA_RESTORER) || a->restorer == b->restorer);
 }
 
 static int restore(int number, const struct chain *chain) {
   if (sigaction(number, &chain->previous, NULL)) {
     return errno;
   }
-  uint64_t raw[4];
-  int error = kernel_action(number, raw);
+
+  struct kernel_sigaction current;
+  int error = kernel_action(number, &current);
   if (error) {
     return error;
   }
+
   /* A native libc may normalize restorer flags on default or ignored
    * dispositions. An actual handler (including an outer ART action) must
    * retain its full native action. */
-  if (raw[0] != chain->kernel_before[0] ||
-      (raw[0] > 1 && memcmp(raw, chain->kernel_before, sizeof raw))) {
+  if (current.handler != chain->kernel_before.handler ||
+      (current.handler > 1 &&
+       !same_kernel_action(&current, &chain->kernel_before))) {
     return EPROTO;
   }
   return 0;
@@ -167,22 +188,23 @@ static int verify_entry(int number, const struct chain *chain) {
     return ENOTSUP;
   }
 
-  uint64_t raw[4];
-  int error = kernel_action(number, raw);
+  struct kernel_sigaction native;
+  int error = kernel_action(number, &native);
   if (error) {
     return error;
   }
-  if (chain->kernel_before[0] == (uintptr_t)chain->previous.sa_sigaction) {
-    return raw[0] == (uintptr_t)entry ? 0 : ENOTSUP;
+
+  if (chain->kernel_before.handler == (uintptr_t)chain->previous.sa_sigaction) {
+    return native.handler == (uintptr_t)entry ? 0 : ENOTSUP;
   }
-  return memcmp(raw, chain->kernel_before, sizeof raw) ? ENOTSUP : 0;
+  return same_kernel_action(&native, &chain->kernel_before) ? 0 : ENOTSUP;
 }
 
 static int install(int number, struct chain *chain) {
   if (chain->installed) {
     return EALREADY;
   }
-  int error = kernel_action(number, chain->kernel_before);
+  int error = kernel_action(number, &chain->kernel_before);
   if (error || sigaction(number, NULL, &chain->previous)) {
     return error ? error : errno;
   }
