@@ -37,15 +37,15 @@ pins `libjava.so`, `libjvm.so` and the boot classes (`rt.jar` or `modules`).
 
 | BambooJDK | ARM64 `--artifact` | x86_64 `--artifact` | HotSpot unload lock |
 | --- | --- | --- | --- |
-| 8 | `bamboojdk-8-741ea6b-arm64-v8a` | `bamboojdk-8-656dbb2-x86_64` | `ClassLoader.loadedLibraryNames` vector monitor |
-| 17 | `bamboojdk-17-0c2fe2c-arm64-v8a` | `bamboojdk-17-13c0548-x86_64` | `NativeLibraries.loadedLibraryNames` set monitor |
-| 21 | `bamboojdk-21-92440dc-arm64-v8a` | `bamboojdk-21-2b40181-x86_64` | Library name |
-| 25 | `bamboojdk-25-a51da80-arm64-v8a` | `bamboojdk-25-335e10f-x86_64` | Library name |
+| 8 | `bamboojdk-8-c99cfa9-arm64-v8a` | `bamboojdk-8-3db4472-x86_64` | `ClassLoader.loadedLibraryNames` vector monitor |
+| 17 | `bamboojdk-17-ef766d3-arm64-v8a` | `bamboojdk-17-022ffe5-x86_64` | `NativeLibraries.loadedLibraryNames` set monitor |
+| 21 | `bamboojdk-21-9f51230-arm64-v8a` | `bamboojdk-21-43185a7-x86_64` | Library name |
+| 25 | `bamboojdk-25-294a81f-arm64-v8a` | `bamboojdk-25-2e80c80-x86_64` | Library name |
 
 Java 8 uses the finalizer's vector monitor. For Java 21 and 25 the fixture
 serializes adapter restoration with the Cleaner using the library name passed
 by HotSpot. GitHub Actions verifies the x86_64 archive SHA256 for each version
-before extracting it. [BambooJDK x86_64 archives](https://github.com/Eurya0x13/BambooJDK/releases/tag/android-x86_64-31b60ec)
+before extracting it. [BambooJDK v0.1.0 archives](https://github.com/Eurya0x13/BambooJDK/releases/tag/v0.1.0)
 
 ```sh
 fixture=core/tests/embedded-jni

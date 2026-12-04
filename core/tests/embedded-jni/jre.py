@@ -2,62 +2,62 @@
 
 from apk_build import ARTIFACT, select
 
-BAMBOO_8 = "bamboojdk-8-741ea6b-arm64-v8a"
-BAMBOO_ID = "bamboojdk-17-0c2fe2c-arm64-v8a"
-BAMBOO_21 = "bamboojdk-21-92440dc-arm64-v8a"
-BAMBOO_25 = "bamboojdk-25-a51da80-arm64-v8a"
-BAMBOO_X86_8 = "bamboojdk-8-656dbb2-x86_64"
-BAMBOO_X86_17 = "bamboojdk-17-13c0548-x86_64"
-BAMBOO_X86_21 = "bamboojdk-21-2b40181-x86_64"
-BAMBOO_X86_25 = "bamboojdk-25-335e10f-x86_64"
+BAMBOO_8 = "bamboojdk-8-c99cfa9-arm64-v8a"
+BAMBOO_ID = "bamboojdk-17-ef766d3-arm64-v8a"
+BAMBOO_21 = "bamboojdk-21-9f51230-arm64-v8a"
+BAMBOO_25 = "bamboojdk-25-294a81f-arm64-v8a"
+BAMBOO_X86_8 = "bamboojdk-8-3db4472-x86_64"
+BAMBOO_X86_17 = "bamboojdk-17-022ffe5-x86_64"
+BAMBOO_X86_21 = "bamboojdk-21-43185a7-x86_64"
+BAMBOO_X86_25 = "bamboojdk-25-2e80c80-x86_64"
 POJAV_X86 = "pojav-17-ec28559-x86_64"
 BAMBOO_JRES = {
     BAMBOO_8: (
         "arm64-v8a",
         8,
         1,
-        "28b50a73fcad605f1470f110e110e51227985949f02d13387e08269e674e3193",
-        "a4e7d7bd33fd54ca98caf253944a82614ca63878fcb020286ea363efe3e5e9ba",
-        "883d54ba31ff0c6503fdef4b33c84ede996b98ad62c774c3258298f0b5694c78",
+        "627141339b19a53372937dec9edbbe979e31d4cd2a3c5dd0e0e562241a41bb7a",
+        "5348a4d28e4669b34013b18a0f09d76cadd16e4f2e801be6aa832ae7f3ba0647",
+        "ac09773d56ed6f5fb1a75a103ccf748381c2cc91baa11db77cfc5e0da8bbe854",
     ),
     BAMBOO_ID: (
         "arm64-v8a",
         17,
         5,
-        "41a6cb62d4a0b89387b57c4a5a36e4a63cbf9f068a4e3f66ced639ea66e37480",
-        "fdeb2cefb4b4dad07ab07f6bb72b79d8d81b2ed5de2e93f09fb99a0e5ad71fcf",
-        "c4592c1cb08042d288d8021065525490a1ba1a86c11bfc68eed6ae9314da21d7",
+        "8dbeddca205f71157e2909897834c756a61e25f49c4736037450dae99a2ee9d9",
+        "d3f23e3426417366d73358d5aaad7709813c0fca994f0c5dd04753b7d45dc553",
+        "718a6fc3f375ad2d8c7ebd06ad9ecceb90d15c7f0dcfada756a930553f6c6c79",
     ),
     BAMBOO_21: (
         "arm64-v8a",
         21,
         6,
         "9c133baaaf0638cdc44305a67b4625c5940b640a04efc4d66f28d66bda7ecebf",
-        "17ad8d40f4100206fc6cfb579b02ebb988410d6f9f9df8d37a7b1f0b2fc92725",
+        "79ee7f45847f7edd728ecd28d22e7274097f944dd281d09d241e6125aa3e1958",
         "68f0a3de6d7f7046132220ade7b210663bd305604c2f79dea13d887a9ad453d1",
     ),
     BAMBOO_25: (
         "arm64-v8a",
         25,
         6,
-        "1663e3e6d02566a6260a02780e784678c8b0c564366049970a36bfbbeef4e47e",
-        "d3922c8a8a1163e25d3a66237218e21bf96a7f5623866f83bac51a065fd27dbe",
+        "5d0d9ab0baf08cc995ba275c689e6b5ae7717e8531187ef65d51e6723adc19d7",
+        "d750dcc32dbec464d9185cd32d5ef444c3f1c73575b0472d1c4e76a1e1c36cb9",
         "e239a867143931b36a49208a92ea6e010f44a5a5ecb58a286b403d23b2fa0456",
     ),
     BAMBOO_X86_8: (
         "x86_64",
         8,
         1,
-        "ad09faa1a1e6b132eecdb25658b925114512b93e4a3a15c89b05bc504625b17e",
-        "b7e6cac3dc29b9ef4ab297af15a42dc4eac09fe6049b88a6be26c6d410e77570",
-        "2529923c0356ffcda46af0cc9fb00b5cfefa50de8a78660362439161999f87ef",
+        "d0c84594fce242e2c8f0e30731b3b4ebfb2deae8b2a0def4880bd6d2d961640d",
+        "b841f65ca1e68191235154f73cce01ca3a06be6f50a246d530dc9df781224b26",
+        "31557c94e31efd1d4bfdd17ceef7bf4752255c56c4e1087e625dacba57f6a9aa",
     ),
     BAMBOO_X86_17: (
         "x86_64",
         17,
         5,
-        "13897d72b1a446017adb62f220fc69f51f225d6301bdb69b8448e51ceccd6220",
-        "eda930d39d0dc927143089f5f6486615698601745845e357b0cdb8e4b41f50ff",
+        "8b8638f9b103c654225dea0a22dc8fefa9936c9dd4539ee70bf7ba311fc54205",
+        "63a8aab100b1e259160f415b219045a1b1e1c546ff71642baf86f96ccfbb5978",
         "00e529360be835c3909081f6bb1c3d980f8b98474be17e57fbeba6f3b7e14b13",
     ),
     BAMBOO_X86_21: (
@@ -65,15 +65,15 @@ BAMBOO_JRES = {
         21,
         6,
         "3ef309d4fd5311d90422fb411b0263ba8cde1b6dfa39348a673bbf22cc2e55dc",
-        "7815527cc4dc6c3227926c9b36e43c1125dcc3765ead8c221a599702dd040bd9",
+        "3379a51afa733df027002bb73064ad125912054ab4bc140c655ef7f536391d49",
         "ba4e4c82ee8412d6e211fd22919755cdbd8466206e35920ad4c8bc2211c6c3a5",
     ),
     BAMBOO_X86_25: (
         "x86_64",
         25,
         6,
-        "af4d3c3e426b33eb3877049d3571aa6f94ca832a2a46b7a912fdaa2021abe544",
-        "2ab66d5d5cd6d2fd309a3147fb18e142ff23a3535276d4b091348043e7c58ca4",
+        "781c83a622e66651c5848130a8095158783e619daae2714f5cfd2968e3cb43bc",
+        "da04d48a7d5cd1f9a56195dcefe3125139b24581b74a634ec537b02366a1ac70",
         "e720b29bf107a649e006d29149cfb46503b9784617cea99ca818c5e1a96c4be2",
     ),
 }

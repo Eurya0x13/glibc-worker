@@ -331,20 +331,20 @@ jobs:
       matrix:
         include:
           - java: 8
-            artifact: bamboojdk-8-656dbb2-x86_64
-            sha256: 656dbb2bd69e5ae25a6ce5cd95df9772d1cf05875b3c5908fd894097f2550eaf
+            artifact: bamboojdk-8-3db4472-x86_64
+            sha256: 3db4472ec6af5ffe0055cc07fbae6e579bc00b2b0a076499e823b49348f37ea0
           - java: 17
-            artifact: bamboojdk-17-13c0548-x86_64
-            sha256: 13c05485ea226519f8b4e8f2699797993d366cce8de490e0e0878bce0e3e9ff1
+            artifact: bamboojdk-17-022ffe5-x86_64
+            sha256: 022ffe5b0de2de02a55bf1e377328829a800b00d6e77bf0d8503850419c23c8b
           - java: 21
-            artifact: bamboojdk-21-2b40181-x86_64
-            sha256: 2b40181ec42b2abf2cdb5e80549c952feb5e27a643f400161163e34747d88fae
+            artifact: bamboojdk-21-43185a7-x86_64
+            sha256: 43185a7efe10aea559e3d02a506b3a59a54ed4844abc8ac1e08d75f1525dffc9
           - java: 25
-            artifact: bamboojdk-25-335e10f-x86_64
-            sha256: 335e10f7df90dfea51e2c6b71c012da21404c36e2cd350681de072e74299a606
+            artifact: bamboojdk-25-2e80c80-x86_64
+            sha256: 2e80c8045f874ce9eddb812f5a763397d460a6b039af459a45dbc10eacbc950d
     env:
       GW_ABI: x86_64
-      BAMBOOJDK_RELEASE_URL: https://github.com/Eurya0x13/BambooJDK/releases/download/android-x86_64-31b60ec
+      BAMBOOJDK_RELEASE_URL: https://github.com/Eurya0x13/BambooJDK/releases/download/v0.1.0
       GW_JRE_ARTIFACT: ${{ matrix.artifact }}
       GW_JRE_ARCHIVE: jre${{ matrix.java }}-android-x86_64.tar.xz
       GW_JRE_SHA256: ${{ matrix.sha256 }}
