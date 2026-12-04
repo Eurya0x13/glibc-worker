@@ -54,6 +54,7 @@ int guest_carrier_close_probe(JNIEnv *env);
 int guest_carrier_close_state(void);
 int guest_finish_carrier(JNIEnv *env);
 int guest_is_closed(void);
+int guest_codec_cycle(unsigned round, int reload);
 const char *guest_unload_key(void);
 void guest_evidence(struct guest_evidence *out);
 int guest_stop(void);

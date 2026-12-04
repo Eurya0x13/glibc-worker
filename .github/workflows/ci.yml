@@ -379,7 +379,8 @@ jobs:
           test "$(<"$sdk_artifact/source-commit.txt")" = "$GITHUB_SHA"
           (cd "$sdk_artifact" && sha256sum --check "$sdk_archive.sha256")
           mkdir -p "$RUNNER_TEMP/worker-sdk" "$RUNNER_TEMP/bamboo" "$RESULTS"
-          tar -xzf "$sdk_artifact/$sdk_archive" -C "$RUNNER_TEMP/worker-sdk" prefixes
+          tar -xzf "$sdk_artifact/$sdk_archive" -C "$RUNNER_TEMP/worker-sdk" \
+            prefixes compat/libguest_pthread.so
 
           jre="$RUNNER_TEMP/$GW_JRE_ARCHIVE"
           curl --fail --silent --show-error --location --retry 3 --proto '=https' \
@@ -389,12 +390,17 @@ jobs:
 
           snappy=$(jq -er '.[] | select(.id == "snappy") | .url' jvm-jni/tests/config/native-jars.json)
           curl --fail --silent --show-error --location --retry 3 "$snappy" -o "$RUNNER_TEMP/snappy.jar"
+          lz4=$(jq -er '.[] | select(.id == "lz4") | .url' jvm-jni/tests/config/native-jars.json)
+          curl --fail --silent --show-error --location --retry 3 "$lz4" -o "$RUNNER_TEMP/lz4.jar"
+          python3 jvm-jni/tests/scripts/prepare-zstd.py --fetch-only
       - name: Build the embedded JNI app
         run: |
           python3 core/tests/embedded-jni/build.py --abi "$GW_ABI" \
             --artifact "$GW_JRE_ARTIFACT" --jre "$RUNNER_TEMP/bamboo" \
             --borrowed-runtime "$RUNNER_TEMP/embedded-jni-gnu" \
             --sdk-prefixes "$RUNNER_TEMP/worker-sdk/prefixes" --snappy "$RUNNER_TEMP/snappy.jar" \
+            --lz4 "$RUNNER_TEMP/lz4.jar" \
+            --guest-pthread "$RUNNER_TEMP/worker-sdk/compat/libguest_pthread.so" \
             --out "$RUNNER_TEMP/embedded-jni-app" 2>&1 | tee "$RESULTS/build.log"
           cp "$RUNNER_TEMP/embedded-jni-app/inputs.json" "$RESULTS/"
       - name: Run the embedded JNI suite in an emulator

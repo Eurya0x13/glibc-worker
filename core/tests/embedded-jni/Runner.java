@@ -35,6 +35,7 @@ public class Runner extends Instrumentation {
     String mode = options.getString("mode");
     String nonce = options.getString("nonce");
     boolean bundled = "bundled".equals(mode);
+    boolean codec = "zstd".equals(mode) || "lz4".equals(mode);
     boolean nativeSignal = "true".equals(options.getString("carrier-signal"));
     boolean waitSignal = "true".equals(options.getString("carrier-wait"));
     boolean compatibility = "true".equals(options.getString("carrier-compat"));
@@ -57,8 +58,9 @@ public class Runner extends Instrumentation {
     int carrierFault = Integer.parseInt(options.getString("carrier-fault", "0"));
     boolean worker = "worker-pinned".equals(mode) || "worker-unpinned".equals(mode)
         || "worker-pthread-exit".equals(mode) || "worker-async".equals(mode);
-    if (!(bundled || worker || "absolute".equals(mode) || "logical".equals(mode)) || nonce == null
-        || !nonce.matches("[0-9a-f]{32}") || ((carrierSignal != 0 || carrierFault != 0) && !bundled)
+    if (!(bundled || codec || worker || "absolute".equals(mode) || "logical".equals(mode))
+        || nonce == null || !nonce.matches("[0-9a-f]{32}")
+        || ((carrierSignal != 0 || carrierFault != 0) && !bundled)
         || (carrierSignal != 0 && carrierFault != 0) || (nativeSignal && !javaSignal.isEmpty())
         || (waitSignal && (nativeSignal || !javaSignal.isEmpty()))
         || (compatibility && (nativeSignal || waitSignal || !javaSignal.isEmpty()))
@@ -81,12 +83,13 @@ public class Runner extends Instrumentation {
     sendStatus(1, progress);
 
     RuntimeFiles.prepareJre(context);
+    String release = codec ? mode : "snappy";
     for (String jar :
-        new String[] {"payload.jar", "helpers.jar", "android-helpers.jar", "snappy.jar"}) {
+        new String[] {"payload.jar", "helpers.jar", "android-helpers.jar", release + ".jar"}) {
       RuntimeFiles.extract(context, jar);
     }
-    if (bundled) {
-      File tmp = new File(context.getCacheDir(), "snappy-" + nonce);
+    if (bundled || codec) {
+      File tmp = new File(context.getCacheDir(), release + "-" + nonce);
       if (!tmp.mkdir() || !new File(lookup).mkdir()) {
         throw new IllegalStateException("Expected fresh extraction and library directories");
       }
@@ -97,6 +100,9 @@ public class Runner extends Instrumentation {
 
     Os.setenv("GW_EMBEDDED_LIBDIR", lib, true);
     String aliases = RuntimeFiles.guestAliases(context);
+    if ("zstd".equals(mode)) {
+      RuntimeFiles.link(aliases, "libpthread.so.0", lib + "/libtrial_pthread.so");
+    }
     File gcc = new File(lib, "libtrial_gcc.so");
     if (worker && gcc.isFile()) {
       RuntimeFiles.link(aliases, "libgcc_s.so.1", gcc.toString());
@@ -104,7 +110,7 @@ public class Runner extends Instrumentation {
     Os.setenv("GW_GUEST_ALIASES", aliases, true);
     Os.setenv("GW_SNAPPY_LIBDIR", lookup, true);
     Os.setenv("GW_SNAPPY_IMAGE", lookup + "/libsnappyjava.so", true);
-    Os.setenv("GW_SNAPPY_JAR", files + "/snappy.jar", true);
+    Os.setenv("GW_SNAPPY_JAR", files + "/" + release + ".jar", true);
     Os.setenv("GW_DOMAIN_JAR",
         files + "/payload.jar:" + files + "/helpers.jar:" + files + "/android-helpers.jar", true);
     if (bundled && "true".equals(options.getString("linux-resource"))) {

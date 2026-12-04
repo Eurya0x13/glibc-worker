@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -12,6 +13,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+CONFIG = HERE.parents[2] / "jvm-jni/tests/config"
 JAR_SHA = "1c03ce77b3f2e926c25a952612e372404d80bc88c6c8052bede964804fabd732"
 NATIVES = {
     "aarch64": (
@@ -28,6 +30,38 @@ RESULT = (
     "decoded=7 exception=java.io.IOException error=FAILED_TO_UNCOMPRESS(5) "
     "callback=SnappyNative.throw_error retry=7"
 )
+
+
+def stage_codecs(lz4, zstd, abi, lib):
+    catalog = json.loads((CONFIG / "native-jars.json").read_text())
+    lz4_release = next(row for row in catalog if row["id"] == "lz4")
+    zstd_release = json.loads((CONFIG / "targets.json").read_text())[abi]
+    pins = {
+        "lz4": (lz4, lz4_release["jar_sha256"], lz4_release["targets"][abi]),
+        "zstd": (
+            zstd,
+            "8d6feb1da335f3ab13c584c613e23c7b3c61b392e37956872057baf8f0ca1d6f",
+            {
+                "resource": zstd_release["zstd_resource"],
+                "sha256": zstd_release["zstd_sha256"],
+            },
+        ),
+    }
+    machine = 183 if abi == "arm64-v8a" else 62
+    for name, (jar, sha, target) in pins.items():
+        if hashlib.sha256(jar.read_bytes()).hexdigest() != sha:
+            raise ValueError(f"Unexpected release JAR: {jar}")
+        with zipfile.ZipFile(jar) as archive:
+            elf = archive.read(target["resource"])
+        if (
+            elf[:7] != b"\x7fELF\x02\x01\x01"
+            or struct.unpack_from("<HH", elf, 16) != (3, machine)
+            or hashlib.sha256(elf).hexdigest() != target["sha256"]
+        ):
+            raise ValueError(
+                f"Unexpected {abi} release image: {target['resource']}"
+            )
+        (lib / f"libtrial_{name}.so").write_bytes(elf)
 
 
 def prepare(jar, out, jdk, *, rt_jar=None):
@@ -63,6 +97,7 @@ def prepare(jar, out, jdk, *, rt_jar=None):
                 tmp,
                 HERE / "Payload.java",
                 HERE / "Overloads.java",
+                HERE / "ReleaseCodecs.java",
                 HERE / "signals" / "SignalWindow.java",
                 HERE / "signals" / "PrivateWait.java",
                 HERE / "recovery" / "RecoveryWindow.java",

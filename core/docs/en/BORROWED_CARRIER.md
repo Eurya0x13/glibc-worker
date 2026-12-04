@@ -127,6 +127,10 @@ The [embedded JNI suite](../../tests/embedded-jni/README.md) exercises the
 original Snappy image with BambooJDK 8, 17, 21 and 25 on ARM64 and x86_64.
 It covers the three loading routes, general-dynamic TLS, both TLSDESC paths,
 private waits, signals and managed recovery on the borrowed carrier.
+The same suite tests unmodified Zstd JNI 1.5.7-6 and LZ4 Java 1.8.0. Each
+codec's packaged GNU image is extracted by its own JAR loader and loaded
+automatically. Two child class loaders in the same HotSpot VM each complete
+a JNI compression round trip and retire their Guest image and carrier lease.
 
 The [native library catalog](../../tests/native-catalog/README.md) tests LZ4,
 Snappy, Zstd, SQLite and RocksDB inside a native Host process on both ABIs.

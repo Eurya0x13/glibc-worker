@@ -12,7 +12,9 @@ enum request {
   OPEN,
   FIND,
   CLOSE,
+  STOP,
   TRANSFER,
+  ZSTD_CALL,
   CHECK_FIXED_TLS,
   CARRIER_SIGNAL_OPEN,
   CARRIER_SIGNAL_SEND,
@@ -98,6 +100,14 @@ struct snappy_transfer {
   int count, exception, tid, x18_changed;
 };
 
+enum release_codec { CODEC_NONE, CODEC_ZSTD, CODEC_LZ4 };
+
+struct zstd_call {
+  void *entry;
+  int64_t dst, dst_size, src, src_size, result;
+  int compress, level, checksum, tid;
+};
+
 enum {
   TLS_MODEL_GD,
   TLS_MODEL_STATIC_DESC,
@@ -129,6 +139,8 @@ struct session {
   int dynamic_tls_verified;
   struct tls_probe tls[TLS_MODELS];
   struct snappy_transfer transfer;
+  struct zstd_call zstd_call;
+  enum release_codec codec;
   struct carrier_signal_sample carrier_signal;
   struct carrier_fault_sample carrier_fault;
   struct recovery_endpoint recovery;

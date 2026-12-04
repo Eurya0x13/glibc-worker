@@ -36,6 +36,7 @@ WORKER_MODES = (
     "worker-unpinned",
     "worker-async",
 )
+CODEC_MODES = ("zstd", "lz4")
 ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
 WORK = (
     "decoded=7 exception=java.io.IOException error=FAILED_TO_UNCOMPRESS(5) "
@@ -124,6 +125,8 @@ def verify_result(row, raw, logs):
     )
     if mode in WORKER_MODES:
         return verify_worker(row, lines, logs, prefix)
+    if mode in CODEC_MODES:
+        return verify_codec(row, lines, logs, prefix)
 
     work, counters = WORK, COUNTERS
     if mode == "bundled":
@@ -442,6 +445,85 @@ def vm_identity(row, logs, carrier):
     return art, hotspot, heap_tag
 
 
+def verify_codec(row, lines, logs, prefix):
+    pid, mode = row["pid"], row["mode"]
+    pattern = (
+        re.escape(prefix)
+        + rf"([1-9][0-9]*) mode={mode} roundtrip_bytes=4096 compressed_bytes=([0-9]+) "
+        + r"carrier_tid=([1-9][0-9]*) cleanup_tid=0 distinct_vms=1 loads=2 .* "
+        + r"finished=1 unloads=2 active=0 peak=1 resident=0 stale=1 errors=0 .*"
+    )
+    result = re.fullmatch(pattern, lines[0]) if len(lines) == 1 else None
+    if not result:
+        raise ValueError("Expected a same-process codec reload and two unloads")
+    art_tid, compressed, carrier = map(int, result.groups())
+    if art_tid == carrier or not 0 < compressed < 4096:
+        raise ValueError("Unexpected codec carrier identity or compressed size")
+
+    art_vm, hotspot, heap_tag = vm_identity(row, logs, carrier)
+    entry = 3 if mode == "zstd" else 4
+    route = f"LOAD_ENTRY pid={pid} tid={carrier} entry={entry} expected={entry}"
+    if logs.count(route) != 2:
+        raise ValueError("Missing automatic System.load from the original JAR")
+    images = re.findall(
+        rf"EXTRACTED_IMAGE pid={pid} tid={carrier} name=([^ ]+) "
+        r"extracted_dev=\d+ extracted_ino=\d+ installed_dev=\d+ installed_ino=\d+",
+        logs,
+    )
+    filename = (
+        r"libzstd-jni-1\.5\.7-6[0-9]+\.so"
+        if mode == "zstd"
+        else r"liblz4-java-[0-9]+\.so"
+    )
+    if (
+        len(set(images)) != 2
+        or len(images) != 2
+        or not all(re.fullmatch(filename, name) for name in images)
+    ):
+        raise ValueError("Expected two distinct JAR-extracted release images")
+
+    calls, owner_calls = (5, 2) if mode == "zstd" else (3, 0)
+    retired = re.findall(
+        rf"CODEC_RETIRED pid={pid} tid={carrier} mode={mode} round=([12]) "
+        rf"handle=(\d+) ticket=(\d+) closer=(\d+) calls={calls} "
+        rf"owner_calls={owner_calls} owner_tid=(\d+) resident=0 stale=1$",
+        logs,
+        re.MULTILINE,
+    )
+    if [int(cycle[0]) for cycle in retired] != [1, 2]:
+        raise ValueError("Missing both native retirement acknowledgements")
+    first, second = (list(map(int, cycle)) for cycle in retired)
+    if (
+        first[1] == second[1]
+        or not 0 < first[2] < second[2]
+        or any(cycle[3] in (0, carrier, art_tid) for cycle in (first, second))
+    ):
+        raise ValueError(
+            "Expected a fresh module and carrier ticket after unload"
+        )
+    if (
+        mode == "zstd"
+        and (first[4] != second[4] or first[4] in (0, carrier, art_tid))
+    ) or (mode == "lz4" and (first[4] or second[4])):
+        raise ValueError("Unexpected native GNU owner use")
+
+    return {
+        "art_tid": art_tid,
+        "carrier_tid": carrier,
+        "art_vm": art_vm,
+        "hotspot_vm": hotspot,
+        "tagged_host_allocation": heap_tag == "1",
+        "extracted_images": images,
+        "handles": [first[1], second[1]],
+        "carrier_tickets": [first[2], second[2]],
+        "compressed_bytes": compressed,
+        "roundtrip_bytes": 4096,
+        "jni_calls_per_cycle": calls,
+        "owner_tid": first[4],
+        "result": lines[0][len("INSTRUMENTATION_RESULT: embedded=") :],
+    }
+
+
 def verify_worker(row, lines, logs, prefix):
     pinned = row["mode"] != "worker-unpinned"
     order = "closing" if pinned else "stale"
@@ -663,6 +745,7 @@ def main():
             "both",
             "all",
             "workers",
+            *CODEC_MODES,
             *WORKER_MODES,
         ],
         default="all",

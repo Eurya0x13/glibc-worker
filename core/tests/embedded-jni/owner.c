@@ -3,13 +3,13 @@
 #include "borrowed_carrier.h"
 #include <dlfcn.h>
 #include <errno.h>
+#include <link.h>
 #include <linux/futex.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -19,6 +19,7 @@
 #include "signals/carrier-signal-io.h"
 int owner_setup(struct session *);
 int owner_transfer(struct snappy_transfer *);
+int owner_zstd_call(struct zstd_call *);
 int owner_verify_fixed_tls(struct session *);
 #endif
 
@@ -131,16 +132,19 @@ static int open_module(struct session *p) {
     return ENOEXEC;
   }
 
-  size_t modules[1 + TLS_MODELS] = {0}, count = 1;
-  if (dlinfo(mod, RTLD_DI_TLS_MODID, modules) || !modules[0]) {
+  size_t modules[1 + TLS_MODELS] = {0};
+  if (dlinfo(mod, RTLD_DI_TLS_MODID, modules) || (!p->codec && !modules[0])) {
     return EPROTO;
   }
+  size_t count = modules[0] != 0;
 #ifdef GW_SNAPPY_OWNER
-  int prepared = prepare_tls_images(p, modules + 1);
-  if (prepared) {
-    return prepared;
+  if (!p->codec) {
+    int prepared = prepare_tls_images(p, modules + count);
+    if (prepared) {
+      return prepared;
+    }
+    count += TLS_MODELS;
   }
-  count += TLS_MODELS;
 #endif
   return gw_borrowed_carrier_admit(&p->carrier, p->physical, p->tid, modules,
                                    count, 256 * 1024);
@@ -150,17 +154,31 @@ static int find_entry(struct session *p) {
   p->entry = dlsym(mod, p->symbol);
   if (p->entry) {
     Dl_info info;
-    struct stat wanted, actual;
-    if (!dladdr(p->entry, &info) || stat(info.dli_fname, &actual) ||
-        stat(p->module, &wanted) || actual.st_dev != wanted.st_dev ||
-        actual.st_ino != wanted.st_ino) {
+    struct link_map *wanted;
+    void *actual;
+    /* Zstd unlinks the extracted file after System.load returns. The link
+     * map still identifies the exact image that the owner opened. */
+    if (dlinfo(mod, RTLD_DI_LINKMAP, &wanted) ||
+        !dladdr1(p->entry, &info, &actual, RTLD_DL_LINKMAP) ||
+        actual != wanted) {
       return EPROTO;
     }
   }
   return 0;
 }
 
+static int image_at(struct dl_phdr_info *info, size_t size, void *base) {
+  (void)size;
+  return info->dlpi_addr == *(const ElfW(Addr) *)base;
+}
+
 static int close_module(struct session *p) {
+  struct link_map *map;
+  if (dlinfo(mod, RTLD_DI_LINKMAP, &map)) {
+    return EPROTO;
+  }
+  ElfW(Addr) base = map->l_addr;
+
   const struct gw_borrowed_carrier retired = p->carrier;
   int err = EBUSY;
   for (int i = 0; i < 4000 && err == EBUSY; i++) {
@@ -174,7 +192,7 @@ static int close_module(struct session *p) {
     err = EPROTO;
   }
 #ifdef GW_SNAPPY_OWNER
-  if (!err) {
+  if (!err && !p->codec) {
     for (size_t i = 0; i < TLS_MODELS; ++i) {
       if (*p->tls[i].owner_address != TLS_OWNER_VALUE ||
           dlclose(tls_images[i])) {
@@ -184,11 +202,8 @@ static int close_module(struct session *p) {
   }
 #endif
   if (!err) {
-    void *resident = dlopen(p->module, RTLD_NOW | RTLD_NOLOAD);
-    p->resident = resident != NULL;
-    if (resident && dlclose(resident)) {
-      err = EPROTO;
-    }
+    mod = NULL;
+    p->resident = dl_iterate_phdr(image_at, &base) != 0;
   }
   return err;
 }
@@ -217,6 +232,7 @@ int main(int argc, char **argv) {
     switch (op) {
       case OPEN:
         err = open_module(p);
+        closed = 0;
         break;
       case FIND:
         err = find_entry(p);
@@ -225,9 +241,15 @@ int main(int argc, char **argv) {
         err = close_module(p);
         closed = !err;
         break;
+      case STOP:
+        err = closed ? 0 : EBUSY;
+        break;
 #ifdef GW_SNAPPY_OWNER
       case TRANSFER:
         err = owner_transfer(&p->transfer);
+        break;
+      case ZSTD_CALL:
+        err = owner_zstd_call(&p->zstd_call);
         break;
       case CHECK_FIXED_TLS:
         err = owner_verify_fixed_tls(p);
@@ -266,7 +288,7 @@ int main(int argc, char **argv) {
     }
     atomic_store(&p->complete, err ? -err : 1);
     if ((err && op != CARRIER_SIGNAL_SEND && op != CARRIER_IO_RELEASE) ||
-        (closed && (!p->worker_mode || joined))) {
+        op == STOP || (closed && !p->codec && (!p->worker_mode || joined))) {
       break;
     }
   }

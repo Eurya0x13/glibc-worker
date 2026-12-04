@@ -88,6 +88,7 @@ public final class Payload {
   public static int currentLoadEntry() {
     int route = 0;
     boolean snappy = false;
+    int codec = 0;
     for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
       String owner = frame.getClassName(), method = frame.getMethodName();
       if (owner.equals("java.lang.System")) {
@@ -99,14 +100,23 @@ public final class Payload {
       } else if (owner.equals("org.xerial.snappy.SnappyLoader")
           && method.equals("loadNativeLibrary")) {
         snappy = true;
+      } else if (method.equals("load") && owner.equals("com.github.luben.zstd.util.Native")) {
+        codec = 3;
+      } else if (method.equals("load") && owner.equals("net.jpountz.util.Native")) {
+        codec = 4;
       }
+    }
+    if (codec != 0) {
+      return route == 1 ? codec : 0;
     }
     return snappy && (route == 1 || route == 2) ? route : 0;
   }
 
   private static String invoke(URLClassLoader loader, String mode, String dso, URL originalJar)
       throws Exception {
-    Class<?> work = Class.forName("probe.snappy.Payload$Workload", true, loader);
+    boolean codec = mode.equals("lz4") || mode.equals("zstd");
+    Class<?> work = Class.forName(
+        codec ? "probe.snappy.ReleaseCodecs" : "probe.snappy.Payload$Workload", true, loader);
     if (work.getClassLoader() != loader) {
       throw new AssertionError("Workload did not use the disposable loader");
     }
@@ -130,7 +140,7 @@ public final class Payload {
     if (!jar.isAbsolute() || !jar.isFile()) {
       throw new IllegalArgumentException("Expected an absolute original JAR path");
     }
-    if (!"bundled".equals(mode)) {
+    if (!"bundled".equals(mode) && !"lz4".equals(mode) && !"zstd".equals(mode)) {
       File module = new File(dso);
       if (!module.isAbsolute() || !module.isFile()) {
         throw new IllegalArgumentException("Expected the selected standalone DSO");
@@ -150,7 +160,7 @@ public final class Payload {
     if (carrierLoader == null || lastLoader == null) {
       return false;
     }
-    // The embedded caller has joined the carrier before entering this method.
+    // The embedded caller has retired the carrier before entering this method.
     carrierLoader = null;
 
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);

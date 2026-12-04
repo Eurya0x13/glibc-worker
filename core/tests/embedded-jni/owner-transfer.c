@@ -172,3 +172,26 @@ int owner_transfer(struct snappy_transfer *job) {
   }
   return 0;
 }
+
+/* The pinned address overloads do not access either JNI parameter. Their
+ * codec implementation can use x18, so execute it on the native GNU owner. */
+int owner_zstd_call(struct zstd_call *job) {
+  if (!job->entry || !job->dst || !job->src || job->dst_size < 0 ||
+      job->src_size < 0 || (uintptr_t)__builtin_thread_pointer() != native_tp) {
+    return EINVAL;
+  }
+
+  if (job->compress) {
+    jlong(JNICALL * fn)(JNIEnv *, jclass, jlong, jlong, jlong, jlong, jint,
+                        jboolean) = job->entry;
+    job->result = fn(NULL, NULL, job->dst, job->dst_size, job->src,
+                     job->src_size, job->level, (jboolean)job->checksum);
+  } else {
+    jlong(JNICALL * fn)(JNIEnv *, jclass, jlong, jlong, jlong, jlong) =
+        job->entry;
+    job->result =
+        fn(NULL, NULL, job->dst, job->dst_size, job->src, job->src_size);
+  }
+  job->tid = gettid();
+  return (uintptr_t)__builtin_thread_pointer() == native_tp ? 0 : EPROTO;
+}

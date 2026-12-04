@@ -291,6 +291,7 @@ def compile_native(work, lib, cc, jdk, profile, jit_stress, core_sdk):
         HERE / "host-worker.c",
         HERE / "vm.c",
         HERE / "guest.c",
+        HERE / "release-codecs.c",
         HERE / "host-transfer.c",
         HOT / "vm-start.c",
         HARNESS / "jre_layout_spike.c",
@@ -314,6 +315,9 @@ def build(
     out,
     guest_libs,
     snappy,
+    lz4,
+    zstd,
+    guest_pthread,
     jre,
     profile,
     jit_stress,
@@ -373,6 +377,8 @@ def build(
         shutil.copyfile(
             work / native_arch / "libsnappyjava.so", lib / "libtrial_snappy.so"
         )
+        artifact.stage_codecs(lz4, zstd, abi, lib)
+        shutil.copyfile(guest_pthread, lib / "libtrial_pthread.so")
         for project, (_, name) in SDK_LIBRARIES.items():
             shutil.copyfile(prefixes[project] / "lib" / name, lib / name)
         compile_native(
@@ -410,6 +416,8 @@ def build(
         assets = {
             "payload.jar": payload,
             "snappy.jar": snappy,
+            "lz4.jar": lz4,
+            "zstd.jar": zstd,
             "helpers.jar": helpers,
             "android-helpers.jar": prefixes["android-jni"]
             / "share/glibc-worker/android-jni/android-jni-helpers.jar",
@@ -488,6 +496,13 @@ if __name__ == "__main__":
         "--snappy", type=Path, default=JVM / "vendor/snappy-java-1.1.10.12.jar"
     )
     parser.add_argument(
+        "--lz4", type=Path, default=JVM / "vendor/lz4-java-1.8.0.jar"
+    )
+    parser.add_argument(
+        "--zstd", type=Path, default=JVM / "vendor/zstd-jni-1.5.7-6.jar"
+    )
+    parser.add_argument("--guest-pthread", type=Path)
+    parser.add_argument(
         "--artifact",
         choices=JRE_NAMES,
         help="Reviewed JRE artifact matching the requested ABI",
@@ -515,6 +530,12 @@ if __name__ == "__main__":
         args.out.resolve(),
         args.guest_libs.resolve(),
         args.snappy.resolve(),
+        args.lz4.resolve(),
+        args.zstd.resolve(),
+        (
+            args.guest_pthread
+            or JVM / "build" / args.abi / "compat/libguest_pthread.so"
+        ).resolve(),
         home.resolve(),
         profile,
         args.jit_stress,

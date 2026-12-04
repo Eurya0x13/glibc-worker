@@ -30,7 +30,7 @@ struct trial {
   uint64_t worker_module;
   struct worker_sample *worker;
   int worker_mode, pinned, pthread_exit_path, async_signal, carrier_signal;
-  int carrier_fault;
+  int carrier_fault, codec;
   char result[512], failure[240];
 };
 
@@ -76,15 +76,17 @@ static int java_error(struct trial *t, JNIEnv *env, const char *stage) {
   return fail(t, stage, EPROTO);
 }
 
-static int prepare_guest(int worker_mode) {
+static int prepare_guest(const struct trial *t) {
   const char *lib = getenv("GW_EMBEDDED_LIBDIR");
   if (!lib) {
     return EINVAL;
   }
-  const char *names[] = {
-      "libtrial_loader.so", "libtrial_service.so",
-      worker_mode ? "libtrial_worker.so" : "libtrial_snappy.so",
-      "libtrial_ie.so", "libtrial_recovery.so"};
+  const char *names[] = {"libtrial_loader.so", "libtrial_service.so",
+                         t->worker_mode             ? "libtrial_worker.so"
+                         : !strcmp(t->mode, "zstd") ? "libtrial_zstd.so"
+                         : !strcmp(t->mode, "lz4")  ? "libtrial_lz4.so"
+                                                    : "libtrial_snappy.so",
+                         "libtrial_ie.so", "libtrial_recovery.so"};
   char paths[sizeof names / sizeof *names][PATH_MAX];
   for (size_t i = 0; i < sizeof paths / sizeof paths[0]; ++i) {
     if (snprintf(paths[i], sizeof paths[i], "%s/%s", lib, names[i]) >=
@@ -97,19 +99,22 @@ static int prepare_guest(int worker_mode) {
 }
 
 static int run_workload(struct trial *t, JNIEnv *env) {
-  jclass cls = (*env)->FindClass(env, "probe/snappy/Payload");
-  if (java_error(t, env, "find Payload") || !cls) {
-    return fail(t, "find Payload", ENOENT);
-  }
-  t->payload = (*env)->NewGlobalRef(env, cls);
   if (!t->payload) {
-    return fail(t, "retain system payload", ENOMEM);
-  }
+    jclass cls = (*env)->FindClass(env, "probe/snappy/Payload");
+    if (java_error(t, env, "find Payload") || !cls) {
+      return fail(t, "find Payload", ENOENT);
+    }
+    t->payload = (*env)->NewGlobalRef(env, cls);
+    if (!t->payload) {
+      return fail(t, "retain system payload", ENOMEM);
+    }
 
-  int rc = guest_watch_load(env, t->payload, t->mode);
-  if (rc) {
-    return fail(t, "prepare Java load stack observation", rc);
+    int rc = guest_watch_load(env, t->payload, t->mode);
+    if (rc) {
+      return fail(t, "prepare Java load stack observation", rc);
+    }
   }
+  jclass cls = t->payload;
   jmethodID run =
       (*env)->GetStaticMethodID(env, cls, "run",
                                 "(Ljava/lang/String;Ljava/lang/String;Ljava/"
@@ -246,6 +251,35 @@ static int run_carrier_probe(struct trial *t, JNIEnv *env) {
   return 0;
 }
 
+static int await_close(struct trial *, JNIEnv *);
+
+static void run_codec_reload(struct trial *t, JNIEnv *env) {
+  for (unsigned round = 1; round <= 2; ++round) {
+    if ((*env)->PushLocalFrame(env, 12) != JNI_OK) {
+      fail(t, "create codec JNI frame", ENOMEM);
+      return;
+    }
+    int result = run_workload(t, env);
+    int retired = result ? 0 : guest_finish_carrier(env);
+    (*env)->PopLocalFrame(env, NULL);
+    if (result || retired || await_close(t, env)) {
+      fail(t, "retire codec carrier", retired);
+      return;
+    }
+
+    int error = guest_codec_cycle(round, round < 2);
+    if (error) {
+      fail(t, "verify codec unload and lease", error);
+      return;
+    }
+  }
+
+  int error = embedded_vm_restore(env, guest_unload_key());
+  if (error || (error = guest_stop())) {
+    fail(t, "restore codec loader", error);
+  }
+}
+
 static void *carrier_main(void *opaque) {
   struct trial *t = opaque;
   JNIEnv *env = NULL;
@@ -265,7 +299,7 @@ static void *carrier_main(void *opaque) {
     return NULL;
   }
 
-  if ((rc = prepare_guest(t->worker_mode))) {
+  if ((rc = prepare_guest(t))) {
     fail(t, "prepare Guest loader", rc);
   } else if (t->worker_mode) {
     rc = guest_worker_start(env, t->pinned, t->pthread_exit_path,
@@ -276,6 +310,11 @@ static void *carrier_main(void *opaque) {
   } else if ((rc = embedded_vm_install(env))) {
     java_error(t, env, "install JRE adapter");
     fail(t, "install JRE adapter", rc);
+  } else if (t->codec) {
+    run_codec_reload(t, env);
+    if (t->payload) {
+      (*env)->DeleteGlobalRef(env, t->payload);
+    }
   } else if ((*env)->PushLocalFrame(env, 12) != JNI_OK) {
     fail(t, "create JNI local frame", ENOMEM);
   } else {
@@ -304,7 +343,7 @@ static int await_close(struct trial *t, JNIEnv *env) {
   }
   jboolean collected = (*env)->CallStaticBooleanMethod(env, t->payload, wait);
   if (java_error(t, env, "awaitUnload") || !collected) {
-    return fail(t, "collect Snappy ClassLoader", ETIMEDOUT);
+    return fail(t, "collect workload ClassLoader", ETIMEDOUT);
   }
 
   /* Native unload can follow weak-reference clearing on either VM layout. */
@@ -382,6 +421,7 @@ JNIEXPORT jstring JNICALL Java_dev_glibcworker_embeddedload_Runner_exercise(
     return NULL;
   }
   t.worker_mode = !strncmp(t.mode, "worker-", 7);
+  t.codec = !strcmp(t.mode, "zstd") || !strcmp(t.mode, "lz4");
   t.pinned = t.worker_mode && strcmp(t.mode, "worker-unpinned");
   t.pthread_exit_path = !strcmp(t.mode, "worker-pthread-exit");
   t.async_signal = !strcmp(t.mode, "worker-async");
@@ -396,7 +436,7 @@ JNIEXPORT jstring JNICALL Java_dev_glibcworker_embeddedload_Runner_exercise(
       if (rc) {
         fail(&t, "GNU worker callback or close order", rc);
       }
-    } else {
+    } else if (!t.codec) {
       on_thread(&t, cleanup_main);
     }
   }

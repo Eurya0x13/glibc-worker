@@ -4,8 +4,6 @@
 
 - [ ] Evaluate targeted C-to-Zig migrations on `experiment/zig-bindings`.
   Preserve the public C ABI and compare correctness, build requirements and performance.
-- [ ] Extend the embedded JNI workload matrix with more release libraries.
-  [Integration and coverage](../../core/docs/en/BORROWED_CARRIER.md)
 - [ ] Verify hardware `SIGFPE` when an ARM64 device with writable `FPCR.IOE`
   is available.
   [Conditional acceptance](../../core/docs/en/BORROWED_CARRIER.md#arm64-hardware-sigfpe)

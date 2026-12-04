@@ -99,6 +99,9 @@ ART 启动后的故障用例验证 Guest 与 Host 分别按各自的故障 PC �
 [内嵌 JNI 套件](../../tests/embedded-jni/README.md)在 ARM64 和 x86_64 上以 BambooJDK
 8、17、21、25 运行原版 Snappy。套件检查三条装载路径、GD TLS、
 两条 TLSDESC 路径、私有等待、信号和借用载体上的托管恢复。
+同一套件也测试原版 Zstd JNI 1.5.7-6 和 LZ4 Java 1.8.0。各自的 JAR 装载器解包
+并自动装载 GNU 映像。同一 HotSpot VM 内的两个子类加载器各完成一轮 JNI 压缩往返，
+随后卸载 Guest 映像并回收载体租约。
 
 [原生库清单](../../tests/native-catalog/README.md)在两种 ABI 的原生 Host 进程中测试
 LZ4、Snappy、Zstd、SQLite 和 RocksDB。该测试使用真实 GNU owner，在 C 边界运行原版 ELF。
