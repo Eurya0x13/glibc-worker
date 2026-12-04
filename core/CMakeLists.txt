@@ -259,6 +259,8 @@ install(FILES src/domain/signal-stack.S src/domain/signal-pending.c
         src/domain/signal-consuming.c src/domain/signal-user-copy.c
         src/domain/guest-signal-io.c src/domain/guest-signal-dispatch.c
         src/domain/guest-descriptor-syscall.c src/domain/borrowed-signal-frame.c
+        src/domain/borrowed-signal-broker.c src/domain/borrowed-recovery.c
+        src/domain/borrowed-carrier-owner.c
         src/domain/guest-signalfd.c src/runtime/signalfd-hook.h
         src/domain/job-control.h
         src/domain/guest-ready.c src/domain/guest-epoll.c

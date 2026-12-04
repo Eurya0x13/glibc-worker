@@ -6,13 +6,13 @@
 | 2 | 去掉最后一个字节，完整性验证返回 false。用同一输入调用 `rawUncompress`，捕获的异常类必须恰为 `java.io.IOException`，消息为 `FAILED_TO_UNCOMPRESS(5)`。异常栈须同时包含原生 `rawUncompress` 和发行版 Java 类中的 `SnappyNative.throw_error`。 |
 | 3 | 捕获后在同一线程把输入的 literal 改为 `b`。重复使用原输出缓冲区，核对七个 `b` 和两个哨兵。 |
 
-两套运行环境执行同一份 Java 断言。桌面 HotSpot 在 `-Xcheck:jni` 下加载发行 JAR 中的 x86_64 DSO。ARM64 APK 使用 D8 转换同一 JAR 的 `SnappyNative`、`SnappyApi` 和 `SnappyErrorCode`。GNU 线程通过自己的动态链接器加载发行版 AArch64 DSO，并按该库的 TLS 模块编号为 Java 载体准备 GNU 线程状态。Host 使用 ART 的 `RegisterNatives` 绑定三个原生地址重载。JAR 自动提取 DSO、选择库路径和调用 `System.load` 的流程不在本用例的覆盖范围内。传入 Snappy 的参数为原生地址，Java 堆数组及以 ByteBuffer 为参数的重载仍待测。[Java 断言](Payload.java) ·  · [GNU 装载和回收](owner.c)
+两套运行环境执行同一份 Java 断言。桌面 HotSpot 在 `-Xcheck:jni` 下加载发行 JAR 中的 x86_64 DSO。ARM64 APK 使用 D8 转换同一 JAR 的 `SnappyNative`、`SnappyApi` 和 `SnappyErrorCode`。GNU 线程通过自己的动态链接器加载发行版 AArch64 DSO，并按该库的 TLS 模块编号为 Java 载体准备 GNU 线程状态。Host 使用 ART 的 `RegisterNatives` 绑定三个原生地址重载。JAR 自动提取 DSO、选择库路径和调用 `System.load` 的流程不在本用例的覆盖范围内。传入 Snappy 的参数为原生地址，Java 堆数组及以 ByteBuffer 为参数的重载仍待测。[Java 断言](Payload.java) ·  · [GNU 装载和回收](../../embedded-jni/owner.c)
 
 四个检查点覆盖首次调用前、截断解压前、异常捕获后以及再次解压后。每次都核对 bionic 线程指针、线程 ID、`pthread_self()`、`JNIEnv` 和 Host TLS 标记，同时验证 GNU 的逻辑线程身份、`errno` 地址及其保存值。载体依次执行 `leave` 和 `finish`；协调线程等待它退出后注销原生方法，GNU 线程回收载体，再回收一次必须得到 `ESRCH`。最后释放为载体准备的栈并调用 `dlclose`。GNU 启动线程及其装载器映射随此次 instrumentation 进程退出。[Host 检查点](host.c) · [Java 线程生命周期](Runner.java)
 
 ## 通过公开 C SDK 装载
 
-当前夹具将已安装的 ARM64 SDK 共享库 `libgw_dlopen.so` 打包进 APK。Host 通过 `gw_dlopen_query(GW_DLOPEN_ABI_V1, …)` 取得接口，向 `open` 传入 `GW_OPEN_AUTO` 和未修改的 Snappy DSO。其 ELF 直接依赖 `libc.so.6` 和 `libm.so.6`，预期分流到 Guest。Host 通过 `find` 分别查找三个 JNI 导出，GNU owner 在自己的线程执行 `dlopen`、`dlsym`，并按设备号和 inode 验证每个地址都属于指定的 Snappy 映像。额外查找不存在的导出须返回 `GW_NOT_FOUND`。[C SDK 接入](sdk.c) · [GNU owner](owner.c)
+当前夹具将已安装的 ARM64 SDK 共享库 `libgw_dlopen.so` 打包进 APK。Host 通过 `gw_dlopen_query(GW_DLOPEN_ABI_V1, …)` 取得接口，向 `open` 传入 `GW_OPEN_AUTO` 和未修改的 Snappy DSO。其 ELF 直接依赖 `libc.so.6` 和 `libm.so.6`，预期分流到 Guest。Host 通过 `find` 分别查找三个 JNI 导出，GNU owner 在自己的线程执行 `dlopen`、`dlsym`，并按设备号和 inode 验证每个地址都属于指定的 Snappy 映像。额外查找不存在的导出须返回 `GW_NOT_FOUND`。[C SDK 接入](sdk.c) · [GNU owner](../../embedded-jni/owner.c)
 
 ART 载体在注册 JNI 方法前取得模块执行作用域，执行期间一直保留 bionic 的硬件线程指针。最后一次调用返回后在原载体完成 `leave`、`finish` 和作用域释放。协调线程在 Java `join` 和成功 `UnregisterNatives` 后经 C SDK 关闭句柄，再检查按旧句柄查找返回 `GW_E_HANDLE`。未能确认注销或回收时，测试保留资源并隔离后端。正常关闭后用 `RTLD_NOLOAD` 查询 GNU loader 中的驻留状态，并平衡释放查询取得的引用。原版 DSO 含 `STB_GNU_UNIQUE` 符号，单凭这些符号无法确定具体是哪项引用延长了映像寿命。[Host 生命周期](host.c)
 

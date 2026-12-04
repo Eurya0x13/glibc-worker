@@ -1,7 +1,7 @@
 """Resolve GNU signal-mask TLS on the borrowed carrier's logical TP."""
 
 
-def patch_signal_masks(replace):
+def patch_signal_masks(replace, *, arm64):
     replace(
         "nptl/Versions",
         "__gw_domain_mask_inherited;",
@@ -71,15 +71,16 @@ void __gw_context_complete(void);""",
     )
     # The target SP is already installed. Preserve the context and LR around
     # the C helper, which checks the logical slot on the restored stack.
-    replace(
-        "sysdeps/unix/sysv/linux/aarch64/setcontext.S",
-        "\tadrp\tx1, :gottprel:__gw_context_deferred_target\n"
-        "\tldr\tx1, [x1, #:gottprel_lo12:__gw_context_deferred_target]\n"
-        "\tmrs\tx2, tpidr_el0\n"
-        "\tldr\tx1, [x2, x1]\n"
-        "\tcbz\tx1, 9f\n",
-        "",
-    )
+    if arm64:
+        replace(
+            "sysdeps/unix/sysv/linux/aarch64/setcontext.S",
+            "\tadrp\tx1, :gottprel:__gw_context_deferred_target\n"
+            "\tldr\tx1, [x1, #:gottprel_lo12:__gw_context_deferred_target]\n"
+            "\tmrs\tx2, tpidr_el0\n"
+            "\tldr\tx1, [x2, x1]\n"
+            "\tcbz\tx1, 9f\n",
+            "",
+        )
 
     for file, physical in (
         (mask, "physical"),

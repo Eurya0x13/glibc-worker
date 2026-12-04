@@ -1,4 +1,4 @@
-"""Route the shared AArch64 ptmalloc TLS slots through the real GNU TCB."""
+"""Route the shared ptmalloc TLS slots through the real GNU TCB."""
 
 
 def apply(src, replace):

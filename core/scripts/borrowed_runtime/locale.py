@@ -1,4 +1,4 @@
-"""Adapt the strtol locale lookup in the restricted AArch64 shared libc."""
+"""Adapt the strtol locale lookup in the borrowed-carrier libc."""
 
 
 def apply(src, replace, *, expanded):

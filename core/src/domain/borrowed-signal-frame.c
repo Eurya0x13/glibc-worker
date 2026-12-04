@@ -44,7 +44,7 @@ int gw_signal_stack_release(struct gw_signal_stack_storage *storage) {
 }
 
 #if defined(__aarch64__)
-void gw_arm64_signal_snapshot(ucontext_t *copy, const ucontext_t *source) {
+void gw_borrowed_signal_snapshot(ucontext_t *copy, const ucontext_t *source) {
   *copy = *source;
   copy->uc_link = NULL;
   unsigned char *records = copy->uc_mcontext.__reserved;
@@ -66,6 +66,27 @@ void gw_arm64_signal_snapshot(ucontext_t *copy, const ucontext_t *source) {
       break;
     }
     offset += header[1];
+  }
+}
+#elif defined(__x86_64__)
+void gw_borrowed_signal_snapshot(ucontext_t *copy, const ucontext_t *source) {
+  /* Linux points fpregs into a separate kernel-owned frame. Preserve the
+   * legacy FXSAVE prefix and clear the advertised extension in both headers.
+   * https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/uapi/asm/sigcontext.h
+   * https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/uapi/asm/ucontext.h
+   */
+  enum { UC_FP_XSTATE = 1, FXSAVE_EXTENDED_HEADER = 464 };
+
+  *copy = (ucontext_t){.uc_flags = source->uc_flags & ~UC_FP_XSTATE,
+                       .uc_stack = source->uc_stack,
+                       .uc_mcontext = source->uc_mcontext};
+  memcpy(&copy->uc_sigmask, &source->uc_sigmask, sizeof(uint64_t));
+  if (source->uc_mcontext.fpregs) {
+    copy->__fpregs_mem = *source->uc_mcontext.fpregs;
+    unsigned char *state = (unsigned char *)&copy->__fpregs_mem;
+    memset(state + FXSAVE_EXTENDED_HEADER, 0,
+           sizeof copy->__fpregs_mem - FXSAVE_EXTENDED_HEADER);
+    copy->uc_mcontext.fpregs = &copy->__fpregs_mem;
   }
 }
 #endif

@@ -30,7 +30,7 @@ Android 运行器用 debug APK 提供应用 UID 和原生库部署，直接执�
 
 ## 验证与 ART 共存
 
-使用 [ARM64 Snappy 夹具](../../../core/tests/arm64-carrier/snappy-hotspot/README.md)
+使用 [内嵌 Snappy 夹具](../../../core/tests/embedded-jni/README.md)
 在已运行 ART 的应用中启动固定的 BambooJDK 17，并装载原版 Snappy JAR。
 解包用例验证 ARM64 资源、Java 装载调用栈和解包文件身份，并覆盖原生地址、
 数组、直接缓冲区、回调与自动卸载。

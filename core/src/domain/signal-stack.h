@@ -34,6 +34,14 @@ static inline uintptr_t gw_signal_interrupted_pc(const ucontext_t *context) {
 #endif
 }
 
+static inline void gw_signal_set_pc(ucontext_t *context, uintptr_t pc) {
+#if defined(__x86_64__)
+  context->uc_mcontext.gregs[REG_RIP] = (greg_t)pc;
+#else
+  context->uc_mcontext.pc = pc;
+#endif
+}
+
 static inline uintptr_t gw_signal_stack_top(uintptr_t sp) {
 #if defined(__x86_64__)
   /* The interrupted function owns the 128-byte SysV red zone.

@@ -1,4 +1,4 @@
-# ARM64 borrowed carriers
+# Borrowed Android carriers
 
 [English](../en/BORROWED_CARRIER.md) | [简体中文](../zh/BORROWED_CARRIER.md)
 
@@ -9,8 +9,9 @@ On Android, start the game JVM inside the `:game` process that runs
 the platform's activity launch and result handling. ART, HotSpot, the GNU
 loader and Guest JNI share the game PID.
 
-A borrowed carrier keeps bionic's hardware TP and owns a logical GNU
-thread descriptor and TLS. Prepare the Guest module before lending a carrier.
+A borrowed carrier keeps bionic's hardware TP and owns a logical GNU thread
+descriptor and TLS. AArch64 keeps `TPIDR_EL0` and x86_64 keeps the `%fs` base.
+Prepare the Guest module before lending a carrier.
 Retire the carrier while its owning thread is alive and pin executable
 mappings until every caller, callback and signal dispatch has retired.
 Keep a native GNU owner thread for loader work and pinned code that requires
@@ -26,9 +27,15 @@ for scoped Guest faults and the [Host waiting contract](SIGNAL_WAITING.md)
 for deadline recovery. Keep arbitrary GNU code subject to ABI admission.
 
 Build the GNU provider with [build-borrowed-runtime.py](../../scripts/build-borrowed-runtime.py)
-using a matching ARM64 domain runtime. The builder reads the TLS and lifetime
-fragments from [core's runtime sources](../../src/runtime/borrowed/).
+using the matching domain runtime and `--carrier-compat`. The builder reads
+the ABI-specific TLS and lifetime fragments from [core's runtime sources](../../src/runtime/borrowed/).
 Use the paired GNU loader and libc from that build.
+
+The GNU owner admits and reclaims each [carrier](../../src/domain/borrowed-carrier-owner.h).
+The [signal broker](../../src/domain/borrowed-signal-broker.h) binds the logical
+mask and dispatches signals on that carrier. [Native recovery](../../src/domain/borrowed-recovery.h)
+tracks saved targets while the JNI layer retires [managed resources](../../../android-jni/src/host/recovery-resources.h).
+The caller owns the Guest image and keeps it pinned while any of these references are live.
 
 ## Borrowed-carrier signal waits
 
@@ -48,13 +55,13 @@ the selected action's `SA_RESTART` flag. Consuming waits and descriptor
 multiplexing still report `EINTR` as appropriate. An ordinary kernel
 syscall sees the private transport's kernel restart policy.
 
-Run the [embedded Snappy test](../../tests/arm64-carrier/snappy-hotspot/README.md)
+Run the [embedded Snappy test](../../tests/embedded-jni/README.md)
 with `--carrier-compat` to verify API results, the notification during
 each blocked call, and the invariance of the Host mask. [Kernel signal restart and delivery](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/kernel/signal.c) · [Kernel signalfd](https://github.com/torvalds/linux/blob/v6.12/fs/signalfd.c)
 
 ## Host waits and fault recovery
 
-On the verified BambooJDK 17 release, Guest delivery inside `Thread.sleep`,
+On the verified Android JRE 17 builds, Guest delivery inside `Thread.sleep`,
 `Object.wait`, `CountDownLatch.await` and a timed loopback socket read preserves
 the original timeout. The validation checks the carrier's kernel wait before
 sending the signal, then checks the Guest handler and a later JNI call.
@@ -65,14 +72,19 @@ readiness, then use a nonblocking receive. A timeout leaves the socket's
 shared options intact. [Host waiting contract](SIGNAL_WAITING.md)
 
 The post-ART fault test checks that Guest and Host recover at their own fault
-PCs and that HotSpot still handles a truncated mapped file. Native controls
-cover ARM64 `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGTRAP` and a kernel-generated
-`SIGSYS`. The x86_64 test also verifies a hardware `SIGFPE`. On ARM64 the
+PCs and that HotSpot still handles a truncated mapped file. Native controls on
+both architectures cover `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGTRAP` and a
+kernel-generated `SIGSYS`. The x86_64 test also verifies a hardware `SIGFPE`. On ARM64 the
 fixture checks `FPCR.IOE`. When the bit cannot be enabled, it verifies the
 floating-point status and uses a separately reported queued `SIGFPE` routing
 control. [Arm floating-point control register](https://support.arm.com/documentation/ddi0601/2023-12/AArch64-Registers/FPCR--Floating-point-Control-Register)
 
 ## Coverage
+
+The [embedded JNI suite](../../tests/embedded-jni/README.md) uses the same
+checks on Android ARM64 and x86_64. It verifies the original Snappy image,
+logical general-dynamic TLS and the static and dynamic TLSDESC paths. The
+private waits, signals and managed recovery run on the borrowed carrier.
 
 The ARM64 validation package ran Minecraft 1.20.1 Fabric with JRE 17 and the
 unmodified Snappy 1.1.10.12 DSO. It verified automatic `System.load`, an

@@ -1,0 +1,264 @@
+"""Prepare the pinned Snappy consumer and run its HotSpot desktop controls."""
+
+import argparse
+import hashlib
+import os
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+JAR_SHA = "1c03ce77b3f2e926c25a952612e372404d80bc88c6c8052bede964804fabd732"
+NATIVES = {
+    "aarch64": (
+        183,
+        "d2540392eb2d856e425685a0314d0a6d641379ecd74d7d7f1475391d90fb1e54",
+    ),
+    "x86_64": (
+        62,
+        "1b6b9db29b2603be5bb69bf76af473731499a92db3defab605ef98d4656583e4",
+    ),
+}
+CLASS = "probe.snappy.Payload"
+RESULT = (
+    "decoded=7 exception=java.io.IOException error=FAILED_TO_UNCOMPRESS(5) "
+    "callback=SnappyNative.throw_error retry=7"
+)
+
+
+def prepare(jar, out, jdk):
+    if hashlib.sha256(jar.read_bytes()).hexdigest() != JAR_SHA:
+        raise ValueError("Expected the unmodified snappy-java 1.1.10.12 JAR")
+    with zipfile.ZipFile(jar) as archive:
+        for arch, (machine, digest) in NATIVES.items():
+            lib = f"org/xerial/snappy/native/Linux/{arch}/libsnappyjava.so"
+            elf = archive.read(lib)
+            if (
+                elf[:7] != b"\x7fELF\x02\x01\x01"
+                or struct.unpack_from("<HH", elf, 16) != (3, machine)
+                or hashlib.sha256(elf).hexdigest() != digest
+            ):
+                raise ValueError("Unexpected native artifact: " + lib)
+            path = out / arch / "libsnappyjava.so"
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes(elf)
+
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        subprocess.run(
+            [
+                jdk / "bin/javac",
+                "--release",
+                "11",
+                "-cp",
+                jar,
+                "-d",
+                tmp,
+                HERE / "Payload.java",
+                HERE / "Overloads.java",
+                HERE / "signals" / "SignalWindow.java",
+                HERE / "signals" / "PrivateWait.java",
+                HERE / "recovery" / "RecoveryWindow.java",
+                HERE.parent
+                / "arm64-carrier/embedded-hotspot/MappedFileFault.java",
+            ],
+            check=True,
+        )
+        payload = out / "payload.jar"
+        subprocess.run(
+            [jdk / "bin/jar", "cf", payload, "-C", tmp, "."], check=True
+        )
+    return payload
+
+
+def native_trace_matches(trace, dso, bundled=False):
+    log = trace.read_text()
+    loaded = re.findall(
+        r"Loaded library " + re.escape(str(dso)) + r", handle (0x[0-9a-f]+)$",
+        log,
+        re.MULTILINE,
+    )
+    if len(loaded) != 1:
+        return False
+    handle = loaded[0]
+    suffixes = [
+        "isValidCompressedBuffer__JJJ",
+        "uncompressedLength__JJ",
+        "rawUncompress__JJJ",
+    ]
+    if bundled:
+        for kind in ["Ljava_lang_Object_2", "Ljava_nio_ByteBuffer_2"]:
+            for method in ["rawCompress", "rawUncompress"]:
+                suffixes.append(f"{method}__{kind}II{kind}I")
+            for method in ["uncompressedLength", "isValidCompressedBuffer"]:
+                suffixes.append(f"{method}__{kind}II")
+        suffixes.append("maxCompressedLength")
+    return (
+        all(
+            f"Found Java_org_xerial_snappy_SnappyNative_{s} in library with handle {handle}\n"
+            in log
+            for s in suffixes
+        )
+        and "unloading class org.xerial.snappy.SnappyNative " in log
+        and "Unloaded library with handle " + handle + "\n" in log
+    )
+
+
+def desktop(jar, out, jdk, payload):
+    dso = out / "x86_64/libsnappyjava.so"
+    controls = out / "controls"
+    controls.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=controls) as tmp:
+        empty = Path(tmp)
+        invalid = controls / dso.name
+        invalid.write_bytes(b"Invalid Snappy control image")
+        # Absolute loading must work with an empty lookup directory. Each negative
+        # control leaves the alternative route available to expose accidental fallback.
+        cases = [
+            ("absolute", dso, empty, True),
+            ("logical", dso, dso.parent, True),
+            ("absolute", invalid, dso.parent, False),
+            ("logical", dso, empty, False),
+        ]
+        for mode, path, lookup, success in cases:
+            label = mode + ("-pass" if success else "-reject")
+            trace = out / (label + ".hotspot.log")
+            command = [
+                jdk / "bin/java",
+                "-Xcheck:jni",
+                "-Xlog:library=debug,class+unload=info:file=" + str(trace),
+                "-Djava.library.path=" + str(lookup),
+                "-cp",
+                payload,
+                CLASS,
+                mode,
+                path,
+                jar,
+            ]
+            proc = subprocess.run(
+                command, text=True, capture_output=True, check=False, timeout=30
+            )
+            output = proc.stdout + proc.stderr
+            (out / (label + ".log")).write_text(output)
+            if success:
+                expected = f"mode={mode} {RESULT} loader_collected=true"
+                if not (
+                    proc.returncode == 0
+                    and expected in proc.stdout.splitlines()
+                    and native_trace_matches(trace, dso)
+                ):
+                    raise ValueError(
+                        f"{label}: missing native load, workload result or unload; see {trace}"
+                    )
+            else:
+                method = "load" if mode == "absolute" else "loadLibrary"
+                if not (
+                    proc.returncode
+                    and "java.lang.UnsatisfiedLinkError" in output
+                    and "org.xerial.snappy.SnappyLoader.loadNativeLibrary("
+                    in output
+                    and f"java.lang.System.{method}(" in output
+                ):
+                    raise ValueError(
+                        f"{label}: original loader did not reject through {method}: {output}"
+                    )
+            print(label, "PASS", flush=True)
+
+        bundled_controls(jar, out, jdk, payload, empty)
+
+
+def bundled_controls(jar, out, jdk, payload, empty):
+    """Run the original resource path and distinguish extraction failures from successful fallback."""
+    library_dir = out / "x86_64"
+    external = library_dir / "libsnappyjava.so"
+    blocked = empty / "not-a-directory"
+    blocked.write_text("Cannot create a native module under a regular file.\n")
+    extraction = empty / "extracted"
+    extraction.mkdir()
+    marker = "org.xerial.snappy.SnappyLoader.extractLibraryFile("
+    suffix = (
+        " resource=Linux/x86_64 extracted_sha256="
+        + NATIVES["x86_64"][1]
+        + " heap=7/7 direct=7/7 overload_exceptions=2 roundtrips=257/1048576 loader_collected=true"
+    )
+    for label, temporary, search in [
+        ("bundled-pass", extraction, empty),
+        ("bundled-reject", blocked, empty),
+        ("bundled-fallback-reject", blocked, library_dir),
+    ]:
+        trace = out / (label + ".hotspot.log")
+        command = [
+            jdk / "bin/java",
+            "-Xcheck:jni",
+            "-Xlog:library=debug,class+unload=info:file=" + str(trace),
+            "-Djava.library.path=" + str(search),
+            "-Djava.io.tmpdir=" + str(temporary),
+            "-cp",
+            payload,
+            CLASS,
+            "bundled",
+            empty / "unused.so",
+            jar,
+        ]
+        proc = subprocess.run(
+            command, text=True, capture_output=True, check=False, timeout=30
+        )
+        output = proc.stdout + proc.stderr
+        (out / (label + ".log")).write_text(output)
+        library_log = trace.read_text()
+        if label == "bundled-pass":
+            loaded = re.findall(
+                r"Loaded library ("
+                + re.escape(str(extraction))
+                + r"/snappy-[^/,]+-libsnappyjava\.so), handle 0x[0-9a-f]+$",
+                library_log,
+                re.MULTILINE,
+            )
+            ok = (
+                not proc.returncode
+                and f"mode=bundled {RESULT}{suffix}" in proc.stdout.splitlines()
+                and len(loaded) == 1
+                and native_trace_matches(trace, Path(loaded[0]), bundled=True)
+            )
+        elif label == "bundled-reject":
+            ok = (
+                proc.returncode
+                and marker in output
+                and "java.lang.UnsatisfiedLinkError" in output
+                and "java.lang.System.loadLibrary(" in output
+            )
+        else:
+            ok = (
+                proc.returncode
+                and marker in output
+                and "Snappy used the system-library fallback" in output
+                and f"Loaded library {external}, handle " in library_log
+            )
+        if not ok:
+            raise ValueError(
+                f"{label}: unexpected result; see {out / (label + '.log')} and {trace}"
+            )
+        print(label, "PASS", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["prepare", "desktop"])
+    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--java-home", type=Path, default=os.environ.get("JAVA_HOME")
+    )
+    args = parser.parse_args()
+    jdk = args.java_home or Path(shutil.which("javac")).resolve().parents[1]
+    jar, out = args.jar.resolve(), args.out.resolve()
+    payload = prepare(jar, out, jdk)
+    if args.command == "desktop":
+        desktop(jar, out, jdk, payload)
+
+
+if __name__ == "__main__":
+    main()

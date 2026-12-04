@@ -102,6 +102,8 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/glibc-worker/android-jni)
 install(DIRECTORY src/common/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/glibc-worker/android-jni/internal FILES_MATCHING PATTERN "*.h")
+install(FILES src/host/recovery-resources.c src/host/recovery-resources.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/glibc-worker/android-jni/internal)
 install(TARGETS android_jni android_jni_static EXPORT GlibcWorkerAndroidJniTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})

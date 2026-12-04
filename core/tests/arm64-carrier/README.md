@@ -14,7 +14,7 @@ build-tools 36.0.0 and the project GNU cross toolchain.
 | [GNU compatibility](gnu-compat/README.zh.md) | Native mutexes, per-thread locales, TLS keys and released DSOs |
 | [Embedded HotSpot](embedded-hotspot/README.zh.md) | Two VM identities, managed faults and JVM lifetime |
 | [Snappy in ART](snappy-art/README.zh.md) | Original JNI export and callbacks on ART |
-| [Snappy in HotSpot](snappy-hotspot/README.md) | Java auto-loading, signal delivery, wait deadlines and recovery |
+| [Snappy in HotSpot](../embedded-jni/README.md) | Java auto-loading, signal delivery, wait deadlines and recovery |
 | [Native Snappy](snappy-native/README.zh.md) | Original compressed-block handling on an ARM64 carrier |
 
 Run from the repository root. Provide the original LZ4 Java 1.8.0 and

@@ -1,4 +1,4 @@
-# ARM64 借用载体
+# Android 借用载体
 
 [English](../en/BORROWED_CARRIER.md) | [简体中文](../zh/BORROWED_CARRIER.md)
 
@@ -9,6 +9,7 @@
 ART、HotSpot、GNU loader 和 Guest JNI 共用游戏 PID。
 
 借用载体保留 bionic 的硬件 TP，并拥有逻辑 GNU 线程描述符和 TLS。
+AArch64 保留 `TPIDR_EL0`，x86_64 保留 `%fs` 基址。
 借用前先准备 Guest 模组，在所属线程存活时回收载体。调用、回调和信号投递
 全部静止后才可释放可执行映像。保留原生 GNU owner 线程执行装载，以及
 依赖 GNU 固定偏移 TLS 或写入 x18 的已审阅代码。JNI 句柄遵循桥的所有权契约。
@@ -20,9 +21,14 @@ ART、HotSpot、GNU loader 和 Guest JNI 共用游戏 PID。
 [ART 启动后的同步故障接口](SIGNAL_BOOTSTRAP.md#art-启动后的-guest-同步故障)，
 等待恢复遵循 [Host 等待契约](SIGNAL_WAITING.md)。GNU 代码仍须经过 ABI 准入。
 
-使用配套的 ARM64 domain runtime，通过 [build-borrowed-runtime.py](../../scripts/build-borrowed-runtime.py)
-构建 GNU provider。构建脚本从 [core 的运行时源码](../../src/runtime/borrowed/)读取 TLS 和生命周期片段。
+用对应架构的 domain runtime，通过 [build-borrowed-runtime.py](../../scripts/build-borrowed-runtime.py)
+加 `--carrier-compat` 构建 GNU provider。脚本从 [core 的运行时源码](../../src/runtime/borrowed/)读取对应架构的 TLS 和生命周期片段。
 使用同一次构建的 GNU loader 和 libc。
+
+GNU owner 负责[载体的准入和回收](../../src/domain/borrowed-carrier-owner.h)。
+[信号 broker](../../src/domain/borrowed-signal-broker.h)绑定逻辑掩码并在载体上投递信号。
+[原生恢复](../../src/domain/borrowed-recovery.h)跟踪保存的目标，JNI 层负责清理[托管边界的资源](../../../android-jni/src/host/recovery-resources.h)。
+调用方持有 Guest 映像，并在这些引用存活期间保持映像固定。
 
 ## 借用载体的信号等待
 
@@ -37,13 +43,13 @@ Guest 的 `signalfd` 根据调用者的线程和进程队列报告就绪，覆�
 `SA_RESTART` 标志决定是否重试。信号消费等待及描述符多路复用按调用语义返回 `EINTR`。
 普通内核系统调用遵循内部通知的内核重启策略。
 
-运行 [内嵌 Snappy 测试](../../tests/arm64-carrier/snappy-hotspot/README.md) 的
+运行 [内嵌 Snappy 测试](../../tests/embedded-jni/README.md) 的
 `--carrier-compat`，验证各 API 的返回值、阻塞期间的投递，以及 Host 掩码保持原值。
 [内核的信号重启与投递](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/kernel/signal.c) · [内核 signalfd 实现](https://github.com/torvalds/linux/blob/v6.12/fs/signalfd.c)
 
 ## Host 等待与故障恢复
 
-在已验证的 BambooJDK 17 制品上，Guest 信号打断 `Thread.sleep`、`Object.wait`、
+在已验证的 Android JRE 17 制品上，Guest 信号打断 `Thread.sleep`、`Object.wait`、
 `CountDownLatch.await` 和带超时的回环 socket 读取后，原截止时间保持有效。
 用例在发送信号前确认载体已进入内核等待，再检查 Guest 处理器和后续 JNI 调用。
 
@@ -52,12 +58,16 @@ Guest 的 `signalfd` 根据调用者的线程和进程队列报告就绪，覆�
 [Host 等待契约](SIGNAL_WAITING.md)
 
 ART 启动后的故障用例验证 Guest 与 Host 分别按各自的故障 PC 恢复，HotSpot 仍可处理
-文件截断后的映射访问。ARM64 原生覆盖 `SIGSEGV`、`SIGBUS`、`SIGILL`、`SIGTRAP`，
+文件截断后的映射访问。两个架构均覆盖原生 `SIGSEGV`、`SIGBUS`、`SIGILL`、`SIGTRAP`，
 以及内核产生的 `SIGSYS`。x86_64 另验证硬件 `SIGFPE`。ARM64 用例读取 `FPCR.IOE`，
 该位无法启用时验证浮点状态，并把排队的 `SIGFPE` 单独记为路由对照。
 [Arm 浮点控制寄存器](https://support.arm.com/documentation/ddi0601/2023-12/AArch64-Registers/FPCR--Floating-point-Control-Register)
 
 ## 覆盖范围
+
+[内嵌 JNI 套件](../../tests/embedded-jni/README.md)在 Android ARM64 和 x86_64 上运行同一组用例。
+它验证原版 Snappy、逻辑 GNU general-dynamic TLS 及静态和动态的 TLSDESC 路径。
+私有等待、信号与托管恢复在借用载体上执行。
 
 ARM64 验证包运行了 Minecraft 1.20.1 Fabric、JRE 17 和原版 Snappy 1.1.10.12 DSO。
 覆盖自动 `System.load`、渲染线程借用载体上的原生地址 JNI、保存、正常退出，

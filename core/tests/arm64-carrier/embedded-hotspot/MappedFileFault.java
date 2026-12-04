@@ -49,11 +49,12 @@ public final class MappedFileFault {
         throw new AssertionError("Mapping or truncation control failed");
       }
 
-      // OpenJDK tracks a fault on this mapped read and reports it to Java.
-      // https://github.com/openjdk/jdk17u/blob/master/src/hotspot/os_cpu/linux_aarch64/os_linux_aarch64.cpp
+      // HotSpot can report an unsafe-access fault at the next VM transition.
+      // https://github.com/openjdk/jdk17u/blob/master/src/hotspot/os_cpu/linux_x86/os_linux_x86.cpp
       String caught;
       try {
         int value = mapping.get(0);
+        Thread.yield();
         throw new AssertionError("Truncated mapping returned " + value);
       } catch (InternalError fault) {
         caught = fault.getClass().getName();

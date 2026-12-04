@@ -21,6 +21,7 @@ C_FRAGMENTS = {
     "core/src/runtime/signalfd-hook.inc",
     "core/src/runtime/jump-hook.inc",
     "core/src/runtime/thread-create.inc",
+    "core/src/runtime/borrowed/x86-64-tcb.inc",
     "core/src/domain/signal-registry.inc",
 }
 TEXT_EXTENSIONS = EXTENSIONS | {".md", ".json", ".kts", ".properties"}

@@ -37,7 +37,7 @@ native library deployment. It launches the native fixture directly.
 
 ## Validate coexistence with ART
 
-Use the [ARM64 Snappy fixture](../../../core/tests/arm64-carrier/snappy-hotspot/README.md)
+Use the [embedded Snappy fixture](../../../core/tests/embedded-jni/README.md)
 to start a pinned BambooJDK 17 inside a running ART application and load
 the original Snappy JAR. The bundled case verifies the ARM64 resource,
 the Java load stack and the extracted file's identity. It exercises

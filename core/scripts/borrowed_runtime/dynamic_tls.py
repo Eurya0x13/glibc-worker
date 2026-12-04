@@ -25,7 +25,7 @@ def apply_owner(replace, fragments):
     )
 
 
-def apply(src, replace, fragments):
+def apply(src, replace, fragments, *, arm64):
     """Apply after the two-slot static TLSDESC variant has been installed."""
     mod = "elf/dl-tls.c"
     path = src / mod
@@ -72,8 +72,15 @@ _dl_update_slotinfo (unsigned long int req_modid, size_t new_gen)
         "(char *) THREAD_SELF + the_map->l_tls_offset + TLS_PRE_TCB_SIZE",
         "(char *) pd + the_map->l_tls_offset + TLS_PRE_TCB_SIZE",
     )
+    replace(
+        mod,
+        "(char *) THREAD_SELF - the_map->l_tls_offset",
+        "(char *) pd - the_map->l_tls_offset",
+    )
     anchor = "static struct link_map *\n__attribute_noinline__\nupdate_get_addr"
     file = (fragments / "rtld-owner.inc").read_text()
+    if not arm64:
+        file = file.replace("(struct pthread *) tp - 1", "tp")
     replace(
         mod,
         anchor,
@@ -104,6 +111,17 @@ tls_get_addr_tail (tls_index *ti, dtv_t *dtv, struct link_map *the_map)
 
 """,
     )
+    if arm64:
+        install_arm64_assembly(replace, fragments)
+    replace(
+        "elf/Versions",
+        "__gw_trial_slots;",
+        "__gw_trial_tls_prepare; __gw_trial_tls_check; __gw_trial_slots;",
+    )
+    apply_owner(replace, fragments)
+
+
+def install_arm64_assembly(replace, fragments):
     asm = "sysdeps/aarch64/dl-tlsdesc.S"
     replace(
         asm,
@@ -138,10 +156,3 @@ GW_DTV_CAPACITY          ((long) offsetof(dtv_t, counter) - (long) sizeof(dtv_t)
         "GL_offsetof (dl_aarch64_gcs)",
         "GL_offsetof (dl_aarch64_gcs)\nGW_TLS_GENERATION GL_offsetof (dl_tls_generation)",
     )
-    replace(
-        "elf/Versions",
-        "__gw_trial_slots;",
-        "__gw_trial_tls_prepare; __gw_trial_tls_check; __gw_trial_slots;",
-    )
-
-    apply_owner(replace, fragments)

@@ -8,7 +8,7 @@ experiment=$(realpath "${2:?embedded ARM64 test APK}")
 fabric=$(realpath "${3:?Fabric Loader JAR}")
 mkdir -p "${4:?output directory}"
 out=$(realpath "$4")
-fixture="$root/core/tests/arm64-carrier/snappy-hotspot"
+fixture="$root/core/tests/embedded-jni"
 sdk="${ANDROID_HOME:?set ANDROID_HOME}"
 tools="$sdk/build-tools/36.0.0"
 ndk="${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"

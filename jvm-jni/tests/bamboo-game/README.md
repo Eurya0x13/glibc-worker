@@ -9,7 +9,7 @@ the test selects Snappy’s Linux/aarch64 JAR resource by temporarily setting
 
 ## Build
 
-Build the [embedded Snappy APK](../../../core/tests/arm64-carrier/snappy-hotspot/README.md)
+Build the [embedded Snappy APK](../../../core/tests/embedded-jni/README.md)
 with the carrier-compatible GNU provider. Use the ARM64 BambooLauncher
 validation APK matching the SHA-256 in [package.py](package.py) and the
 AngelAura Android JRE 17 accepted by the adapter in [bridge.c](bridge.c).

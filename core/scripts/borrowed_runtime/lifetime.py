@@ -1,7 +1,7 @@
 """Apply restricted carrier retirement after the base carrier fragments."""
 
 
-def apply(src, replace, fragments, *, dynamic_keys):
+def apply(src, replace, fragments, *, dynamic_keys, arm64):
     replace(
         "nptl/Versions",
         "__gw_trial_register;",
@@ -31,7 +31,12 @@ def apply(src, replace, fragments, *, dynamic_keys):
 extern struct { uintptr_t physical; uintptr_t logical; } __gw_trial_slots[2];
 extern void *__gw_trial_tp(void) attribute_hidden;
 """)
-        file.write((fragments / "carrier-registry.inc").read_text())
+        registry = (fragments / "carrier-registry.inc").read_text()
+        if not arm64:
+            registry = registry.replace(
+                "(struct pthread *)__gw_trial_tp() - 1", "__gw_trial_tp()"
+            )
+        file.write(registry)
         file.write(register)
 
     for file in [

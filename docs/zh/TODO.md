@@ -6,7 +6,7 @@
   保持公开 C ABI，比较正确性、构建要求和性能。
 - [ ] 用已安装的 Android x86_64 APK 验证只依赖 `libdl.so.2` 的 DSO 能在 Guest 冷装载。
   [Runtime 接入](../../android-jni/docs/zh/RUNTIME.md#打包后的-glibc-库名)
-- [ ] 提供可复用的 ARM64 借用载体 SDK 启动和回收接口。
+- [ ] 提供可复用的 Android 借用载体 SDK 启动和回收接口。
   用更多发行版 DSO 验证准入、回调注册、并发关闭和重启。
 - [ ] 扩大借用载体的 JRE 和模组矩阵。在实现 `FPCR.IOE` 的 ARM64 设备上验证原生 `SIGFPE`。
   [ARM64 接入与覆盖](../../core/docs/zh/BORROWED_CARRIER.md)

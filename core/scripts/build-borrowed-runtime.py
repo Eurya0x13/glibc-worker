@@ -1,23 +1,34 @@
-"""Build the ARM64 borrowed-carrier glibc from a matching domain build."""
+"""Build a borrowed-carrier glibc from a matching domain build."""
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
 from pathlib import Path
 
-from borrowed_runtime import allocator, dynamic_tls, lifetime, locale, mutex
+from borrowed_runtime import (
+    allocator,
+    dynamic_tls,
+    lifetime,
+    locale,
+    mutex,
+    x86_64,
+)
 from borrowed_runtime.retirement import patch_retirement
 from borrowed_runtime.signal_mask import patch_signal_masks
 from borrowed_runtime.threads import patch_threads
 
-FRAGMENTS = Path(__file__).resolve().parents[1] / "src/runtime/borrowed"
+CORE = Path(__file__).resolve().parents[1]
+FRAGMENTS = CORE / "src/runtime/borrowed"
+TARGETS = json.loads((CORE / "config/targets.json").read_text())
 
 parser = argparse.ArgumentParser()
 parser.add_argument(
     "baseline", type=Path, help="domain-runtime directory with build-root.txt"
 )
 parser.add_argument("output", type=Path)
+parser.add_argument("--abi", choices=TARGETS, default="arm64-v8a")
 parser.add_argument("--jobs", type=int, default=8)
 parser.add_argument(
     "--carriers-only",
@@ -50,6 +61,10 @@ parser.add_argument(
     help="test expanded GNU thread, lock and locale support",
 )
 args = parser.parse_args()
+target = TARGETS[args.abi]
+arm64 = args.abi == "arm64-v8a"
+if not arm64 and not args.carrier_compat:
+    parser.error("x86_64 requires --carrier-compat")
 if args.carrier_compat:
     args.carrier_keys = True
 if args.carrier_keys:
@@ -64,6 +79,8 @@ output = args.output.resolve()
 src = output / "src"
 obj = output / "obj"
 base = Path((args.baseline / "build-root.txt").read_text().strip()) / "src"
+if not (args.baseline / target["loader"]).is_file():
+    parser.error(f"The domain runtime must match {args.abi}")
 if src.exists():
     raise SystemExit("Choose a fresh output directory for this glibc build")
 shutil.copytree(base, src, symlinks=True)
@@ -122,19 +139,22 @@ replace(
 replace(
     "elf/Versions", "_dl_allocate_tls;", "__gw_trial_slots; _dl_allocate_tls;"
 )
-desc = (FRAGMENTS / "tlsdesc-static.inc").read_text()
-replace(
-    "sysdeps/aarch64/dl-tlsdesc.S",
-    "_dl_tlsdesc_return:\n\tbti\tc\n\tldr\tx0, [x0, 8]\n",
-    "_dl_tlsdesc_return:\n\tbti\tc\n\tldr\tx0, [x0, 8]\n" + desc,
-)
+if arm64:
+    desc = (FRAGMENTS / "tlsdesc-static.inc").read_text()
+    replace(
+        "sysdeps/aarch64/dl-tlsdesc.S",
+        "_dl_tlsdesc_return:\n\tbti\tc\n\tldr\tx0, [x0, 8]\n",
+        "_dl_tlsdesc_return:\n\tbti\tc\n\tldr\tx0, [x0, 8]\n" + desc,
+    )
+else:
+    x86_64.install(src, replace, FRAGMENTS)
 if args.carriers_only:
     # Preserve the allocation/locking transition, but do not install a
     # process-wide credential handler for a workload without GNU pthreads.
     replace("nptl/gw-adopt.inc", "    late_init();", "    /* No GNU peers. */")
     if args.carrier_compat:
         patch_threads(src, replace)
-        patch_signal_masks(replace)
+        patch_signal_masks(replace, arm64=arm64)
     else:
         replace(
             "nptl/pthread_create.c",
@@ -159,8 +179,10 @@ if args.carriers_only:
         )
 
 if args.advanced_carriers:
-    dynamic_tls.apply(src, replace, FRAGMENTS)
-    lifetime.apply(src, replace, FRAGMENTS, dynamic_keys=args.carrier_keys)
+    dynamic_tls.apply(src, replace, FRAGMENTS, arm64=arm64)
+    lifetime.apply(
+        src, replace, FRAGMENTS, dynamic_keys=args.carrier_keys, arm64=arm64
+    )
 
 if args.carrier_libc:
     locale.apply(src, replace, expanded=args.carrier_compat)
@@ -174,9 +196,9 @@ if args.carrier_compat:
 
 env = dict(
     os.environ,
-    CC="aarch64-linux-gnu-gcc",
-    CXX="aarch64-linux-gnu-g++",
-    CFLAGS="-O2 -g -ffixed-x18",
+    CC=target["guest_cc"],
+    CXX="aarch64-linux-gnu-g++" if arm64 else "g++",
+    CFLAGS="-O2 -g -ffixed-x18" if arm64 else "-O2 -g",
 )
 with (output / "build.log").open("w") as log:
     for cmd in (
@@ -186,7 +208,7 @@ with (output / "build.log").open("w") as log:
             + subprocess.check_output(
                 ["gcc", "-dumpmachine"], text=True
             ).strip(),
-            "--host=aarch64-linux-gnu",
+            "--host=" + target["gnu_triplet"],
             "--prefix=/data/data/com.termux/files/usr/glibc",
             "--enable-bind-now",
             "--disable-multi-arch",

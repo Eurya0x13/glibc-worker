@@ -10,7 +10,7 @@
 
 每项从新进程启动。GNU owner 在同一地址空间加载 GNU loader 和原始制品。GNU 工作结束后，bionic Host 验证自己的 TLS 并退出。Zstd 和 Snappy 的 buffer 用例用 C 夹具提供 JNI 地址和容量回调。SQLite 验证 `dlopen` 与 JNI 符号存在。原版 Distant Horizons 的 LZ4 流式组另外在保留 bionic TP 的载体上运行。
 
-Snappy 的 257 字节直接缓冲区可在拥有 GNU TP 的线程上完成压缩和解压。该原版制品在 AArch64 对照中会改写 Android 保留的 x18，因而 JNI 夹具把四个数组和直接缓冲区压缩、解压入口交给同进程 GNU owner，Java 侧在 HotSpot 调用线程处理复制和异常。另在该 owner 上验证了固定 IE/LE TLS，第三方二进制仍需按实际 ABI 接入。[寄存器对照](../snappy-hotspot/x18-check/README.md) ·
+Snappy 的 257 字节直接缓冲区可在拥有 GNU TP 的线程上完成压缩和解压。该原版制品在 AArch64 对照中会改写 Android 保留的 x18，因而 JNI 夹具把四个数组和直接缓冲区压缩、解压入口交给同进程 GNU owner，Java 侧在 HotSpot 调用线程处理复制和异常。另在该 owner 上验证了固定 IE/LE TLS，第三方二进制仍需按实际 ABI 接入。[寄存器对照](../../embedded-jni/x18-check/README.md) ·
 
 ## 复现
 

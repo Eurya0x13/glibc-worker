@@ -1,6 +1,7 @@
 package dev.glibcworker.dualvm;
 
 import android.content.Context;
+import android.os.Build;
 import android.system.Os;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -67,7 +68,8 @@ public final class RuntimeFiles {
     if (packagedVm) {
       installVm(context, privateVm);
     }
-    for (String name : new String[] {"jvm", "java", "verify", "net", "nio", "zip", "jimage"}) {
+    for (String name :
+        new String[] {"jvm", "java", "verify", "net", "nio", "extnet", "zip", "jimage"}) {
       if (packagedVm && "jvm".equals(name)) {
         continue;
       }
@@ -88,7 +90,14 @@ public final class RuntimeFiles {
     String lib = context.getApplicationInfo().nativeLibraryDir;
     link(dir, "libc.so.6", lib + "/libtrial_libc.so");
     link(dir, "libm.so.6", lib + "/libtrial_m.so");
-    link(dir, "ld-linux-aarch64.so.1", lib + "/libtrial_loader.so");
+    String abi = Build.SUPPORTED_ABIS[0];
+    if (abi.equals("arm64-v8a")) {
+      link(dir, "ld-linux-aarch64.so.1", lib + "/libtrial_loader.so");
+    } else if (abi.equals("x86_64")) {
+      link(dir, "ld-linux-x86-64.so.2", lib + "/libtrial_loader.so");
+    } else {
+      throw new IllegalStateException("Unsupported Guest ABI " + abi);
+    }
     return dir;
   }
 }

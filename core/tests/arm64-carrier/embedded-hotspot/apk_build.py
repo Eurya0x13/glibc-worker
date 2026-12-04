@@ -73,7 +73,19 @@ def stage_jre(jre, lib, *, private_vm=False):
         shutil.copyfile(source, lib / name)
 
 
-def package(out, manifest, apk, jre, lib, android_jar, tools, java, assets):
+def package(
+    out,
+    manifest,
+    apk,
+    jre,
+    lib,
+    android_jar,
+    tools,
+    java,
+    assets,
+    *,
+    abi="arm64-v8a",
+):
     base = out / "base.apk"
     run(
         tools / "aapt2",
@@ -90,7 +102,7 @@ def package(out, manifest, apk, jre, lib, android_jar, tools, java, assets):
         for name, path in assets.items():
             z.write(path, "assets/" + name)
         for p in sorted(lib.glob("*.so")):
-            z.write(p, "lib/arm64-v8a/" + p.name)
+            z.write(p, f"lib/{abi}/" + p.name)
         for p in [
             jre / "release",
             jre / "lib/modules",
