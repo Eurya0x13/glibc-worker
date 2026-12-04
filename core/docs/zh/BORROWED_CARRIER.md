@@ -59,8 +59,20 @@ Guest 的 `signalfd` 根据调用者的线程和进程队列报告就绪，覆�
 
 ART 启动后的故障用例验证 Guest 与 Host 分别按各自的故障 PC 恢复，HotSpot 仍可处理
 文件截断后的映射访问。两个架构均覆盖原生 `SIGSEGV`、`SIGBUS`、`SIGILL`、`SIGTRAP`，
-以及内核产生的 `SIGSYS`。x86_64 另验证硬件 `SIGFPE`。ARM64 用例读取 `FPCR.IOE`，
-该位无法启用时验证浮点状态，并把排队的 `SIGFPE` 单独记为路由对照。
+以及内核产生的 `SIGSYS`。x86_64 另验证硬件 `SIGFPE`。
+
+### ARM64 硬件 SIGFPE
+
+硬件 `SIGFPE` 是条件验收项。测试在载体线程上尝试置位 `FPCR.IOE`，再根据读回值判断
+设备能否触发浮点陷阱。
+
+- `IOE` 读回为 `1` 时，无效浮点指令必须在故障 PC 触发同步 `SIGFPE`。信号须送达处理器，
+  处理后执行须能恢复。通过时报告记录 `fault_source=native-fault` 和
+  `kernel_fault_verified=true`。
+- `IOE` 读回为 `0` 时，硬件验收对该设备不适用。测试检查 `FPSR.IOC`，并通过向自身排队
+  `SIGFPE` 验证软件投递和恢复。通过仅覆盖软件路径，报告记录
+  `fault_source=self-queued-control` 和 `kernel_fault_verified=false`。
+
 [Arm 浮点控制寄存器](https://support.arm.com/documentation/ddi0601/2023-12/AArch64-Registers/FPCR--Floating-point-Control-Register)
 
 ## 覆盖范围

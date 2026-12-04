@@ -74,10 +74,25 @@ shared options intact. [Host waiting contract](SIGNAL_WAITING.md)
 The post-ART fault test checks that Guest and Host recover at their own fault
 PCs and that HotSpot still handles a truncated mapped file. Native controls on
 both architectures cover `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGTRAP` and a
-kernel-generated `SIGSYS`. The x86_64 test also verifies a hardware `SIGFPE`. On ARM64 the
-fixture checks `FPCR.IOE`. When the bit cannot be enabled, it verifies the
-floating-point status and uses a separately reported queued `SIGFPE` routing
-control. [Arm floating-point control register](https://support.arm.com/documentation/ddi0601/2023-12/AArch64-Registers/FPCR--Floating-point-Control-Register)
+kernel-generated `SIGSYS`. The x86_64 test also verifies a hardware `SIGFPE`.
+
+### ARM64 hardware SIGFPE
+
+Hardware `SIGFPE` is a conditional acceptance item. The test sets
+`FPCR.IOE` on the carrier thread and reads it back to determine the device's
+trap capability.
+
+- If `IOE` reads back as `1`, an invalid floating-point instruction must
+  raise a synchronous `SIGFPE` at the fault PC. The signal must reach the
+  handler and execution must recover. A passing report records
+  `fault_source=native-fault` and `kernel_fault_verified=true`.
+- If `IOE` reads back as `0`, hardware acceptance is inapplicable on that
+  device. The test checks `FPSR.IOC` and verifies software delivery and
+  recovery with a self-queued `SIGFPE`. A pass covers the software path
+  only and records `fault_source=self-queued-control` and
+  `kernel_fault_verified=false`.
+
+[Arm floating-point control register](https://support.arm.com/documentation/ddi0601/2023-12/AArch64-Registers/FPCR--Floating-point-Control-Register)
 
 ## Coverage
 

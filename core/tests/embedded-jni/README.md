@@ -54,6 +54,6 @@ PC falls inside the VM's reported code range and verify the final checksum.
 Run `--mode bundled --carrier-wait` for public Host waits, HotSpot's private
 sleep, monitor, latch and timed socket waits, and the native socket `EINTR`
 control. Run `--mode bundled --carrier-fault` once per fault name (`segv`,
-`bus`, `ill`, `trap`, `sys`, `fpe`). The result records whether the kernel
-raised the fault. A device with `FPCR.IOE` unavailable records the queued
-`fpe` control separately.
+`bus`, `ill`, `trap`, `sys`, `fpe`). For ARM64 `fpe`, use the report's
+`kernel_fault_verified` field to interpret the result according to the
+[hardware SIGFPE acceptance criteria](../../docs/en/BORROWED_CARRIER.md#arm64-hardware-sigfpe).
