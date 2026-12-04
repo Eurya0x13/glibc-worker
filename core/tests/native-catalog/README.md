@@ -32,3 +32,9 @@ python3 core/tests/native-catalog/catalog.py --abi "$GW_ABI" \
 
 Reports remain in the requested output directory. For Java loading, callbacks
 and unloading through a live HotSpot `JNIEnv`, run the [embedded JNI suite](../embedded-jni/README.md).
+
+Add `--carrier-lifecycle` with a `--carrier-compat` provider to test the
+published [borrowed-carrier API](../../include/borrowed_carrier.h). A live Host
+thread calls LZ4 `XXH64` and Zstd `compressBound` in alternate leases. The test
+requires four GNU thread-key destructor callbacks, four rejected concurrent
+releases, an unmapped DSO after each release and rejection of each stale ticket.

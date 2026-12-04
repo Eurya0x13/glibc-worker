@@ -47,6 +47,43 @@ static int read_headers(int fd, uint64_t size, Elf64_Ehdr *eh, Elf64_Phdr *ph) {
   return 0;
 }
 
+int gw_bootstrap_check_program(const char *path) {
+  if (!path) {
+    return EINVAL;
+  }
+
+  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  if (fd < 0) {
+    return errno;
+  }
+
+  struct stat status;
+  Elf64_Ehdr eh;
+  Elf64_Phdr ph[BOOTSTRAP_PHDR_CAPACITY];
+  int error = fstat(fd, &status) ? errno : 0;
+  if (!error) {
+    error = S_ISREG(status.st_mode) ? read_headers(fd, status.st_size, &eh, ph)
+                                    : ENOEXEC;
+  }
+  close(fd);
+  if (error) {
+    return error;
+  }
+
+  if (!eh.e_entry || (eh.e_type != ET_EXEC && eh.e_type != ET_DYN)) {
+    return ENOEXEC;
+  }
+
+  int interpreter = 0, executable_entry = 0;
+  for (unsigned i = 0; i < eh.e_phnum; ++i) {
+    interpreter |= ph[i].p_type == PT_INTERP;
+    executable_entry |= ph[i].p_type == PT_LOAD && (ph[i].p_flags & PF_X) &&
+                        eh.e_entry >= ph[i].p_vaddr &&
+                        eh.e_entry - ph[i].p_vaddr < ph[i].p_filesz;
+  }
+  return interpreter && executable_entry ? 0 : ENOEXEC;
+}
+
 static int check_note_segment(int fd, const Elf64_Phdr *ph, uint64_t size,
                               const char owner[4], Elf64_Word type,
                               Elf64_Word expected) {

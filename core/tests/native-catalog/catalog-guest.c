@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "carrier-lifecycle.h"
 #include <dlfcn.h>
 #include <jni.h>
 #include <linux/futex.h>
@@ -175,7 +176,11 @@ int main(int argc, char **argv) {
   if (argc != 3) {
     return 2;
   }
-  _Atomic int *status = (void *)(uintptr_t)strtoull(argv[2], NULL, 16);
+  void *shared = (void *)(uintptr_t)strtoull(argv[2], NULL, 16);
+  if (!strcmp(argv[1], "carrier-lifecycle")) {
+    catalog_carrier_owner(shared);
+  }
+  _Atomic int *status = shared;
   int ok = exercise(argv[1]);
   fflush(stdout);
   fflush(stderr);

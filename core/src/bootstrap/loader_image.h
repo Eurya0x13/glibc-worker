@@ -26,6 +26,10 @@ int gw_bootstrap_map_checked(const char *, struct gw_bootstrap_image *);
 int gw_bootstrap_stack_checked(struct gw_bootstrap_image, void *, size_t,
                                char **, size_t, void **);
 
+/* Check the native ELF headers and executable entry before launching ld.so.
+ * The caller still supplies a compatible program and its dependency closure. */
+int gw_bootstrap_check_program(const char *path);
+
 /* Open an LP64 artifact with the expected four-byte PT_NOTE owner and word.
  * The caller owns the returned descriptor and can load that same inode. */
 int gw_bootstrap_open_note(const char *path, const char owner[4],

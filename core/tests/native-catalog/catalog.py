@@ -26,6 +26,7 @@ CASES = {
     "sqlite": "GNU dlopen and JNI export lookup",
     "rocksdb": "native C database create, put, get and close",
 }
+CARRIER_CASE = "carrier-lifecycle"
 
 
 def sha(path):
@@ -73,6 +74,7 @@ def build(args, output):
     android_cc = tools / f"{target['ndk_triplet']}29-clang"
     strip = tools / "llvm-strip"
     jdk = Path(os.environ["JAVA_HOME"])
+    desktop_jni = ["-I", jdk / "include", "-I", jdk / "include/linux"]
     flags = ["-std=gnu17", "-O2", "-Wall", "-Wextra", "-Werror"]
     if args.abi == "arm64-v8a":
         flags.append("-ffixed-x18")
@@ -109,24 +111,26 @@ def build(args, output):
     command(
         cc,
         *flags,
+        *desktop_jni,
         "-I",
-        jdk / "include",
-        "-I",
-        jdk / "include/linux",
+        CORE / "include",
         "-DGW_ROCKS_LIBRARY",
         "-fPIE",
         "-pie",
         "-Wl,-z,now",
         HERE / "catalog-guest.c",
+        HERE / "carrier-owner.c",
+        CORE / "src/domain/borrowed-carrier-owner.c",
         HERE / "rockswalk.c",
         "-ldl",
+        "-pthread",
         "-o",
         output / "catalog-guest",
     )
     bootstrap = CORE / "src/bootstrap"
-    for compiler, name in (
-        (cc, "catalog-linux"),
-        (android_cc, "catalog-android"),
+    for compiler, name, jni in (
+        (cc, "catalog-linux", desktop_jni),
+        (android_cc, "catalog-android", []),
     ):
         command(
             compiler,
@@ -136,9 +140,13 @@ def build(args, output):
             bootstrap,
             "-I",
             CORE / "include",
+            *jni,
             HERE / "catalog-host.c",
+            HERE / "carrier-host.c",
             bootstrap / "loader_image.c",
             bootstrap / "clone.S",
+            bootstrap / "borrowed-owner.c",
+            "-pthread",
             "-o",
             output / name,
         )
@@ -182,7 +190,12 @@ def exercise(args, stage, platform, report):
     try:
         if remote:
             command(*adb, "push", str(stage) + "/.", remote)
-        for case, scope in CASES.items():
+        cases = dict(CASES)
+        if args.carrier_lifecycle:
+            cases[CARRIER_CASE] = (
+                "LZ4 and Zstd admission, TLS destructor, concurrent close and readmission"
+            )
+        for case, scope in cases.items():
             if remote:
                 shell = [
                     *adb,
@@ -211,6 +224,11 @@ def exercise(args, stage, platform, report):
                 )
                 == 1
             )
+            if case == CARRIER_CASE:
+                ok = ok and (
+                    "CARRIER_RESTART libraries=lz4,zstd cycles=4 destructors=4 "
+                    "concurrent_close_busy=4" in log
+                )
             report["cases"].append(
                 {
                     "platform": platform,
@@ -235,6 +253,11 @@ def main():
             "--" + name, type=lambda value: Path(value).resolve(), required=True
         )
     parser.add_argument("--vendor", type=Path, default=ROOT / "jvm-jni/vendor")
+    parser.add_argument(
+        "--carrier-lifecycle",
+        action="store_true",
+        help="exercise live carrier retirement with a --carrier-compat provider",
+    )
     parser.add_argument(
         "--serial", help="also run the cases on this Android device"
     )

@@ -267,12 +267,12 @@ static int enable_syscall_probe(uintptr_t guest, uintptr_t host) {
 
 static int exercise(struct session *p, struct downstream *route) {
   struct carrier_fault_sample *sample = &p->carrier_fault;
-  int error = p->enter(p->token, p->ticket);
+  int error = p->carrier.enter(p->carrier.token, p->carrier.ticket);
   if (error) {
     return error;
   }
 
-  int *guest_errno = p->guest_errno();
+  int *guest_errno = p->carrier.errno_slot();
   *guest_errno = EDOM;
   const siginfo_t guest_packet = {.si_signo = sample->number,
                                   .si_code = sample->code,
@@ -286,7 +286,8 @@ static int exercise(struct session *p, struct downstream *route) {
   struct gw_host_fault_route *installed;
   error = gw_host_fault_chain_publish(sample->number, &config, &installed);
   if (error) {
-    return p->leave(p->token, p->ticket) ? EOWNERDEAD : error;
+    return p->carrier.leave(p->carrier.token, p->carrier.ticket) ? EOWNERDEAD
+                                                                 : error;
   }
 
   errno = EPIPE;
@@ -323,7 +324,7 @@ static int exercise(struct session *p, struct downstream *route) {
   if (error) {
     return EOWNERDEAD;
   }
-  error = p->leave(p->token, p->ticket);
+  error = p->carrier.leave(p->carrier.token, p->carrier.ticket);
   if (error || !valid) {
     return error ? error : EPROTO;
   }

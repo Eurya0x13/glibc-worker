@@ -61,7 +61,7 @@ static void process_signal(struct session *p, int number,
       packet->si_code != (queued ? SI_QUEUE : SI_USER) ||
       (queued && packet->si_value.sival_int != 4200 + (int)index) ||
       packet->si_pid != getpid() || packet->si_uid != getuid() ||
-      gettid() != p->tid || pthread_self() != (pthread_t)p->token ||
+      gettid() != p->tid || pthread_self() != (pthread_t)p->carrier.token ||
       (uintptr_t)__builtin_thread_pointer() != p->physical ||
       !gw_stack_contains(gw_borrowed_signal_stack(), (uintptr_t)&index)) {
     atomic_store(&sample->phase, CARRIER_FAILED);
@@ -82,7 +82,7 @@ static void borrowed_signal(int number, siginfo_t *packet, void *frame) {
     process_signal(p, number, packet);
     return;
   }
-  int *cell = p->guest_errno();
+  int *cell = p->carrier.errno_slot();
   uintptr_t pc = gw_signal_interrupted_pc(frame);
   int waiting = sample->hide_host_wait != NULL;
   int expected_errno =
@@ -95,12 +95,13 @@ static void borrowed_signal(int number, siginfo_t *packet, void *frame) {
               packet->si_code == (queued ? SI_QUEUE : SI_TKILL) &&
               (!queued || packet->si_value.sival_int == sample->packet_value) &&
               packet->si_pid == getpid() && packet->si_uid == getuid() &&
-              gettid() == p->tid && pthread_self() == (pthread_t)p->token &&
+              gettid() == p->tid &&
+              pthread_self() == (pthread_t)p->carrier.token &&
               (uintptr_t)__builtin_thread_pointer() == p->physical &&
               (sample->java || waiting || sample->compatibility ||
                (pc >= sample->begin && pc < sample->end)) &&
               gw_stack_contains(gw_borrowed_signal_stack(), (uintptr_t)&cell) &&
-              (uintptr_t)cell == p->logical + p->errno_offset &&
+              (uintptr_t)cell == p->carrier.tp + p->carrier.errno_offset &&
               *cell == expected_errno;
 
   if (waiting && valid) {
@@ -176,11 +177,11 @@ static int accept_delivery(void *context,
 
 static struct gw_borrowed_signal_endpoint endpoint(const struct session *p) {
   return (struct gw_borrowed_signal_endpoint){.physical = p->physical,
-                                              .token = p->token,
-                                              .ticket = p->ticket,
+                                              .token = p->carrier.token,
+                                              .ticket = p->carrier.ticket,
                                               .tid = p->tid,
-                                              .enter = p->enter,
-                                              .leave = p->leave};
+                                              .enter = p->carrier.enter,
+                                              .leave = p->carrier.leave};
 }
 
 int embedded_carrier_signal_open(struct session *p) {
@@ -280,7 +281,7 @@ int embedded_carrier_signal_send(struct session *p) {
     return queue_process_batch();
   }
   int number = sample->number ? sample->number : SIGWINCH;
-  pthread_t target = (pthread_t)p->token;
+  pthread_t target = (pthread_t)p->carrier.token;
   if (number == CARRIER_QUEUED_SIGNAL) {
     const union sigval value = {.sival_int = sample->packet_value};
     return pthread_sigqueue(target, number, value);
@@ -315,7 +316,7 @@ extern const char gw_fault_syscall_pc[];
 static void repair_guest_fault(int number, siginfo_t *info, void *frame) {
   struct session *p = session;
   struct carrier_fault_sample *sample = &p->carrier_fault;
-  int *cell = p->guest_errno();
+  int *cell = p->carrier.errno_slot();
   ucontext_t *context = frame;
   uintptr_t address = sample->address ? (uintptr_t)sample->address : sample->pc;
 #if defined(__x86_64__)
@@ -336,8 +337,10 @@ static void repair_guest_fault(int number, siginfo_t *info, void *frame) {
               gw_signal_interrupted_pc(context) == sample->pc &&
               (uintptr_t)__builtin_thread_pointer() == p->physical &&
               gw_stack_contains(gw_borrowed_signal_stack(), (uintptr_t)&cell) &&
-              gettid() == p->tid && pthread_self() == (pthread_t)p->token &&
-              (uintptr_t)cell == p->logical + p->errno_offset && *cell == EDOM;
+              gettid() == p->tid &&
+              pthread_self() == (pthread_t)p->carrier.token &&
+              (uintptr_t)cell == p->carrier.tp + p->carrier.errno_offset &&
+              *cell == EDOM;
 
   /* Resume the kernel frame at the next instruction, even if a test
    * assertion failed. The coordinator will retain the failed observation. */

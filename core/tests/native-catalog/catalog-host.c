@@ -1,15 +1,14 @@
 #define _GNU_SOURCE
-#include "loader_image.h"
+#include "carrier-lifecycle.h"
 #include <errno.h>
-#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <sys/mman.h>
+#include <string.h>
 #include <unistd.h>
 
-extern long launch_guest(unsigned long, void *, void *);
 static _Atomic int result;
+static struct catalog_carrier trial;
 static _Thread_local volatile int host_state = 37;
 
 int main(int argc, char **arguments) {
@@ -17,38 +16,47 @@ int main(int argc, char **arguments) {
     return 2;
   }
 
-  struct gw_bootstrap_image image;
-  if (gw_bootstrap_map_checked(GW_CATALOG_LOADER, &image)) {
-    return 2;
-  }
-
-  size_t bytes = 2 * 1024 * 1024;
-  void *stack = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (stack == MAP_FAILED) {
-    return 2;
-  }
-
+  int lifecycle = !strcmp(arguments[1], "carrier-lifecycle");
   char shared[32];
-  snprintf(shared, sizeof shared, "%lx", (unsigned long)&result);
-  char *argv[] = {GW_CATALOG_LOADER, "--library-path", ".",
-                  "./catalog-guest", arguments[1],     shared};
-  void *sp;
-  if (gw_bootstrap_stack_checked(image, stack, bytes, argv, 6, &sp)) {
-    return 2;
-  }
+  snprintf(shared, sizeof shared, "%lx",
+           (unsigned long)(lifecycle ? (void *)&trial : (void *)&result));
+  const char *owner_args[] = {arguments[1], shared};
+  struct gw_borrowed_owner_config config = {
+      .loader_path = "./absent-loader.so",
+      .library_path = ".",
+      .program_path = "./catalog-guest",
+      .arguments = owner_args,
+      .argument_count = 2,
+  };
 
   uintptr_t host_tp = (uintptr_t)__builtin_thread_pointer();
-  if (launch_guest(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND |
-                       CLONE_THREAD | CLONE_SYSVSEM,
-                   sp, image.entry) <= 0) {
+  pid_t owner = 0;
+  if (gw_borrowed_owner_start(&config, &owner) != ENOENT || owner) {
+    return 2;
+  }
+
+  config.loader_path = GW_CATALOG_LOADER;
+  config.program_path = "./absent-owner";
+  if (gw_borrowed_owner_start(&config, &owner) != ENOENT || owner) {
+    return 2;
+  }
+
+  config.program_path = "./lz4.so";
+  if (gw_borrowed_owner_start(&config, &owner) != ENOEXEC || owner) {
+    return 2;
+  }
+
+  config.program_path = "./catalog-guest";
+  if (gw_borrowed_owner_start(&config, &owner) || owner <= 0 ||
+      owner == gettid() || gw_borrowed_owner_start(&config, NULL) != EALREADY) {
     return 2;
   }
 
   for (int n = 0; n < 30000; ++n) {
-    int status = atomic_load(&result);
+    int status = atomic_load(lifecycle ? &trial.reply : &result);
     if (status) {
-      if (status != 1 || host_state != 37 ||
+      if (status != 1 || (lifecycle && !catalog_carrier_host(&trial)) ||
+          host_state != 37 ||
           (uintptr_t)__builtin_thread_pointer() != host_tp) {
         return 3;
       }

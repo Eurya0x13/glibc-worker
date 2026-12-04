@@ -25,10 +25,29 @@ AArch64 保留 `TPIDR_EL0`，x86_64 保留 `%fs` 基址。
 加 `--carrier-compat` 构建 GNU provider。脚本从 [core 的运行时源码](../../src/runtime/borrowed/)读取对应架构的 TLS 和生命周期片段。
 使用同一次构建的 GNU loader 和 libc。
 
-GNU owner 负责[载体的准入和回收](../../src/domain/borrowed-carrier-owner.h)。
+## SDK 生命周期
+
+Host 引入 [borrowed_carrier.h](../../include/borrowed_carrier.h) 并链接
+`glibc_worker::core`。用 GNU 编译器和 `-ldl` 将已安装 SDK 的
+`include/glibc-worker/core/internal/borrowed-carrier-owner.c` 编入 GNU owner 程序。
+
+1. 把配套的 loader、库搜索路径和 GNU owner 程序传给
+   `gw_borrowed_owner_start`。返回值表示线程是否创建成功。发送工作前先等待应用层的
+   owner 就绪确认。部署前验证 GNU 程序及其完整依赖。线程创建后，GNU 启动失败可能结束
+   整个进程。创建后，owner、loader 和启动栈在进程内常驻。
+2. 在 GNU owner 内用 `dlopen` 装载通过 ABI 准入的映像，用
+   `dlinfo(RTLD_DI_TLS_MODID)` 收集非零 TLS 模组 ID。传入载体的硬件 TP 和 Linux TID，调用
+   `gw_borrowed_carrier_admit`，成功后再向载体发布租约。在 JNI 调用、注册回调和待完成的
+   信号投递期间保持映像引用。载体每次进入和离开 Guest 都要配对调用 `enter` 和 `leave`。
+3. 停止接收新调用，撤销已注册的回调并等待信号投递结束。在载体调用
+   `gw_borrowed_carrier_retire`，运行 Guest 析构函数并解绑逻辑 TP。仍有调用进行时返回
+   `EBUSY`。收到退出确认后，在 GNU owner 调用 `gw_borrowed_carrier_release`。最后一个
+   租约及其他映像引用都释放后才可关闭映像。随后可为仍存活的同一个 Host 线程重新准入并分配
+   新票据。若回收返回 `EOWNERDEAD`，保留相关资源，由宿主销毁进程。
+
+应用负责同步、映像准入规则和 JNI 注册。
 [信号 broker](../../src/domain/borrowed-signal-broker.h)绑定逻辑掩码并在载体上投递信号。
 [原生恢复](../../src/domain/borrowed-recovery.h)跟踪保存的目标，JNI 层负责清理[托管边界的资源](../../../android-jni/src/host/recovery-resources.h)。
-调用方持有 Guest 映像，并在这些引用存活期间保持映像固定。
 
 ## 借用载体的信号等待
 
@@ -84,6 +103,8 @@ ART 启动后的故障用例验证 Guest 与 Host 分别按各自的故障 PC �
 [原生库清单](../../tests/native-catalog/README.md)在两种 ABI 的原生 Host 进程中测试
 LZ4、Snappy、Zstd、SQLite 和 RocksDB。该测试使用真实 GNU owner，在 C 边界运行原版 ELF。
 内嵌套件使用实际 JVM 提供的 `JNIEnv`。
+清单的 `--carrier-lifecycle` 用例在同一个借用 Host 线程上分四轮调用原版 LZ4 和 Zstd 的
+导出函数，验证 GNU 线程键回调、拒绝并发关闭、映像卸载和旧票据失效。
 
 ARM64 验证包运行了 Minecraft 1.20.1 Fabric、JRE 17 和原版 Snappy 1.1.10.12 DSO。
 覆盖自动 `System.load`、渲染线程借用载体上的原生地址 JNI、保存、正常退出，

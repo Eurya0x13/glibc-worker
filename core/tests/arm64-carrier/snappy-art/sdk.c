@@ -109,7 +109,7 @@ static uint64_t current_module(void *context) {
   return 0;
 }
 
-int snappy_open(struct session *p) {
+int snappy_open(struct session *p, struct snappy_exports *exports) {
   const struct gw_dlopen_config config = {
       .transport = {load, close_module, find, current_module},
       .resolve_image = resolve};
@@ -130,11 +130,11 @@ int snappy_open(struct session *p) {
     void **entry;
   } methods[] = {
       {"Java_org_xerial_snappy_SnappyNative_rawUncompress__JJJ", "(JJJ)J",
-       &p->decode},
+       &exports->decode},
       {"Java_org_xerial_snappy_SnappyNative_uncompressedLength__JJ", "(JJ)J",
-       &p->size},
+       &exports->size},
       {"Java_org_xerial_snappy_SnappyNative_isValidCompressedBuffer__JJJ",
-       "(JJJ)Z", &p->valid}};
+       "(JJJ)Z", &exports->valid}};
 
   for (size_t i = 0; i < sizeof methods / sizeof methods[0]; i++) {
     if (api->find(NULL, handle, methods[i].symbol, methods[i].signature,

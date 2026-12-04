@@ -1,11 +1,15 @@
+#include <borrowed_carrier.h>
 #include <host_bridge.h>
 #include <loader_backend.h>
 #include <jni_vm_adapter.h>
 #include <jvm_adapter.h>
 #include <signal_bootstrap.h>
+#include <cerrno>
 
 int main(void) {
-  if (gw_host_signal_bootstrap()) {
+  gw_borrowed_owner_config owner = {};
+  if (gw_borrowed_owner_start(&owner, nullptr) != EINVAL ||
+      gw_host_signal_bootstrap()) {
     return 1;
   }
   const struct gw_loader_api_v1 *api =

@@ -2,7 +2,11 @@
 #define GW_SNAPPY_ART_SDK_H
 #include "session.h"
 
-int snappy_open(struct session *);
+struct snappy_exports {
+  void *decode, *size, *valid;
+};
+
+int snappy_open(struct session *, struct snappy_exports *);
 int snappy_leave_scope(void);
 int snappy_close(void);
 int snappy_quarantine(int);

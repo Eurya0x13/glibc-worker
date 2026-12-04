@@ -36,7 +36,8 @@ int main(int argc, char **argv) {
   assert(create(&vm, (void **)&env, &args) == JNI_OK);
   free(classpath);
 
-  struct session p = {.enter = native_scope, .leave = native_scope};
+  struct session p = {
+      .carrier = {.enter = native_scope, .leave = native_scope}};
   assert(embedded_recovery_prepare(&p.recovery, argv[3], NULL, NULL) == 0);
   int result = managed_recovery_run(env, &p);
   if ((*env)->ExceptionCheck(env)) {

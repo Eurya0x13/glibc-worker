@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "borrowed-recovery.h"
+#include "borrowed_carrier.h"
 
 enum request {
   IDLE,
@@ -120,20 +121,12 @@ struct session {
   int resident;
   char module[PATH_MAX];
   int tid;
-  uintptr_t physical, logical, errno_offset;
-  void *token;
-  uint64_t ticket;
-  void *decode, *valid, *size;
-  int (*enter)(void *, uint64_t), (*leave)(void *, uint64_t),
-      (*finish)(void *, uint64_t), (*detach)(void *, uint64_t);
-  uintptr_t (*self)(void);
-  int *(*guest_errno)(void);
+  uintptr_t physical;
+  struct gw_borrowed_carrier carrier;
   char ie_image[PATH_MAX];
   char recovery_image[PATH_MAX];
   int ie_verified, le_verified;
   int dynamic_tls_verified;
-  uintptr_t tcb_storage;
-  size_t tcb_storage_size;
   struct tls_probe tls[TLS_MODELS];
   struct snappy_transfer transfer;
   struct carrier_signal_sample carrier_signal;

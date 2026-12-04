@@ -4,8 +4,6 @@
 
 - [ ] Evaluate targeted C-to-Zig migrations on `experiment/zig-bindings`.
   Preserve the public C ABI and compare correctness, build requirements and performance.
-- [ ] Provide reusable SDK bootstrap and retirement for Android borrowed carriers.
-  Exercise admission, registered callbacks, concurrent close and restart with more release DSOs.
 - [ ] Extend the embedded JNI workload matrix with more release libraries.
   [Integration and coverage](../../core/docs/en/BORROWED_CARRIER.md)
 - [ ] Verify hardware `SIGFPE` when an ARM64 device with writable `FPCR.IOE`

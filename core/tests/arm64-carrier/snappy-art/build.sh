@@ -10,6 +10,8 @@ sdk=${ANDROID_HOME:?}/platforms/android-36/android.jar
 tools="$ANDROID_HOME/build-tools/36.0.0"
 cc="${ANDROID_NDK_HOME:?}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
 prefix=${GW_DLOPEN_PREFIX:-"$core/../bionic-dlopen/build/arm64-v8a/install"}
+core_prefix=${GW_CORE_PREFIX:-"$core/build/arm64-v8a/install"}
+core_headers="$core_prefix/include/glibc-worker/core"
 stage="$out/lib/arm64-v8a"
 mkdir -p "$stage" "$out"/{classes,desktop,dex}
 [[ $(sha256sum "$jar" | cut -d' ' -f1) == 1c03ce77b3f2e926c25a952612e372404d80bc88c6c8052bede964804fabd732 ]]
@@ -28,16 +30,16 @@ cc -O2 -Wall -Wextra -Werror -fPIC -shared -I"$jdk/include" -I"$jdk/include/linu
   "$out/desktop/libsnappyjava.so" "$out/desktop/libaddress.so" | tee "$out/desktop.log"
 
 fixture="$core/tests/embedded-jni"
-opts=(-std=gnu17 -O2 -ffixed-x18 -Wall -Wextra -Werror -I"$fixture" -I"$core/src/domain" -I"$core/src/runtime")
+opts=(-std=gnu17 -O2 -ffixed-x18 -Wall -Wextra -Werror
+  -I"$fixture" -I"$core_headers" -I"$core/src/domain" -I"$core/src/runtime")
 aarch64-linux-gnu-gcc "${opts[@]}" -fPIE -pie "$fixture/owner.c" \
-  "$core/src/domain/borrowed-carrier-owner.c" -Wl,-z,now -ldl -o "$stage/libtrial_service.so"
+  "$core_headers/internal/borrowed-carrier-owner.c" -Wl,-z,now -ldl -o "$stage/libtrial_service.so"
 aarch64-linux-gnu-strip --strip-debug "$variant/libm.so.6" -o "$stage/libtrial_m.so"
 aarch64-linux-gnu-strip --strip-debug "$variant/obj/libc.so" -o "$stage/libtrial_libc.so"
 aarch64-linux-gnu-strip --strip-debug "$variant/obj/elf/ld.so" -o "$stage/libtrial_loader.so"
 cp "$prefix/lib/libgw_dlopen.so" "$stage/libgw_dlopen.so"
 "$cc" "${opts[@]}" -fPIC -shared "$here/host.c" "$here/sdk.c" "$here/address.c" \
-  "$core/src/bootstrap/loader_image.c" "$core/src/bootstrap/clone.S" \
-  -I"$core/src/bootstrap" -I"$core/include" -I"$prefix/include/glibc-worker/bionic-dlopen" \
+  "$core_prefix/lib/libglibc_worker_core.a" -I"$prefix/include/glibc-worker/bionic-dlopen" \
   -L"$stage" -lgw_dlopen -Wl,-z,defs -ldl -llog -o "$stage/libsnappyhost.so"
 
 "$jdk/bin/javac" --release 11 -classpath "$sdk:$jar" -d "$out/classes" \

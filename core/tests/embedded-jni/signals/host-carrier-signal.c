@@ -181,22 +181,22 @@ static int run_recovery(const struct carrier_recovery *recovery) {
     return error;
   }
 
-  error = p->enter(p->token, p->ticket);
+  error = p->carrier.enter(p->carrier.token, p->carrier.ticket);
   if (error) {
     return error;
   }
 
   /* Verify the handler's write before any ordinary Guest code can set errno.
    * The final signal batch must preserve the value the DSO actually leaves. */
-  int before = *p->guest_errno();
+  int before = *p->carrier.errno_slot();
   error = before == *recovery->expected_errno
               ? managed_recovery_run(recovery->env, p)
               : EPROTO;
-  int after = *p->guest_errno();
+  int after = *p->carrier.errno_slot();
   if (!error) {
     *recovery->expected_errno = after;
   }
-  int left = p->leave(p->token, p->ticket);
+  int left = p->carrier.leave(p->carrier.token, p->carrier.ticket);
   if (!error && (pthread_sigmask64(SIG_SETMASK, NULL, &after_mask) ||
                  memcmp(&before_mask, &after_mask, sizeof before_mask))) {
     error = EPROTO;

@@ -8,6 +8,7 @@ if(ANDROID)
 endif()
 enable_language(ASM)
 add_library(core STATIC src/bootstrap/loader_image.c src/bootstrap/clone.S
+  src/bootstrap/borrowed-owner.c
   src/domain/signal-contract.c src/domain/host-fault-chain.c)
 add_library(domains STATIC src/domain/switch.S src/domain/start.S
   src/domain/signals.c src/domain/signal-entry.S src/domain/signal-router.c

@@ -139,13 +139,13 @@ def compile_native(work, lib, cc, jdk, profile, jit_stress, core_sdk):
         "-Wextra",
         "-Werror",
         "-I" + str(HERE),
+        "-I" + str(core_sdk / "include/glibc-worker/core"),
         "-I" + str(domain),
         "-I" + str(CORE / "src/runtime"),
     ]
     if abi == "arm64-v8a":
         flags.append("-ffixed-x18")
     includes = [
-        core_sdk / "include/glibc-worker/core",
         work,
         HOT,
         HERE,
@@ -249,7 +249,8 @@ def compile_native(work, lib, cc, jdk, profile, jit_stress, core_sdk):
         domain / "borrowed-signal-frame.c",
         domain / "borrowed-signal-broker.c",
         domain / "borrowed-recovery.c",
-        domain / "borrowed-carrier-owner.c",
+        core_sdk
+        / "include/glibc-worker/core/internal/borrowed-carrier-owner.c",
         domain / "guest-signal-io.c",
         domain / "guest-descriptor-syscall.c",
         domain / "guest-signalfd.c",
@@ -293,8 +294,6 @@ def compile_native(work, lib, cc, jdk, profile, jit_stress, core_sdk):
         HERE / "host-transfer.c",
         HOT / "vm-start.c",
         HARNESS / "jre_layout_spike.c",
-        bootstrap / "loader_image.c",
-        bootstrap / "clone.S",
         f"-L{lib}",
         "-lgw_jvm_jni",
         "-lgw_android_jni",

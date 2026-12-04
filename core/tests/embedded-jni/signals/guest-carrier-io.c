@@ -44,7 +44,7 @@ static int send_record(pthread_t target, int value) {
 }
 
 int guest_carrier_io_send(struct session *session, int release) {
-  pthread_t target = (pthread_t)session->token;
+  pthread_t target = (pthread_t)session->carrier.token;
   struct carrier_io_case_state *state = session->carrier_signal.io;
   if (!state) {
     return EINVAL;

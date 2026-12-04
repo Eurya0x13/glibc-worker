@@ -154,7 +154,7 @@ static const recovery_jni_table table = {
 static int dispatch_inner(struct recovery_call *call, JNIEnv *env,
                           jclass type) {
   struct session *p = call->session;
-  int result = p->enter(p->token, p->ticket);
+  int result = p->carrier.enter(p->carrier.token, p->carrier.ticket);
   if (result) {
     return result;
   }
@@ -165,7 +165,7 @@ static int dispatch_inner(struct recovery_call *call, JNIEnv *env,
                                .type = type,
                                .resources.env = env};
   result = p->recovery.ops.call(invoke_inner, &entry);
-  int left = p->leave(p->token, p->ticket);
+  int left = p->carrier.leave(p->carrier.token, p->carrier.ticket);
 
   /* The abandoned DSO frame acquired these resources through the JNI table.
    * Release them before returning to Java with a pending exception. */

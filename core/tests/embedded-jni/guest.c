@@ -8,19 +8,14 @@
 #include "session.h"
 #include "dlopen_backend.h"
 #include "loader_backend_internal.h"
-#include "loader_image.h"
 #include <android/log.h>
 #include <errno.h>
 #include <pthread.h>
-#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-extern long launch_guest(unsigned long, void *, void *);
 
 static struct session session;
 static char installed_image[PATH_MAX];
@@ -55,42 +50,20 @@ static int await_owner(_Atomic int *reply) {
   return ETIMEDOUT;
 }
 
-/* The owner consumes the argv copy on its bootstrap stack. After clone the
- * loader, stack and session stay pinned for the fixture process lifetime. */
 static int start_owner(const char *loader, const char *aliases,
                        const char *owner) {
   char address[32];
   snprintf(address, sizeof address, "%lx", (unsigned long)&session);
-  char *argv[] = {(char *)loader, "--library-path", (char *)aliases,
-                  (char *)owner, address};
-  struct gw_bootstrap_image image;
-  int rc = gw_bootstrap_map_checked(loader, &image);
-  if (rc) {
-    return rc;
-  }
-
-  size_t bytes = 2 * 1024 * 1024;
-  void *stack = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (stack == MAP_FAILED) {
-    rc = errno;
-    munmap(image.base, image.size);
-    return rc;
-  }
-  void *sp;
-  rc = gw_bootstrap_stack_checked(image, stack, bytes, argv, 5, &sp);
-  if (!rc) {
-    long tid = launch_guest(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND |
-                                CLONE_THREAD | CLONE_SYSVSEM,
-                            sp, image.entry);
-    rc = tid > 0 ? 0 : (tid < 0 ? (int)-tid : EAGAIN);
-  }
-  if (rc) {
-    munmap(stack, bytes);
-    munmap(image.base, image.size);
-    return rc;
-  }
-  return await_owner(&session.ready);
+  const char *arguments[] = {address};
+  const struct gw_borrowed_owner_config config = {
+      .loader_path = loader,
+      .library_path = aliases,
+      .program_path = owner,
+      .arguments = arguments,
+      .argument_count = 1,
+  };
+  int rc = gw_borrowed_owner_start(&config, NULL);
+  return rc ? rc : await_owner(&session.ready);
 }
 
 /* All owner commands hold owner_lock. A timeout leaves the command and
@@ -239,7 +212,7 @@ static int check_load_entry(JNIEnv *env) {
 
 static int verify_tls_models(void) {
   struct session *p = &session;
-  int error = p->enter(p->token, p->ticket);
+  int error = p->carrier.enter(p->carrier.token, p->carrier.ticket);
   if (error) {
     return error;
   }
@@ -247,7 +220,8 @@ static int verify_tls_models(void) {
   int host_errno = errno;
   for (size_t i = 0; i < TLS_MODELS; ++i) {
     int *cell = p->tls[i].address();
-    int fixed = (uintptr_t)cell - p->tcb_storage < p->tcb_storage_size;
+    int fixed =
+        (uintptr_t)cell - (uintptr_t)p->carrier.storage < p->carrier.size;
     if (!cell || cell == p->tls[i].owner_address ||
         *cell != TLS_INITIAL_VALUE || fixed != (i == TLS_MODEL_STATIC_DESC)) {
       break;
@@ -261,7 +235,7 @@ static int verify_tls_models(void) {
     ++p->dynamic_tls_verified;
   }
 
-  error = p->leave(p->token, p->ticket);
+  error = p->carrier.leave(p->carrier.token, p->carrier.ticket);
   return error ? error : p->dynamic_tls_verified == TLS_MODELS ? 0 : EPROTO;
 }
 
@@ -311,9 +285,10 @@ static int same_carrier(JNIEnv *env) {
 }
 
 static int logical_tls(void) {
-  int *cell = session.guest_errno();
-  return session.self() == (uintptr_t)session.token && cell != &errno &&
-         (uintptr_t)cell == session.logical + session.errno_offset &&
+  int *cell = session.carrier.errno_slot();
+  return session.carrier.self() == (uintptr_t)session.carrier.token &&
+         cell != &errno &&
+         (uintptr_t)cell == session.carrier.tp + session.carrier.errno_offset &&
          (uintptr_t)__builtin_thread_pointer() == session.physical;
 }
 
@@ -337,10 +312,10 @@ static void *begin(JNIEnv *env, enum snappy_method method) {
     fail_call(env);
     return NULL;
   }
-  int rc = session.enter(session.token, session.ticket);
+  int rc = session.carrier.enter(session.carrier.token, session.carrier.ticket);
   if (rc || !logical_tls()) {
     if (!rc) {
-      session.leave(session.token, session.ticket);
+      session.carrier.leave(session.carrier.token, session.carrier.ticket);
     }
     gw_loader_scope_leave(id);
     fail_call(env);
@@ -356,7 +331,8 @@ static void *begin(JNIEnv *env, enum snappy_method method) {
 /* Preserve the original Snappy Java exception across both scope exits. */
 static void end(JNIEnv *env) {
   int valid = logical_tls();
-  int left = session.leave(session.token, session.ticket) == 0;
+  int left =
+      session.carrier.leave(session.carrier.token, session.carrier.ticket) == 0;
   --call_depth;
   int released = gw_loader_scope_leave(atomic_load(&handle));
   if (!valid || !left || !released || !same_carrier(env)) {
@@ -624,12 +600,15 @@ int guest_finish_carrier(JNIEnv *env) {
     }
   }
 
-  int rc = session.finish(session.token, session.ticket);
-  if (!rc && signal_pin) {
-    rc = session.detach(session.token, session.ticket);
-    if (!rc && session.enter(session.token, session.ticket) != ESRCH) {
-      rc = EPROTO;
+  int rc;
+  if (session.carrier.detach) {
+    rc = gw_borrowed_carrier_retire(&session.carrier);
+    if (!rc && session.carrier.enter(session.carrier.token,
+                                     session.carrier.ticket) != ESRCH) {
+      rc = EOWNERDEAD;
     }
+  } else {
+    rc = session.carrier.finish(session.carrier.token, session.carrier.ticket);
   }
   if (!rc) {
     atomic_store(&finished, 1);
@@ -638,7 +617,7 @@ int guest_finish_carrier(JNIEnv *env) {
       gw_dlopen_leave(signal_pin);
       signal_pin = 0;
     }
-  } else if (signal_pin) {
+  } else if (signal_pin || rc == EOWNERDEAD) {
     gw_dlopen_quarantine();
     return EOWNERDEAD;
   }
@@ -736,22 +715,23 @@ static int carrier_command(enum request op) {
 }
 
 static int carrier_errno(int seed, int expected) {
-  int error = session.enter(session.token, session.ticket);
+  int error =
+      session.carrier.enter(session.carrier.token, session.carrier.ticket);
   if (error) {
     return error;
   }
-  int *cell = session.guest_errno();
+  int *cell = session.carrier.errno_slot();
   int valid = logical_tls() && (seed || *cell == expected);
   if (seed && valid) {
     *cell = EDOM;
   }
 
-  error = session.leave(session.token, session.ticket);
+  error = session.carrier.leave(session.carrier.token, session.carrier.ticket);
   return error ? error : valid ? 0 : EPROTO;
 }
 
 int guest_carrier_signals_attach(JNIEnv *env) {
-  if (!session.detach) {
+  if (!session.carrier.detach) {
     return ENOTSUP;
   }
   uint64_t id = atomic_load(&handle);
@@ -760,7 +740,8 @@ int guest_carrier_signals_attach(JNIEnv *env) {
     return EBUSY;
   }
 
-  if (session.detach(session.token, session.ticket) != EBUSY) {
+  if (session.carrier.detach(session.carrier.token, session.carrier.ticket) !=
+      EBUSY) {
     gw_dlopen_quarantine();
     return EOWNERDEAD;
   }

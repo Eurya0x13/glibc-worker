@@ -1,12 +1,16 @@
+#include <borrowed_carrier.h>
 #include <host_bridge.h>
 #include <loader_backend.h>
 #include <jni_vm_adapter.h>
 #include <jvm_adapter.h>
 #include <dlopen_backend.h>
 #include <signal_bootstrap.h>
+#include <errno.h>
 
 int main(void) {
-  if (gw_host_signal_bootstrap() || full_host_state() != GW_HOST_NEW) {
+  if (gw_borrowed_owner_start(NULL, NULL) != EINVAL ||
+      gw_borrowed_carrier_retire(NULL) != EINVAL ||
+      gw_host_signal_bootstrap() || full_host_state() != GW_HOST_NEW) {
     return 1;
   }
 

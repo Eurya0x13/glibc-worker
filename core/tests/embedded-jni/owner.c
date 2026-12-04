@@ -1,6 +1,6 @@
 #define _GNU_SOURCE
 #include "session.h"
-#include "borrowed-carrier-owner.h"
+#include "borrowed_carrier.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <linux/futex.h>
@@ -24,7 +24,6 @@ int owner_verify_fixed_tls(struct session *);
 
 /* Only this real GNU thread can use its dynamic loader and manage DTVs. */
 static void *mod;
-static struct gw_borrowed_carrier carrier;
 
 static _Noreturn void park_owner(void) {
   /* A failed owner keeps its mappings until the app exits. Android x86_64
@@ -143,25 +142,8 @@ static int open_module(struct session *p) {
   }
   count += TLS_MODELS;
 #endif
-  int err = gw_borrowed_carrier_admit(&carrier, p->physical, p->tid, modules,
-                                      count, 256 * 1024);
-  if (err) {
-    return err;
-  }
-
-  p->token = carrier.token;
-  p->logical = carrier.tp;
-  p->ticket = carrier.ticket;
-  p->errno_offset = carrier.errno_offset;
-  p->enter = carrier.enter;
-  p->leave = carrier.leave;
-  p->finish = carrier.finish;
-  p->detach = carrier.detach;
-  p->self = carrier.self;
-  p->guest_errno = carrier.errno_slot;
-  p->tcb_storage = (uintptr_t)carrier.storage;
-  p->tcb_storage_size = carrier.size;
-  return 0;
+  return gw_borrowed_carrier_admit(&p->carrier, p->physical, p->tid, modules,
+                                   count, 256 * 1024);
 }
 
 static int find_entry(struct session *p) {
@@ -179,15 +161,16 @@ static int find_entry(struct session *p) {
 }
 
 static int close_module(struct session *p) {
-  int (*reap)(void *, uint64_t) = carrier.reap;
+  const struct gw_borrowed_carrier retired = p->carrier;
   int err = EBUSY;
   for (int i = 0; i < 4000 && err == EBUSY; i++) {
-    err = gw_borrowed_carrier_release(&carrier);
+    err = gw_borrowed_carrier_release(&p->carrier);
     if (err == EBUSY) {
       usleep(1000);
     }
   }
-  if (!err && (reap(p->token, p->ticket) != ESRCH || dlclose(mod))) {
+  if (!err &&
+      (retired.reap(retired.token, retired.ticket) != ESRCH || dlclose(mod))) {
     err = EPROTO;
   }
 #ifdef GW_SNAPPY_OWNER

@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include "borrowed-carrier-owner.h"
+#include "borrowed_carrier.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <sys/mman.h>
@@ -8,11 +8,17 @@ int gw_borrowed_carrier_admit(struct gw_borrowed_carrier *carrier,
                               uintptr_t physical, int tid,
                               const size_t *modules, size_t count,
                               size_t stack_size) {
-  if (!physical || tid <= 0 || (count && !modules) || stack_size < 65536) {
+  if (!carrier || !physical || tid <= 0 || (count && !modules) ||
+      stack_size < 65536) {
     return EINVAL;
   }
   if (carrier->storage) {
     return EBUSY;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    if (!modules[i]) {
+      return EINVAL;
+    }
   }
 
   int (*alloc)(void *, size_t, void **, void **, void **) =
@@ -67,11 +73,14 @@ int gw_borrowed_carrier_admit(struct gw_borrowed_carrier *carrier,
 }
 
 int gw_borrowed_carrier_release(struct gw_borrowed_carrier *carrier) {
+  if (!carrier) {
+    return EINVAL;
+  }
   if (!carrier->storage) {
     return ESRCH;
   }
   if (carrier->token) {
-    if (!carrier->ticket) {
+    if (!carrier->ticket || !carrier->reap) {
       return EOWNERDEAD;
     }
     int error = carrier->reap(carrier->token, carrier->ticket);

@@ -31,11 +31,38 @@ using the matching domain runtime and `--carrier-compat`. The builder reads
 the ABI-specific TLS and lifetime fragments from [core's runtime sources](../../src/runtime/borrowed/).
 Use the paired GNU loader and libc from that build.
 
-The GNU owner admits and reclaims each [carrier](../../src/domain/borrowed-carrier-owner.h).
+## SDK lifecycle
+
+Include [borrowed_carrier.h](../../include/borrowed_carrier.h) and link
+`glibc_worker::core` into the Host. Compile
+`include/glibc-worker/core/internal/borrowed-carrier-owner.c` from the installed
+SDK into the GNU owner program with the GNU compiler and `-ldl`.
+
+1. Pass the paired loader, library search path and GNU owner program to
+   `gw_borrowed_owner_start`. Its return reports thread creation. Wait for
+   the application's owner-ready acknowledgement before sending work. Deploy
+   a verified program and dependency closure. GNU startup failures after
+   thread creation can end the process. The owner, loader and bootstrap stack
+   are process-resident after creation.
+2. On the GNU owner, `dlopen` the admitted images and gather their nonzero TLS
+   module IDs with `dlinfo(RTLD_DI_TLS_MODID)`. Call
+   `gw_borrowed_carrier_admit` with the carrier's hardware TP and Linux TID.
+   Publish the lease to the carrier after admission. Hold the images through
+   JNI calls, registered callbacks and pending signal dispatch. Balance
+   `enter` and `leave` on the carrier around Guest execution.
+3. Stop accepting new calls, retire registered callbacks and reap pending
+   signal dispatch. On the carrier, call `gw_borrowed_carrier_retire` to run
+   Guest destructors and detach its logical TP. A call in flight returns
+   `EBUSY`. On the GNU owner, call `gw_borrowed_carrier_release` after the
+   retirement acknowledgement. Close images only after their final lease and
+   all other pins have been released. The owner can then admit the same live
+   Host thread again with a new ticket. An uncertain teardown reported as
+   `EOWNERDEAD` requires retaining the resources and disposing of the process.
+
+The application owns synchronization, image policy and JNI registration.
 The [signal broker](../../src/domain/borrowed-signal-broker.h) binds the logical
-mask and dispatches signals on that carrier. [Native recovery](../../src/domain/borrowed-recovery.h)
+mask and dispatches signals on a carrier. [Native recovery](../../src/domain/borrowed-recovery.h)
 tracks saved targets while the JNI layer retires [managed resources](../../../android-jni/src/host/recovery-resources.h).
-The caller owns the Guest image and keeps it pinned while any of these references are live.
 
 ## Borrowed-carrier signal waits
 
@@ -105,6 +132,9 @@ The [native library catalog](../../tests/native-catalog/README.md) tests LZ4,
 Snappy, Zstd, SQLite and RocksDB inside a native Host process on both ABIs.
 That catalog uses a real GNU owner to exercise the release ELF files at the C
 boundary. The embedded suite exercises a live JVM `JNIEnv`.
+The catalog's `--carrier-lifecycle` case also executes LZ4 and Zstd release
+exports on the same borrowed Host thread over four admissions, checking GNU
+thread-key callbacks, concurrent close rejection, image unload and stale tickets.
 
 The ARM64 validation package ran Minecraft 1.20.1 Fabric with JRE 17 and the
 unmodified Snappy 1.1.10.12 DSO. It verified automatic `System.load`, an

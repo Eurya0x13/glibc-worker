@@ -18,7 +18,7 @@ recovery="$fixture/recovery"
 
 "$jdk/bin/javac" --release 11 -d "$out" "$recovery/RecoveryWindow.java"
 "${CC:-cc}" -std=gnu17 -O2 -Wall -Wextra -Werror -pthread \
-  -I"$jdk/include" -I"$jdk/include/linux" -I"$core/src/runtime" -I"$core/src/domain" \
+  -I"$jdk/include" -I"$jdk/include/linux" -I"$core/include" -I"$core/src/runtime" -I"$core/src/domain" \
   -I"$fixture" -I"$host_jni" "$host_jni/recovery-resources.c" \
   "$core/src/domain/borrowed-recovery.c" "$recovery/owner-recovery.c" "$recovery/managed-recovery.c" \
   "$recovery/managed-recovery-desktop.c" -ldl -o "$out/recover"
