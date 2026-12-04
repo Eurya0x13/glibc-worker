@@ -72,13 +72,24 @@ def build_fixtures(compiler, aliases, root, loader_name, stdcxx):
     return probe
 
 
-def exercise(package, helpers, runner, root):
+def exercise(package, helpers, runner, root, release_package):
     manifest = json.loads((package / "domain-runtime.json").read_text())
     abi = manifest["runtime"]["abi"]
+    aliases_manifest = manifest["glibc_aliases"]
+    stdcxx = aliases_manifest.get("libstdc++.so.6")
+    if release_package:
+        installed = manifest["runtime"]["libraries"]
+        required = {*installed, "libgcc_s.so.1", "libstdc++.so.6"}
+        if missing := required - aliases_manifest.keys():
+            raise SystemExit(
+                f"Missing release runtime aliases: {sorted(missing)}"
+            )
+        if not (package / "gconv/IBM1047.so").is_file():
+            raise SystemExit("Missing release gconv runtime")
     compiler = {"x86_64": "gcc", "arm64-v8a": "aarch64-linux-gnu-gcc"}[abi]
     loader_name = next(
         name
-        for name, image in manifest["glibc_aliases"].items()
+        for name, image in aliases_manifest.items()
         if image == "libguest_loader.so"
     )
     compat = root / "compat"
@@ -86,7 +97,12 @@ def exercise(package, helpers, runner, root):
     loader = compat / "libguest_loader.so"
     loader.chmod(0o755)
     aliases = compat / "glibc-libs"
-    stdcxx = manifest["glibc_aliases"].get("libstdc++.so.6")
+    environment = {
+        k: v for k, v in os.environ.items() if not k.startswith("LD_")
+    }
+    environment.pop("GCONV_PATH", None)
+    if release_package:
+        environment["GCONV_PATH"] = str(compat / "gconv")
     probe = build_fixtures(compiler, aliases, root, loader_name, stdcxx)
 
     run(
@@ -134,9 +150,7 @@ def exercise(package, helpers, runner, root):
             *([compat / stdcxx] if stdcxx else []),
             *([conflict] if conflict else []),
             cwd=root,
-            env={
-                k: v for k, v in os.environ.items() if not k.startswith("LD_")
-            },
+            env=environment,
         )
     print(
         f"{abi}: packaged and staged Guest aliases passed (libstdc++={bool(stdcxx)})"
@@ -147,9 +161,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--helpers", type=Path, required=True)
+    parser.add_argument("--release-package", action="store_true")
     parser.add_argument("--runner", nargs="+", default=[])
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="gw-runtime-aliases-") as directory:
         exercise(
-            args.package, args.helpers.resolve(), args.runner, Path(directory)
+            args.package,
+            args.helpers.resolve(),
+            args.runner,
+            Path(directory),
+            args.release_package,
         )

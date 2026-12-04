@@ -69,9 +69,8 @@ ABI 类型，因此模块卸载时仍可正常释放原生方法。
 `libguest_dl.so`。解包使用时，将 `compat/glibc-libs` 加入 `library_path`。移动制品时保留
 目录中的相对符号链接。
 
-`libgcc_s.so.1` 对应随包的 `libguest_unwind.so`。构建 SDK 时设定
-`GW_PACKAGE_LIBSTDCXX=1`，即可一并打包 `libguest_stdcpp.so` 和
-`libstdc++.so.6` 别名。
+`libgcc_s.so.1` 对应随包的 `libguest_unwind.so`。官方 SDK 归档也包含
+`libguest_stdcpp.so` 及其 `libstdc++.so.6` 别名。本地构建可使用相同设置。
 
 ```sh
 GW_PACKAGE_LIBSTDCXX=1 scripts/build-runtime.sh --module jvm-jni
@@ -81,6 +80,11 @@ GW_PACKAGE_LIBSTDCXX=1 scripts/build-runtime.sh --module jvm-jni
 `DT_NEEDED` 能否由随包库提供，GNU loader 在装载模组时检查所需的符号版本。
 启用 C++ 库并显式设置 `GW_DOMAIN_RUNTIME` 时，使用由当前 SDK 构建的运行时，
 以便 GNU loader 在依赖解析时校验自己的 SONAME 别名。
+
+归档包含匹配的 glibc 构建所安装的共享库，包括解析器、向量数学库、NSS 和兼容库。
+每种 ABI 的完整 SONAME 见 `glibc-libs.tsv`。`compat/gconv/` 包含匹配的字符转换模块
+和配置。使用这些模块时，完整部署该目录，并在第一次调用 `iconv_open` 前设置 Guest
+的 `GCONV_PATH`。
 
 打 APK 时，将匹配的 `libguest_*.so` 部署为安装时解包的原生库，并保持文件内容不变。
 将对应 ABI 的 `glibc-libs.tsv` 加入 assets。宿主启动运行时前，调用

@@ -190,12 +190,30 @@ static int read_dynamic(struct image *image, struct dynamic *dynamic) {
   return fail(image, GW_E_IMAGE, "ELF dynamic table has no terminator");
 }
 
-/* Match the complete SONAMEs shipped by the core domain runtime. The
+/* Match complete GNU ABI names supported by the core domain runtime. The
    unversioned bionic names, such as libdl.so, are not GNU markers. */
 static int is_glibc_soname(const char *name) {
   static const char *const sonames[] = {
-      "libc.so.6",       "libdl.so.2", "libm.so.6",
-      "libpthread.so.0", "librt.so.1", GW_LOADER_NAME,
+      "libc.so.6",
+      "libdl.so.2",
+      "libm.so.6",
+      "libpthread.so.0",
+      "librt.so.1",
+      "libmvec.so.1",
+      "libresolv.so.2",
+      "libutil.so.1",
+      "libanl.so.1",
+      "libBrokenLocale.so.1",
+      "libc_malloc_debug.so.0",
+      "libthread_db.so.1",
+      "libnss_compat.so.2",
+      "libnss_db.so.2",
+      "libnss_dns.so.2",
+      "libnss_files.so.2",
+      "libnss_hesiod.so.2",
+      "libnsl.so.1",
+      "libstdc++.so.6",
+      GW_LOADER_NAME,
   };
 
   for (size_t i = 0; i < sizeof sonames / sizeof sonames[0]; i++) {

@@ -14,6 +14,7 @@ from pathlib import Path
 UNWIND_IMAGE = "libguest_unwind.so"
 STDCXX_IMAGE = "libguest_stdcpp.so"
 STDCXX_SONAME = "libstdc++.so.6"
+SONAME = re.compile(r"(lib|ld-linux)[A-Za-z0-9_.+-]+\.so(\.[0-9]+)*")
 
 
 def read_dependencies(image, machine, soname):
@@ -66,6 +67,24 @@ def prepare_aliases(directory, aliases):
         stale_stdcxx.unlink()
 
 
+def publish_gconv(stage, output):
+    previous = stage / "gconv.previous"
+    destination = output / "gconv"
+    if destination.is_symlink() or (
+        destination.exists() and not destination.is_dir()
+    ):
+        raise ValueError(f"Expected a real gconv directory: {destination}")
+
+    if destination.is_dir():
+        destination.replace(previous)
+    try:
+        (stage / "gconv").replace(destination)
+    except OSError:
+        if previous.exists():
+            previous.replace(destination)
+        raise
+
+
 def package(runtime, output, abi, loader, unwind, stdcxx, service):
     base = json.loads((runtime / "manifest.json").read_text())
     if base.get("domain_abi") != 1 or base.get("abi") != abi:
@@ -84,6 +103,23 @@ def package(runtime, output, abi, loader, unwind, stdcxx, service):
     if stdcxx:
         images[STDCXX_IMAGE] = (stdcxx, STDCXX_SONAME)
 
+    installed = base.get("libraries", {})
+    packaged = {soname for _, soname in images.values()}
+    for soname, expected in installed.items():
+        if not SONAME.fullmatch(soname):
+            raise ValueError(f"Invalid installed glibc SONAME: {soname}")
+        source = runtime / soname
+        if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
+            raise ValueError(
+                f"Installed glibc image does not match manifest: {source}"
+            )
+        if soname not in packaged:
+            name = re.sub(r"[^a-z0-9]", "_", soname.lower())
+            image = f"libguest_{name}.so"
+            if image in images:
+                raise ValueError(f"Guest package filename collision: {image}")
+            images[image] = (source, soname)
+
     aliases = {}
     dependencies = {}
     for image, (source, soname) in images.items():
@@ -92,8 +128,8 @@ def package(runtime, output, abi, loader, unwind, stdcxx, service):
             raise ValueError(f"Conflicting Guest SONAME: {soname}")
         aliases[soname] = image
 
-    for image in (UNWIND_IMAGE, STDCXX_IMAGE):
-        missing = dependencies.get(image, set()) - aliases.keys()
+    for image, needed in dependencies.items():
+        missing = needed - aliases.keys()
         if missing:
             raise ValueError(
                 f"Missing Guest dependencies for {image}: {sorted(missing)}"
@@ -116,6 +152,15 @@ def package(runtime, output, abi, loader, unwind, stdcxx, service):
             sha256[image] = hashlib.sha256(
                 (stage / image).read_bytes()
             ).hexdigest()
+
+        gconv = runtime / "gconv"
+        if installed:
+            shutil.copytree(gconv, stage / "gconv")
+            for path in sorted((stage / "gconv").rglob("*")):
+                if path.is_file():
+                    sha256[str(path.relative_to(stage))] = hashlib.sha256(
+                        path.read_bytes()
+                    ).hexdigest()
 
         manifest = {
             "version": 1,
@@ -141,6 +186,8 @@ def package(runtime, output, abi, loader, unwind, stdcxx, service):
             (stage / image).replace(output / image)
         if not stdcxx:
             stale_image.unlink(missing_ok=True)
+        if installed:
+            publish_gconv(stage, output)
 
         for name in ("glibc-libs.tsv", "domain-runtime.json"):
             (stage / name).replace(output / name)

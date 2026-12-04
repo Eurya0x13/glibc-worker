@@ -99,9 +99,9 @@ ABI names and their packaged files. For example, `libdl.so.2` maps to
 unpacked compatibility package. Keep its relative symlinks when relocating
 the package.
 
-`libgcc_s.so.1` maps to the bundled `libguest_unwind.so`. Set
-`GW_PACKAGE_LIBSTDCXX=1` when building the SDK to also include
-`libguest_stdcpp.so` with the `libstdc++.so.6` alias.
+`libgcc_s.so.1` maps to the bundled `libguest_unwind.so`. Official SDK
+archives also include `libguest_stdcpp.so` with the `libstdc++.so.6` alias.
+Use the same setting when building a local package.
 
 ```sh
 GW_PACKAGE_LIBSTDCXX=1 scripts/build-runtime.sh --module jvm-jni
@@ -112,6 +112,13 @@ ABI. Packaging checks their `DT_NEEDED` entries against the bundled libraries,
 and the GNU loader checks required symbol versions when loading a module.
 If you set `GW_DOMAIN_RUNTIME` when packaging the C++ library, use a runtime
 built from this SDK so the loader can verify its own SONAME as a dependency.
+
+The archive includes the shared libraries installed by the matching glibc
+build, including the resolver, vector math, NSS and compatibility libraries.
+Read `glibc-libs.tsv` for the exact SONAMEs for an ABI. The `compat/gconv/`
+directory contains the matching character conversion modules and configuration.
+To use those modules, deploy that directory intact and set the Guest
+`GCONV_PATH` before the first `iconv_open`.
 
 For an APK, deploy the matching `libguest_*.so` files as installed native
 libraries and keep their bytes unchanged during packaging. Include the

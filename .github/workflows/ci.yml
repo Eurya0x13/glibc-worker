@@ -148,7 +148,7 @@ jobs:
         run: |
           packages=(bison gawk texinfo)
           if [[ "$GW_ABI" == arm64-v8a ]]; then
-            packages+=(gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross)
+            packages+=(gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user)
           else
             packages+=(clang libclang-rt-dev libffi-dev pkg-config)
           fi
@@ -167,6 +167,8 @@ jobs:
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.16.0" >> "$GITHUB_PATH"
       - name: Build Android SDK and runtime
         id: runtime-build
+        env:
+          GW_PACKAGE_LIBSTDCXX: '1'
         run: scripts/build-runtime.sh --module jvm-jni
       - name: Check relocated SDK and package outputs
         run: |
@@ -177,6 +179,13 @@ jobs:
             --android-jni-prefix "android-jni/build/$GW_ABI/install" \
             --jvm-jni-prefix "$jvm_build/install" --output "$jvm_build/ci-sdk"
           (cd "$jvm_build/compat" && sha256sum --check SHA256SUMS)
+          package="$jvm_build/compat"
+          runner=()
+          if [[ "$GW_ABI" == arm64-v8a ]]; then
+            runner=(--runner qemu-aarch64)
+          fi
+          python3 android-jni/tests/runtime-aliases.py --package "$package" \
+            --helpers "$package/glibc-bridge-helpers.jar" --release-package "${runner[@]}"
 
           stage="$RUNNER_TEMP/glibc-worker-$GW_ABI"
           archive="glibc-worker-android-$GW_ABI.tar.gz"
@@ -232,17 +241,14 @@ jobs:
             python3 "android-jni/tests/$suite.py" || failed=1
           done
           exit "$failed"
-      - name: Test GNU runtime and packaged SONAME aliases on Linux
+      - name: Test GNU runtime on Linux
         if: ${{ !cancelled() && steps.linux-runtime.outcome == 'success' }}
         run: |
           failed=0
-          package="jvm-jni/build/$GW_ABI/compat"
           python3 core/tests/guest_async.py --runtime "$GW_TEST_DOMAIN_RUNTIME" \
             --notification 55 || failed=1
           python3 android-jni/tests/guest_signal_unwind.py \
             --runtime "$GW_TEST_DOMAIN_RUNTIME" || failed=1
-          python3 android-jni/tests/runtime-aliases.py --package "$package" \
-            --helpers "$package/glibc-bridge-helpers.jar" || failed=1
           exit "$failed"
       - name: Test same-thread JNI on Linux
         if: ${{ !cancelled() && steps.linux-runtime.outcome == 'success' }}
@@ -323,6 +329,7 @@ jobs:
           path: |
             core/build/domain-runtime/${{ matrix.abi }}/*/configure.log
             core/build/domain-runtime/${{ matrix.abi }}/*/build.log
+            core/build/domain-runtime/${{ matrix.abi }}/*/install.log
             core/build/ci-borrowed-carrier/*.log
             jvm-jni/build/${{ matrix.abi }}/ci-sdk/build.log
           if-no-files-found: ignore

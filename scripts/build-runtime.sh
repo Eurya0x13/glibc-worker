@@ -126,7 +126,11 @@ printf '%s\n' "abi=$GW_ABI" "projects=$module" "contexts=$contexts" \
   "futex_wake_filter=$wake_filter" "rpc_ready_poll=$ready_poll" >"$out/build.properties"
 (
   cd "$out"
-  find . -maxdepth 2 -type f \( -name '*.so' -o -name '*.a' -o -name '*.jar' \) \
+  find . -maxdepth 2 -type f ! -path './gconv/*' \
+    \( -name '*.so' -o -name '*.a' -o -name '*.jar' \) \
     -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS
+  if [[ -d gconv ]]; then
+    find gconv -type f -print0 | sort -z | xargs -0 sha256sum >>SHA256SUMS
+  fi
 )
 echo "Projects built: $module -> $out"

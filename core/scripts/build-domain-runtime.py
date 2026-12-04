@@ -4,9 +4,11 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from context_mask import patch_context_masks
 from wait_mask import patch_wait_masks
@@ -69,6 +71,7 @@ root = core / "work" / f"same-thread-{args.abi}-{key}"
 src, obj = root / "src", root / "obj"
 runtime = core / "build/domain-runtime" / args.abi / key
 runtime.mkdir(parents=True, exist_ok=True)
+guest_prefix = "/data/data/com.termux/files/usr/glibc"
 
 
 def replace(path, old, new):
@@ -76,6 +79,57 @@ def replace(path, old, new):
     if text.count(old) != 1:
         raise SystemExit(f"Patch context mismatch: {path}")
     path.write_text(text.replace(old, new))
+
+
+def install_shared_libraries(log):
+    # Use glibc's install rules to select ABI libraries and their real names.
+    # Build directories also contain internal link objects and test images.
+    with tempfile.TemporaryDirectory(dir=runtime) as directory:
+        install_root = Path(directory)
+        subprocess.run(
+            [
+                "make",
+                "-C",
+                str(obj),
+                f"-j{args.jobs}",
+                "install",
+                f"install_root={install_root}",
+            ],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=True,
+        )
+
+        libdir = install_root / guest_prefix.lstrip("/") / "lib"
+        libraries = {}
+        for image in sorted(libdir.glob("*.so*")):
+            if image.is_symlink() or not image.is_file():
+                continue
+            with image.open("rb") as stream:
+                if stream.read(4) != b"\x7fELF":
+                    continue  # Development linker script.
+            dynamic = subprocess.check_output(
+                ["readelf", "-Wd", image],
+                text=True,
+                env={**os.environ, "LC_ALL": "C"},
+            )
+            match = re.search(r"\(SONAME\).*?\[([^\]]+)\]", dynamic)
+            if not match:
+                raise SystemExit(
+                    f"Installed glibc DSO without DT_SONAME: {image}"
+                )
+            name = match[1]
+            if not re.fullmatch(
+                r"(lib|ld-linux)[A-Za-z0-9_.+-]+\.so(\.[0-9]+)*", name
+            ):
+                raise SystemExit(f"Unexpected glibc SONAME: {name}")
+            if name in libraries:
+                raise SystemExit(f"Duplicate glibc SONAME: {name}")
+            libraries[name] = hashlib.sha256(image.read_bytes()).hexdigest()
+            shutil.copyfile(image, runtime / name)
+
+        shutil.copytree(libdir / "gconv", runtime / "gconv", dirs_exist_ok=True)
+        return libraries
 
 
 patch_command = [
@@ -334,8 +388,8 @@ if not (obj / "Makefile").exists():
         "--build="
         + subprocess.check_output(["gcc", "-dumpmachine"], text=True).strip(),
         "--host=" + target["gnu_triplet"],
-        "--prefix=/data/data/com.termux/files/usr/glibc",
-        "--libdir=/data/data/com.termux/files/usr/glibc/lib",
+        "--prefix=" + guest_prefix,
+        "--libdir=" + guest_prefix + "/lib",
         "--enable-bind-now",
         "--disable-multi-arch",
         "--disable-nscd",
@@ -362,15 +416,26 @@ with (runtime / "build.log").open("w") as log:
         stderr=subprocess.STDOUT,
         check=True,
     )
-for origin, name in [
-    ("elf/ld.so", target["loader"]),
-    ("libc.so", "libc.so.6"),
-    ("math/libm.so", "libm.so.6"),
-    ("nptl/libpthread.so", "libpthread.so.0"),
-    ("dlfcn/libdl.so", "libdl.so.2"),
-    ("rt/librt.so", "librt.so.1"),
-]:
-    shutil.copyfile(obj / origin, runtime / name)
+with (runtime / "install.log").open("w") as log:
+    libraries = install_shared_libraries(log)
+
+required = {
+    target["loader"],
+    "libc.so.6",
+    "libm.so.6",
+    "libpthread.so.0",
+    "libdl.so.2",
+    "librt.so.1",
+    "libresolv.so.2",
+    "libmvec.so.1",
+    "libanl.so.1",
+    "libutil.so.1",
+}
+if missing := required - libraries.keys():
+    raise SystemExit(
+        f"Missing installed glibc runtime libraries: {sorted(missing)}"
+    )
+
 (runtime / "build-root.txt").write_text(str(root) + "\n")
 (runtime / "manifest.json").write_text(
     json.dumps(
@@ -379,6 +444,7 @@ for origin, name in [
             "abi": args.abi,
             "key": key,
             "domain_abi": 1,
+            "libraries": libraries,
             "capabilities": [
                 "adopted-carriers",
                 "mmap-backed-embedded-heap",
