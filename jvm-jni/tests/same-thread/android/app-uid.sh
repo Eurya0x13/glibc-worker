@@ -57,6 +57,10 @@ if [ "$fixture" = smoke ]; then
     fi
   else
     export GW_BOOTSTRAP_SIGNAL_PRESSURE=1
+    if [ -f "$native/libdomain_soname_guest.so" ]; then
+      ln -s "$native/libguest_dl.so" "$guest/libdl.so.2"
+      export GW_SYSTEM_SONAME_DIR="$native"
+    fi
   fi
   export GW_SYSTEM_JAR="$stage/system-fixture.jar"
   export GW_SYSTEM_IMAGE="$native/libdomain_system_load.so"

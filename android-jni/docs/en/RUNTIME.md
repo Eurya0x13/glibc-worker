@@ -128,6 +128,13 @@ path. For a path-based open, use an existing alias entry, such as
 names. App-supplied dependencies use the normal GNU search rules in the
 directories and RUNPATHs supplied by the embedder or the dependency.
 
+The Android x86_64 smoke suite starts HotSpot under the installed test APK's
+application UID. It uses `System.load` on a DSO with only `libdl.so.2` in
+`DT_NEEDED` and checks that the cold load maps the packaged `libguest_dl.so`.
+The control DSO depends only on bionic `libdl.so` and records zero Guest
+loads. Both fixtures use unversioned dependencies.
+[Smoke runner](../../../jvm-jni/tests/smoke/run.sh)
+
 When resolving `DT_NEEDED` for a Guest DSO with a RUNPATH or an applicable
 RPATH, the bundled loader checks the configured search paths in GNU order before
 reusing an already loaded dependency by name. If the search selects a different

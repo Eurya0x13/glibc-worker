@@ -102,6 +102,15 @@ else:
                 payload[native / ("system-" + item + ".so")] = (
                     "libdomain_system_" + item + ".so"
                 )
+            if manifest.get("soname_pair"):
+                payload.update(
+                    {
+                        runtime / "libdl.so.2": "libguest_dl.so",
+                        native / "soname-guest.so": "libdomain_soname_guest.so",
+                        native
+                        / "soname-bionic.so": "libdomain_soname_bionic.so",
+                    }
+                )
         for path, name in payload.items():
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             if manifest["sha256"].get(str(path)) != digest:
@@ -219,6 +228,17 @@ if args.system_load:
     rows = records("SYSTEM_LOAD_RESULT")
     life = records("SYSTEM_LOAD_LIFECYCLE")
     jvm = records("JVM_ARTIFACT")
+    soname = records("SONAME_ROUTES")
+    if manifest.get("soname_pair") and soname != [
+        {
+            "cold_guest": True,
+            "guest_loads": 1,
+            "bionic_guest_loads": 0,
+            "returned": 42,
+        }
+    ]:
+        raise SystemExit(f"Cold SONAME routing evidence missing: {evidence}")
+
     if (
         [row["stage"] for row in bootstrap]
         != ["before-vm", "after-vm", "after-guest-jni"]
@@ -280,6 +300,8 @@ if args.system_load:
         "jre": profile["id"],
         "apk_sha256": apk_sha256,
     }
+    if soname:
+        result["soname_routes"] = soname[0]
     (evidence / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
     raise SystemExit(0)

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -167,7 +168,7 @@ if android:
         harness / "jre_layout_spike.c",
         harness / "jre_exec_compat.c",
     ]
-    host_flags += ["-fno-emulated-tls", "-I" + str(harness)]
+    host_flags += ["-fno-emulated-tls", "-I" + str(harness), "-llog"]
 if args.system_load:
     flags += [
         "-DGW_EXPERIMENT_SYSTEM_LOAD",
@@ -253,6 +254,7 @@ compile(
     ["-shared", "-I" + str(out / "conformance")],
 )
 dependency_fixtures = []
+soname_pair = args.system_load and android and not arm
 if args.system_load:
     # Use the measured optimization level for the native workload in both DSOs.
     compile(
@@ -323,6 +325,40 @@ if args.system_load:
             ],
         )
         dependency_fixtures.append(image)
+
+if soname_pair:
+    dl_provider = args.runtime.resolve() / "libdl.so.2"
+    consumer = jvm / "soname-fixture.c"
+    dependency_fixtures.extend([dl_provider, consumer])
+    for label, cc, library, needed in (
+        ("guest", guest_cc, str(dl_provider), "libdl.so.2"),
+        ("bionic", host_cc, "-ldl", "libdl.so"),
+    ):
+        image = out / f"soname-{label}.so"
+        command = [
+            cc,
+            "-O2",
+            "-shared",
+            "-fPIC",
+            "-nostdlib",
+            "-I" + str(jni),
+            str(consumer),
+            "-Wl,-z,defs,--no-as-needed",
+            library,
+            "-o",
+            str(image),
+        ]
+        commands.append(command)
+        subprocess.run(command, check=True)
+
+        dynamic = subprocess.check_output(["readelf", "-dW", image], text=True)
+        if (
+            re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", dynamic) != [needed]
+            or "(VERNEED)" in dynamic
+        ):
+            raise ValueError(f"Expected only unversioned {needed} in {image}")
+        dependency_fixtures.append(image)
+
 unwind = Path(
     subprocess.check_output(
         [guest_cc, "-print-file-name=libgcc_s.so.1"], text=True
@@ -451,6 +487,7 @@ if android:
 manifest = {
     "signal_bootstrap": True,
     "system_load": args.system_load,
+    "soname_pair": soname_pair,
     "abi": args.abi,
     "host_libc": "bionic" if android else "glibc",
     "default_backend": "domain",

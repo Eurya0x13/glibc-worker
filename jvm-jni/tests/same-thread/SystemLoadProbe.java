@@ -6,6 +6,8 @@ import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.stream.Stream;
 
 /** Real VM load/find/unload hooks over the production dual-libc bridge. */
 public final class SystemLoadProbe {
@@ -213,6 +215,48 @@ public final class SystemLoadProbe {
         + "\"conflict_orders\":2,\"shared_dependency\":true}");
   }
 
+  private static boolean hasMapping(Path image) throws Exception {
+    String path = image.toRealPath().toString();
+    try (Stream<String> maps = Files.lines(Paths.get("/proc/self/maps"))) {
+      return maps.anyMatch(line -> line.endsWith(" " + path));
+    }
+  }
+
+  private static WeakReference<ClassLoader> coldSonameLoad(String jar, Path image, Path provider)
+      throws Exception {
+    try (URLClassLoader owner = loader(jar, image.toString())) {
+      check(stats()[0] == 0 && !hasMapping(provider), "GNU libdl starts cold");
+      Class<?> fixture = loadFixture(owner, image);
+      check(stats()[0] == 1 && stats()[2] == 1 && hasMapping(provider),
+          "AUTO maps the installed GNU libdl provider");
+      check((Long) call(fixture, "echo", new Class<?>[] {long.class}, 35L) == 42,
+          "GNU SONAME-only JNI call");
+      return new WeakReference<>(owner);
+    }
+  }
+
+  private static void sonameRoutes(String jar, Path directory) throws Exception {
+    Path provider = directory.resolve("libguest_dl.so");
+    awaitUnload(coldSonameLoad(jar, directory.resolve("libdomain_soname_guest.so"), provider), 1);
+    check(!hasMapping(provider), "GNU libdl unmapped after Guest unload");
+
+    Path control = directory.resolve("libdomain_soname_bionic.so");
+    Path bionic = Paths.get("/system/lib64/libdl.so");
+    if (!Files.exists(bionic)) {
+      bionic = Paths.get("/apex/com.android.runtime/lib64/bionic/libdl.so");
+    }
+    int[] before = stats();
+    try (URLClassLoader owner = loader(jar, control.toString())) {
+      Class<?> fixture = loadFixture(owner, control);
+      check(hasMapping(control) && hasMapping(bionic), "bionic loaded the libdl.so control");
+      check((Long) call(fixture, "echo", new Class<?>[] {long.class}, 35L) == 42,
+          "bionic SONAME-only JNI call");
+      check(Arrays.equals(stats(), before) && !hasMapping(provider), "control bypasses Guest");
+    }
+    System.out.println("SONAME_ROUTES {\"cold_guest\":true,\"guest_loads\":1,"
+        + "\"bionic_guest_loads\":0,\"returned\":42}");
+  }
+
   public static int run(String jar, String image, String rejectedImage, String ordinary)
       throws Exception {
     if ("1".equals(System.getenv("GW_BENCH"))) {
@@ -226,6 +270,12 @@ public final class SystemLoadProbe {
           + ",\"loads\":" + state[0] + ",\"unloads\":" + state[1] + "}");
       return 1;
     }
+
+    String soname = System.getenv("GW_SYSTEM_SONAME_DIR");
+    if (soname != null) {
+      sonameRoutes(jar, Paths.get(soname));
+    }
+    int initialUnloads = stats()[1];
     try (URLClassLoader rejected = loader(jar, rejectedImage)) {
       Class<?> fixture = rejected.loadClass("SystemLoadFixture");
       boolean failed = false;
@@ -237,15 +287,16 @@ public final class SystemLoadProbe {
       check(failed && stats()[2] == 0 && stats()[5] == 1, "OnLoad rejection rollback");
     }
     for (int cycle = 0; cycle < 3; ++cycle) {
-      awaitUnload(cycle(jar, image, cycle == 1), cycle + 1);
+      awaitUnload(cycle(jar, image, cycle == 1), initialUnloads + cycle + 1);
     }
     if (!ordinary.isEmpty()) {
       checkOrdinaryLoad(jar, ordinary);
     }
     int[] result = stats();
-    check(result[1] == 3 && result[2] == 0 && result[3] == result[4], "balanced image lifecycle");
+    int unloads = result[1] - initialUnloads;
+    check(unloads == 3 && result[2] == 0 && result[3] == result[4], "balanced image lifecycle");
     System.out.println("SYSTEM_LOAD_RESULT {\"result\":\"PASS\",\"cycles\":3,\"checks\":" + checks
-        + ",\"unloads\":" + result[1] + ",\"active_modules\":" + result[2] + ",\"live_closures\":"
+        + ",\"unloads\":" + unloads + ",\"active_modules\":" + result[2] + ",\"live_closures\":"
         + result[6] + ",\"bionic_passthrough\":" + !ordinary.isEmpty() + "}");
     if ("1".equals(System.getenv("GW_SYSTEM_LOAD_REGRESSIONS"))) {
       loaderRegressions(jar, image);
