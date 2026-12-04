@@ -46,14 +46,15 @@ android-jni 的 Host 资源存储固定使用 Zig 0.16.0，构建机器必须提
   logcat。
 - 内嵌 JNI 矩阵在 Android API 36 x86_64 上运行 BambooJDK 8、17、21 和 25。
   各任务验证归档的 SHA256，并用同一轮构建产出的可迁移 SDK 打包测试应用。套件覆盖
-  Snappy 装载和卸载、Guest TLS、原生和 Java 执行期间的信号投递、Host 等待及跨域恢复。
+  Snappy 装载与卸载、Zstd 和 LZ4 的 JNI 重载、Guest TLS、原生和 Java 执行期间的信号投递、Host 等待及跨域恢复。
   报告按 JRE 上传。Android ARM64 可在真机运行同一套用例。[内嵌 JNI 套件](../../core/tests/embedded-jni/README.md)
 
 Android 构建任务交叉编译 arm64-v8a 和 x86_64，并验证 C/C++ 调用方能链接到迁移后的
 SDK。每个 `glibc-worker-android-<ABI>` 制品包含一份经过验证的归档，其中 `prefixes/`
 包含四个已安装的 CMake SDK，`compat/` 包含现有宿主所需的兼容运行时。制品附带归档的
-SHA256 校验文件和源码提交记录，运行时带有自己的构建属性和校验文件。可从对应的工作流
-运行页面下载。
+SHA256 校验文件和源码提交记录，运行时带有自己的构建属性和校验文件。正式版本发布
+对应提交在 `main` 上通过 CI 的两种 ABI 归档。解包前，请用所选 ABI 的 `.sha256`
+文件校验归档。[GitHub Releases](https://github.com/Eurya0x13/glibc-worker/releases)
 
 ## 清理生成缓存
 

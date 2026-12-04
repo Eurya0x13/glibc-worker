@@ -50,16 +50,19 @@ with the required static JNI target. See the [bootstrap guide](../../core/docs/e
 - The embedded JNI matrix runs BambooJDK 8, 17, 21 and 25 on Android API 36
   x86_64. Each job verifies the JRE archive digest and builds the test app from
   the relocated SDK produced in the same run. The suite checks Snappy loading
-  and unloading, Guest TLS, native and Java signal delivery, Host waits and
-  cross-domain restoration. The runner uploads reports per JRE. Android ARM64
-  execution uses the same fixture on a device. [Embedded JNI suite](../../core/tests/embedded-jni/README.md)
+  and unloading, Zstd and LZ4 JNI reload, Guest TLS, native and Java signal
+  delivery, Host waits and cross-domain restoration. The runner uploads
+  reports per JRE. Android ARM64 execution uses the same fixture on a device.
+  [Embedded JNI suite](../../core/tests/embedded-jni/README.md)
 
 The Android build jobs cross-compile arm64-v8a and x86_64 and link relocated
 C/C++ SDK consumers. Each `glibc-worker-android-<ABI>` artifact contains a
 checked archive with the four installed CMake SDKs under `prefixes/` and the
 legacy runtime package under `compat/`. The archive has a separate SHA256 file
 and source commit record. The runtime carries its own build properties and
-checksums. Download these artifacts from the corresponding workflow run.
+checksums. Tagged releases publish both ABI archives from the successful
+`main` CI run for the tagged commit. Verify the `.sha256` file for your ABI
+before extracting the archive. [GitHub Releases](https://github.com/Eurya0x13/glibc-worker/releases)
 
 ## Cleaning generated caches
 
