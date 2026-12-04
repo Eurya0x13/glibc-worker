@@ -19,6 +19,12 @@ AUTO 在 `DT_NEEDED` 精确匹配随包发布的 glibc SONAME，或 ELF 元数�
 `libm.so.6`、`libpthread.so.0`、`librt.so.1` 和目标架构的 GNU loader SONAME。
 仅依赖 `libdl.so.2` 即可分流到 Guest；单独的 `libdl.so` 不构成 GNU 标记。
 
+AUTO 只检查本次请求打开的 ELF。例如，入口 DSO 只导入 `libhelper.so`，且自身没有
+GNU 符号版本要求时，即使该辅助库导入 GNU 的 `libm.so.6`，入口也会返回
+`GW_PASS`。直接打开这个辅助库会选中 Guest。辅助库的 Android 构建若只导入
+`libm.so` 并使用 Android 符号版本，则返回 `GW_PASS`。C 调用者若已确认入口的 GNU
+ABI，可以用 `GW_OPEN_GUEST` 打开入口，再由 Guest loader 解析其依赖。JVM 适配器使用 AUTO。
+
 显式 GUEST 需要调用者确认 ABI。GW_PASS 允许原平台继续；GW_ERROR 不得交给 bionic
 重试。已经退休的 Guest tag 仍由 owns_handle 识别，避免错误 fallback。
 
@@ -54,3 +60,21 @@ python3 tests/elf_route.py --libraries /path/to/test-dsos \
 ```
 
 目标 ARM64 输入需设置 `GW_ABI=arm64-v8a`，分类器在桌面 ASan/UBSan 下只解析元数据。真实 Guest 执行与生命周期由集成宿主验证。
+
+### 可选的 Linux 双 libc 测试
+
+从仓库根目录运行。将 `CORE_CMAKE_DIR` 设为目标架构安装后存放 `GlibcWorkerCoreConfig.cmake` 的目录。指定 `GW_ROUTE_TEST_LOADER` 即启用此项测试，装载器所在目录须包含配套的 `libc.so.6` 和 `libm.so.6`。
+
+```sh
+runtime=$(python3 core/scripts/build-domain-runtime.py --abi x86_64)
+out=bionic-dlopen/build/route-runtime
+cmake -S bionic-dlopen -B "$out" -DBUILD_TESTING=ON \
+  -DGlibcWorkerCore_DIR="$CORE_CMAKE_DIR" \
+  -DGW_ROUTE_TEST_LOADER="$runtime/ld-linux-x86-64.so.2"
+cmake --build "$out" --target route_runtime_host
+ctest --test-dir "$out" --no-tests=error -R '^explicit_guest_dependency_runtime$' --output-on-failure
+```
+
+这项测试已在 x86_64 Linux 原生环境和 QEMU 用户态的 AArch64 GNU/Linux 通过。复现后者时，使用单独的 Linux AArch64 交叉构建目录及对应架构的 core 安装，改用 `--abi arm64-v8a`、`ld-linux-aarch64.so.1`，并设置 `CMAKE_CROSSCOMPILING_EMULATOR='qemu-aarch64;-L;/usr/aarch64-linux-gnu'`。GNU sysroot 路径需与交叉工具链一致。
+
+无 GNU 标记的入口在 AUTO 下返回 `GW_PASS`，随后由平台装载器持续持有。测试对同一个文件运行四轮显式 `GW_OPEN_GUEST`，通过独立 GNU 装载器打开，按设备号和 inode 核对入口、辅助库和 `cos` 的提供者，调用函数后关闭三个 Guest 映像。每一轮都验证旧句柄失效而 Host 入口仍可调用。这一项覆盖单个 Linux 进程内通过测试 transport 使用公开 C 接口的行为。Android VM 和启动器接入另有测试。

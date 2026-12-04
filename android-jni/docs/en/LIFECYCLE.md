@@ -55,7 +55,10 @@ Do not fake safe reclamation through pthread_cancel, killing one Guest thread, l
 
 The embedder chooses deadlines, diagnostics and process disposal. The project sets no universal mod timeout and never automatically kills the app. Supervision cannot depend on a blocked call returning; use another process if disposal must remain possible after a process-wide stall.
 
-An optional deployment is launcher/supervisor → game execution process, the latter hosting bionic, JRE and glibc-worker. JNI still bridges in-process; the control channel handles startup/status/exit only. This is not a new Android service or JNI RPC implementation.
+On Android, the launcher can keep the UI and `:game` as distinct Activity
+processes. ART, HotSpot and the GNU Guest belong to the local game process.
+See [borrowed-carrier integration](../../../core/docs/en/BORROWED_CARRIER.md)
+for the ARM64 validation and its deployment scope.
 
 Runtime and modules provide no memory/crash isolation. Corruption, fatal signals, exit and process-wide resource conflicts can affect the entire process.
 

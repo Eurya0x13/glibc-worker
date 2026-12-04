@@ -36,19 +36,12 @@ Planned work is tracked in the [project TODO](TODO.md).
 
 ## Same-thread domains
 
-Prepare [Host signal routing](../../core/docs/en/SIGNAL_BOOTSTRAP.md) in the native executable before
-loading the VM. Launchers maintain their JVM integration.
+For native Host startup, install [signal routing](../../core/docs/en/SIGNAL_BOOTSTRAP.md)
+before loading a VM. For a launcher that already runs ART in the game process,
+see [ARM64 borrowed carriers](../../core/docs/en/BORROWED_CARRIER.md).
 
-Core maintains context switching, adoption patches and signal routing. The
-`runtime_bridge.h` startup API in android-jni uses same-thread execution. Each project keeps its same-thread fixtures under
-`tests/same-thread/`, generated outputs under `build/tests/`, and reviewed
-historical captures under `tests/results/`. See
-[domain and signal boundaries](../../core/docs/en/DOMAINS.md) and
-[runtime integration](../../android-jni/docs/en/RUNTIME.md).
-
-The [measurement guide](../../jvm-jni/docs/en/PERFORMANCE.md) describes the fixed
-workloads and calculation methods. The
-[1–2 MiB cache results](../../android-jni/tests/results/same-thread/array-cache/README.md)
-cover array copying and allocator page return. The
-[array-copy contract](../../android-jni/docs/en/ARRAY_COPY_CACHE.md) describes caller
-obligations. Results apply to the pinned ART, JRE and mod artifacts tested.
+Core owns domain switching, adoption and signal routing. The public JNI
+runtime uses the [same-thread startup contract](../../android-jni/docs/en/RUNTIME.md).
+Tests live under each project's `tests/`; keep generated results under
+ignored project build directories. See the [measurement guide](../../jvm-jni/docs/en/PERFORMANCE.md)
+and [array-copy contract](../../android-jni/docs/en/ARRAY_COPY_CACHE.md).

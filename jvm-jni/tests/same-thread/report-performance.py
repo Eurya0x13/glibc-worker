@@ -39,7 +39,7 @@ for r in runs:
         text = file.read()
     if (
         'SYSTEM_BENCH_RESULT {"result":"PASS"' not in text
-        or "APP_DOMAIN_EXIT=0" not in text
+        or r.get("exit_status") != 0
     ):
         parser.error(f"Missing successful raw evidence: {path}")
 

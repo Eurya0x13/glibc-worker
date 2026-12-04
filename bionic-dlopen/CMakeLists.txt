@@ -23,7 +23,44 @@ include(CTest)
 if(BUILD_TESTING)
   add_executable(loader_contract tests/loader_contract.c)
   target_link_libraries(loader_contract PRIVATE dlopen)
+  target_compile_options(loader_contract PRIVATE -UNDEBUG)
   add_test(NAME loader_contract COMMAND loader_contract)
+
+  # The entry imports only the helper, whose own libm dependency has the
+  # target platform's real SONAME and symbol versions.
+  add_library(route_helper SHARED tests/route/helper.c)
+  target_link_options(route_helper PRIVATE -nostdlib LINKER:--as-needed LINKER:-z,defs)
+  target_link_libraries(route_helper PRIVATE m)
+  add_library(route_entry SHARED tests/route/entry.c)
+  target_link_options(route_entry PRIVATE -nostdlib LINKER:--as-needed LINKER:-z,defs)
+  target_link_libraries(route_entry PRIVATE route_helper)
+  add_dependencies(loader_contract route_entry)
+  if(ANDROID)
+    set(route_platform bionic)
+  else()
+    set(route_platform gnu)
+  endif()
+  add_test(NAME indirect_dependency_route COMMAND loader_contract ${route_platform}
+    $<TARGET_FILE:route_entry> $<TARGET_FILE:route_helper>)
+
+  set(GW_ROUTE_TEST_LOADER "" CACHE FILEPATH "GNU ld.so for the Linux dual-libc route regression")
+  if(GW_ROUTE_TEST_LOADER AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    get_filename_component(route_runtime "${GW_ROUTE_TEST_LOADER}" DIRECTORY)
+    add_executable(route_runtime_guest tests/route/runtime_guest.c)
+    target_link_libraries(route_runtime_guest PRIVATE glibc_worker::core ${CMAKE_DL_LIBS})
+    add_executable(route_runtime_host tests/route/runtime_host.c)
+    target_link_libraries(route_runtime_host PRIVATE dlopen glibc_worker::domains ${CMAKE_DL_LIBS})
+    foreach(target route_runtime_guest route_runtime_host)
+      target_compile_options(${target} PRIVATE -UNDEBUG)
+    endforeach()
+    add_dependencies(route_runtime_host route_runtime_guest route_entry)
+    add_test(NAME explicit_guest_dependency_runtime COMMAND route_runtime_host
+      "${GW_ROUTE_TEST_LOADER}" "${route_runtime}:$<TARGET_FILE_DIR:route_helper>"
+      $<TARGET_FILE:route_runtime_guest> $<TARGET_FILE:route_entry> $<TARGET_FILE:route_helper>
+      "${route_runtime}/libm.so.6" "${route_runtime}/libc.so.6")
+    set_tests_properties(explicit_guest_dependency_runtime PROPERTIES TIMEOUT 15 SKIP_RETURN_CODE 77)
+  endif()
+
   add_executable(execution_scopes tests/execution_scopes.c)
   target_link_libraries(execution_scopes PRIVATE dlopen)
   add_test(NAME execution_scopes COMMAND execution_scopes)

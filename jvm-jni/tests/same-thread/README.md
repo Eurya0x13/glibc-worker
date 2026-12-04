@@ -2,7 +2,7 @@
 
 本测试复用 [core 的收养夹具](../../../core/tests/same-thread/README.md)，在 Host 域启动真实 HotSpot，验证同线程 Guest 调用、信号和线程生命周期。Java/native 入口与 APK 由测试脚本构建。
 
-生产 Guest `JavaVM/JNIEnv` 代理表和交替 A/B 由 [android-jni 同线程测试](../../../android-jni/tests/same-thread/README.md) 覆盖。它复用这里的 `vm-start.c` 和 APK supervisor。`android.py --jni-domain` 选择 JNI 测试的结构化校验规则。
+生产 Guest `JavaVM/JNIEnv` 代理表和交替 A/B 由 [android-jni 同线程测试](../../../android-jni/tests/same-thread/README.md) 覆盖。它复用这里的 `vm-start.c` 和 应用 UID 运行器。`android.py --jni-domain` 选择 JNI 测试的结构化校验规则。
 
 ## 执行路径和断言
 
@@ -75,10 +75,9 @@ python3 jvm-jni/tests/same-thread/android.py \
   --gradle "$GRADLE" --sdk "$ANDROID_HOME" --serial "$ANDROID_SERIAL"
 ```
 
-APK 包名为 `dev.glibc.worker.domains.bootstrap`。Activity 按显式选定的制品布局
-部署 JRE，通过 linker64 启动应用 UID 下的原生子进程。HotSpot、bionic 和 glibc
-位于该子进程，ART 位于 Activity 所在的父进程。测试限时 120 秒，报告记录
-子进程退出状态。
+APK 包名为 `dev.glibc.worker.domains.bootstrap`。运行器用 `run-as`
+按选定的制品布局部署 JRE，再执行承载 bionic、HotSpot 和 glibc 的原生程序。
+运行器直接收集 stdout、stderr 和退出状态。超时时结束本次原生用例。
 
 输出位于本项目 `build/tests/same-thread/`：`linux/`、`android/` 保存构建 manifest、stdout/stderr 和成功 summary；`hotspot-<ABI>-evidence/` 保存应用报告和 APK 哈希。失败时清除上一轮成功摘要。
 
@@ -88,7 +87,7 @@ APK 包名为 `dev.glibc.worker.domains.bootstrap`。Activity 按显式选定的
 
 生产 JNI 夹具使用稳定分页的信号登记表，线程退出后复用记录，页保留到进程退出。Host 在上下文创建/析构时登记和撤销；Guest NPTL 在线程入口和 TLS 析构后调用不依赖 Host TLS 的登记钩子。Guest 自建线程继续原反向 JNI 路径；它们收到需要 Host 处理的信号会明确终止隔离进程，不能假装存在对应的 Host TLS。上述八载体基础夹具仍保留自己的固定测试参数。
 
-Android exec 子进程复用 `jre_exec_compat.c`，在启动旧 HotSpot 前关闭其不支持的堆指针标记；仅设置应用 manifest 不能覆盖 exec。该兼容设置不修改 Activity 的 ART 进程。
+Android 原生夹具在旧 HotSpot 启动前用 `jre_exec_compat.c` 关闭堆指针标记。
 
 ## Production System.load integration
 

@@ -51,7 +51,6 @@ Host 来源的上下文在收养成功后从预留转为运行。载体释放域
 
 - `python3 android-jni/tests/context_pages.py`：ASan/UBSan 的并发领取、稳定地址、96 层帧、页分配失败与恢复。
 - 同一入口加 `--baseline-ref COMMIT`：固定夹具、C `-O1`，16/256/1024/4096 历史容量下各 1 轮预热和 10 轮测量，十对平衡 A/B，每个容量新进程。`--android-ndk PATH --ffi-include PATH --device SERIAL` 在真机 shell UID 下运行 standalone bionic 构建，并保留热状态。记录的是生产泵送代码的批次平均 CPU 成本，不是 GNU Guest 完整 TLS/JNI/RPC 往返延迟，不能外推游戏收益。
-- 已保留的 owner 十对 A/B、源码散列和回归证据见 [owner-inbox-arm64.json](../../tests/results/owner-inbox-arm64.json)。
 - `tests/failures.py`：生产 Host/Guest RPC 的分配失败、应急异常处理、私有记录/TLS/worker 失败及恢复，VM/worker 使用替身。
 - `tests/bindings.py` / `tests/resources.py`：真实 libffi、类更新重入拒绝、交接、注销失败隔离，以及 Zig owner 目录增长和 OOM。
 - `jvm-jni/tests/coverage/run.sh --device SERIAL`：真实 Android JRE 下三轮 Host/Guest 各 32 线程、32 层重入、共享依赖注册、后台顶层逆向归属、歧义/混合批拒绝与卸载后的所有权检查。既有 scope、mutex、JNI、回滚和最终零引用/closure 检查继续执行。

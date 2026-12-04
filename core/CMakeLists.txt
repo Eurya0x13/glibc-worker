@@ -8,7 +8,7 @@ if(ANDROID)
 endif()
 enable_language(ASM)
 add_library(core STATIC src/bootstrap/loader_image.c src/bootstrap/clone.S
-  src/domain/signal-contract.c)
+  src/domain/signal-contract.c src/domain/host-fault-chain.c)
 add_library(domains STATIC src/domain/switch.S src/domain/start.S
   src/domain/signals.c src/domain/signal-entry.S src/domain/signal-router.c
   src/domain/signal-quiescence.c
@@ -85,6 +85,25 @@ if(BUILD_TESTING)
   # These tests use assertions as executable validation, including Release.
   target_compile_options(signal_contract_test PRIVATE -UNDEBUG)
   add_test(NAME signal_contract COMMAND signal_contract_test)
+  add_executable(host_fault_chain_test tests/host_fault_chain.c
+    tests/host-fault-chain-probe.S)
+  add_library(host_fault_chain_module SHARED tests/host-fault-module.c)
+  target_include_directories(host_fault_chain_test PRIVATE src/domain)
+  target_link_libraries(host_fault_chain_test PRIVATE core ${CMAKE_DL_LIBS})
+  target_compile_options(host_fault_chain_test PRIVATE -UNDEBUG)
+  add_test(NAME host_fault_chain COMMAND host_fault_chain_test
+    $<TARGET_FILE:host_fault_chain_module>)
+  add_test(NAME host_fault_chain_retained COMMAND host_fault_chain_test
+    $<TARGET_FILE:host_fault_chain_module> --retained)
+  set_tests_properties(host_fault_chain host_fault_chain_retained PROPERTIES TIMEOUT 15)
+  add_executable(host_wait_test tests/host_wait.c tests/host-wait-probe.c)
+  target_link_libraries(host_wait_test PRIVATE signal_interpose)
+  if(ANDROID)
+    target_link_libraries(host_wait_test PRIVATE log)
+  endif()
+  target_compile_options(host_wait_test PRIVATE -UNDEBUG)
+  add_test(NAME host_wait COMMAND host_wait_test)
+  set_tests_properties(host_wait PROPERTIES TIMEOUT 20)
   add_executable(signal_private_test tests/signal_private.c)
   target_link_libraries(signal_private_test PRIVATE signal_interpose)
   target_compile_options(signal_private_test PRIVATE -UNDEBUG)
@@ -238,6 +257,8 @@ install(FILES src/domain/signal-stack.S src/domain/signal-pending.c
         src/domain/signal-actions.c src/domain/signal-execution-guest.c
         src/domain/signal-execution.c
         src/domain/signal-consuming.c src/domain/signal-user-copy.c
+        src/domain/guest-signal-io.c src/domain/guest-signal-dispatch.c
+        src/domain/guest-descriptor-syscall.c src/domain/borrowed-signal-frame.c
         src/domain/guest-signalfd.c src/runtime/signalfd-hook.h
         src/domain/job-control.h
         src/domain/guest-ready.c src/domain/guest-epoll.c

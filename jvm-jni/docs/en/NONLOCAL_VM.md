@@ -2,11 +2,50 @@
 
 [English](../en/NONLOCAL_VM.md) | [简体中文](../zh/NONLOCAL_VM.md)
 
-Native transfers that skip Java/VM frames are outside glibc-worker's recovery
-contract. Restoring native registers does not perform Java stack cleanup,
-including synchronization. The project restores valid native continuations
-across libc domains and reconciles bridge-owned resources. It does not add Java
-stack unwinding or require a custom JRE to support such transfers.
+Restoring native registers cannot perform Java stack cleanup. When both native
+entries use bridge-owned JNI scopes, the bridge can detect a native transfer and
+let the VM unwind managed frames before replaying the original continuation.
+
+## JNI-mediated recovery
+
+The embedded fixture loads a separate GNU JNI DSO linked against `libc.so.6`
+and, on ARM64, `ld-linux-aarch64.so.1`. It uses the ordinary JNI interface, `sigsetjmp`,
+fortified `siglongjmp`, `getcontext` and `setcontext`. It never registers a
+recovery callback or passes the destination to a bridge function. The GNU hooks
+associate captured addresses with live bridge scopes. A transfer within the
+current scope runs natively. A transfer to an ancestor reaches the current
+bridge checkpoint first. The JNI table tracks the DSO's array elements,
+monitors and local frames and releases them in reverse order. The native entry
+then returns a fresh private throwable to Java, so HotSpot runs `finally` and
+releases Java monitors. When the same throwable reaches the outer
+`CallStaticVoidMethod`, the bridge replays the original Guest transfer.
+Swallowing or replacing the throwable cancels the pending transfer. A
+replacement exception stays pending for the caller.
+[JNI exception rules](https://docs.oracle.com/en/java/javase/17/docs/specs/jni/design.html#exceptions-and-error-codes)
+
+The callback matrix covers `CallStaticVoidMethod`, `CallStaticBooleanMethod`,
+`CallVoidMethod` and `CallObjectMethod` with variadic, V and A arguments.
+It checks boolean results and object identity on normal return. A separate
+Java thread reacquires the two Java monitors and the JNI monitor after each
+case. The embedded tests also exercise process-directed signals before and
+after the matrix and make a further call through the original Snappy JNI DSO.
+
+### Resumable Guest stacks
+
+An outer Guest frame can park on an independent stack before the callback
+enters Java. The inner native entry saves its own continuation, resumes the
+parked outer Guest frame and receives control back on the original thread.
+Both Java frames resume after the native call with their monitors held. Once
+Java has returned, the outer Guest resumes the parked function again. Its
+normal return follows its original `uc_link`. The inner and outer callers use
+distinct `ucontext_t` return buffers.
+
+On AArch64 a fresh descending stack from `makecontext` can start at the aligned
+one-past-end address. The bridge accepts this value for the initial stack
+pointer of a constructed context. Saved execution points must lie inside the
+stack. Re-saving an outer continuation from a nested scope updates the live
+owner's record. A context overlapping live Java frames returns `EXDEV` before
+the switch. The regression counts this separately from successful resumes.
 
 ## Reproducible control
 
@@ -21,7 +60,7 @@ The reproducer does not load glibc-worker or a second libc. It embeds the
 selected HotSpot and registers two ordinary native methods. Java enters a
 monitor, calls native code, and has a `finally` block. Native code either
 returns, throws a Java exception and returns, or transfers directly to a live
-native checkpoint using `siglongjmp` or `setcontext`.
+native checkpoint using `siglongjmp`, `setcontext` or an assembly register restore.
 
 An independently attached waiter then attempts to acquire the same monitor.
 Another attached observer checks its actual JVMTI thread state. Consequently,
@@ -34,11 +73,8 @@ On the selected JDK17, ordinary return and Java exception controls run the
 `finally`, release the monitor, let the waiter proceed and destroy the VM.
 Direct native transfers reach their native targets but skip the `finally` and
 leave the waiter blocked on the monitor. Structured results and hashes are
-written under `jvm-jni/build/tests/nonlocal-vm/`. This establishes a managed
-frame cleanup issue independent of the dual-libc bridge. This is boundary
-evidence, not a bridge failure, a native-recovery blocker or proof of a HotSpot
-defect. The same managed-frame reproducer has not been run with the bridge
-loaded; the installed bridge tests exercise different, native-only transfers.
+written under `jvm-jni/build/tests/nonlocal-vm/`. The result demonstrates what
+an unmediated transfer does to a stock HotSpot activation.
 
 ## Project responsibilities
 

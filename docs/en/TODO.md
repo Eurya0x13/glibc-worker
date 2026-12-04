@@ -3,13 +3,11 @@
 [English](../en/TODO.md) | [简体中文](../zh/TODO.md)
 
 - [ ] Evaluate targeted C-to-Zig migrations on `experiment/zig-bindings`.
-  Start with a self-contained component that can benefit from Zig's type
-  system and explicit resource management. Preserve the public C ABI and
-  compare correctness, build requirements and performance with the existing
-  implementation before expanding the migration.
-
-- [ ] Verify glibc alias staging in an installed Android x86_64 APK.
-  An installed ARM64 APK verified app-private staging and a cold Guest load
-  of a module whose only dependency was `libdl.so.2`. The packaged loader and
-  staging helper also passed on Linux x86_64 and emulated ARM64.
-  [Runtime integration](../../android-jni/docs/en/RUNTIME.md#packaged-glibc-library-names)
+  Preserve the public C ABI and compare correctness, build requirements and performance.
+- [ ] Verify a cold Guest load of a `libdl.so.2`-only dependency in an installed
+  Android x86_64 APK. [Runtime integration](../../android-jni/docs/en/RUNTIME.md#packaged-glibc-library-names)
+- [ ] Provide reusable SDK bootstrap and retirement for the ARM64 borrowed carrier.
+  Exercise admission, registered callbacks, concurrent close and restart with more release DSOs.
+- [ ] Expand the borrowed-carrier JRE and mod matrix. Verify a native ARM64
+  `SIGFPE` on a target that implements `FPCR.IOE`.
+  [ARM64 integration and coverage](../../core/docs/en/BORROWED_CARRIER.md)

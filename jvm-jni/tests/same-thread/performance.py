@@ -12,6 +12,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from app_uid import installed_paths, run_fixture
+
 CASES = [
     "scalar",
     "callback",
@@ -20,8 +22,6 @@ CASES = [
     "array65536",
     "compute10000",
 ]
-PACKAGE = "dev.glibc.worker.domains.bootstrap"
-ACTIVITY = PACKAGE + "/dev.glibc.worker.domains.hotspot.MainActivity"
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -126,7 +126,7 @@ def main():
         "pairs": args.pairs,
         "threads": args.threads,
         "serial": args.serial,
-        "scope": "app-UID HotSpot exec child; System.load JNI; no CheckJNI/JFR/forced GC in timed windows",
+        "scope": "app-UID native HotSpot; System.load JNI; no CheckJNI/JFR/forced GC in timed windows",
     }
     (output / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
     adb = ["adb", "-s", args.serial]
@@ -140,12 +140,7 @@ def main():
             check=check,
         ).stdout
 
-    installed_path = (
-        shell("pm", "path", PACKAGE).strip().removeprefix("package:")
-    )
-    installed_hash = shell("sha256sum", installed_path).split()[0]
-    if installed_hash != metadata["apk_sha256"]:
-        raise SystemExit("Installed APK differs from local artifact")
+    native_dir, _ = installed_paths(adb, apk, manifest["abi"])
     (output / "device.txt").write_text(shell("getprop"))
     runs = []
     print(output, flush=True)
@@ -155,39 +150,20 @@ def main():
         before = shell("dumpsys", "battery") + shell(
             "dumpsys", "thermalservice"
         )
-        shell("am", "force-stop", PACKAGE)
-        shell("run-as", PACKAGE, "rm", "-f", "files/native-report.txt")
-        shell(
-            "am",
-            "start",
-            "-n",
-            ACTIVITY,
-            "--ez",
-            "benchmark",
-            "true",
-            "--es",
-            "backend",
-            backend,
-            "--ei",
-            "threads",
-            str(threads),
+        raw_log = output / (label + ".txt")
+        uid, exit_status = run_fixture(
+            adb,
+            apk,
+            native_dir,
+            manifest["jre_artifact"],
+            "smoke",
+            180,
+            raw_log,
+            benchmark=backend,
+            threads=threads,
         )
-        deadline = time.monotonic() + 180
-        report = ""
-        while time.monotonic() < deadline:
-            report = shell(
-                "run-as", PACKAGE, "cat", "files/native-report.txt", check=False
-            )
-            if any(
-                marker in report
-                for marker in (
-                    "APP_DOMAIN_EXIT=",
-                    "APP_DOMAIN_RESULT=",
-                    "JNI_DOMAIN_FAILURE",
-                )
-            ):
-                break
-            time.sleep(1)
+        report = raw_log.read_text(errors="replace")
+        raw_log.unlink()
         with gzip.open(output / (label + ".txt.gz"), "wt") as file:
             file.write(report)
         (output / (label + "-device.txt")).write_text(
@@ -213,7 +189,7 @@ def main():
         )
         expected_loads = 0 if backend == "direct" else 1
         if (
-            "APP_DOMAIN_EXIT=0" not in report
+            exit_status != 0
             or result
             != [
                 {
@@ -229,7 +205,9 @@ def main():
             or [row["stage"] for row in bootstrap]
             != ["before-vm", "after-vm", "after-guest-jni"]
             or any(
-                row["art_loaded"] or not row["router_verified"]
+                row["uid"] != uid
+                or row["art_loaded"]
+                or not row["router_verified"]
                 for row in bootstrap
             )
             or any(
@@ -287,6 +265,7 @@ def main():
                 "pair": pair,
                 "cases": cases,
                 "lifecycle": life[0],
+                "exit_status": exit_status,
             }
         )
         (output / "summary.json").write_text(
@@ -302,7 +281,6 @@ def main():
                 ["direct", "domain"] if pair % 2 else ["domain", "direct"]
             ):
                 run(backend, threads, pair)
-    shell("am", "force-stop", PACKAGE)
     print("COMPLETE", output, flush=True)
 
 

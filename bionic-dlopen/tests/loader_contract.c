@@ -9,7 +9,7 @@
  * claim to start a second libc; the JNI integration tests cover that runtime.
  */
 static const struct gw_dlopen_api_v1 *api;
-static int opens, closes, fail_next;
+static int resolves, opens, closes, fail_next;
 
 static int answer(int value) {
   return value + 7;
@@ -21,6 +21,7 @@ static int resolve(void *context, const char *path, char image[GW_LOADER_PATH],
   (void)error;
   (void)unused;
 
+  resolves++;
   snprintf(image, GW_LOADER_PATH, "%s", path);
   return GW_OK;
 }
@@ -118,7 +119,26 @@ static void module_capacity(void) {
   assert(!rmdir(directory));
 }
 
-int main(void) {
+static void check_route(const char *path, uint32_t flags, int expected) {
+  struct gw_dlopen_library library = {0};
+  struct gw_loader_error error = {0};
+  int before = opens;
+  assert(api->open(NULL, path, flags, &library, &error) == expected);
+  assert(error.code == GW_E_NONE);
+
+  if (expected == GW_PASS) {
+    assert(!library.handle && !library.metadata);
+    assert(resolves == before && opens == before && closes == before);
+    return;
+  }
+
+  assert(resolves == before + 1 && opens == before + 1);
+  assert(api->owns_handle(library.handle) && library.metadata == 71);
+  assert(api->close(NULL, library.handle, &error) == GW_OK);
+  assert(closes == opens);
+}
+
+int main(int argc, char **argv) {
   api = gw_dlopen_query(GW_DLOPEN_ABI_V1, sizeof *api);
   assert(api && !gw_dlopen_query(99, sizeof *api));
   assert(!gw_dlopen_query(GW_DLOPEN_ABI_V1, sizeof *api + 1));
@@ -128,6 +148,21 @@ int main(void) {
       .transport = {load, close_image, find, current_module},
       .resolve_image = resolve};
   assert(gw_dlopen_configure(&config, &error) == GW_OK);
+
+  if (argc != 1) {
+    assert(argc == 4);
+    int gnu = !strcmp(argv[1], "gnu");
+    assert(gnu || !strcmp(argv[1], "bionic"));
+    assert(gw_dlopen_activate(&error) == GW_OK);
+
+    check_route(argv[2], GW_OPEN_AUTO, GW_PASS);
+    check_route(argv[3], GW_OPEN_AUTO, gnu ? GW_OK : GW_PASS);
+    if (gnu) {
+      check_route(argv[2], GW_OPEN_GUEST, GW_OK);
+    }
+    assert(gw_dlopen_stop(&error) == GW_OK);
+    return 0;
+  }
 
   char path[] = "/tmp/gw-loader-contract-XXXXXX";
   int fd = mkstemp(path);

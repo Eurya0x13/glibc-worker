@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.glibcworker.dualvm">
+  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="33" />
+  <instrumentation android:name=".ProbeInstrumentation" android:targetPackage="dev.glibcworker.dualvm" />
+  <application android:label="Dual VM probe" android:debuggable="true" android:extractNativeLibs="true" android:allowBackup="false">
+    <activity android:name=".Probe" android:exported="true" />
+  </application>
+</manifest>

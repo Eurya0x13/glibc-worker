@@ -124,6 +124,32 @@ native-only control demonstrates that `SA_RESTART` alone still exposes `EINTR`.
 The fixture exercises notification recovery under Host TLS; it is not acceptance
 of a production Guest handler entered while Java executes.
 
+### Explicit waits after VM startup
+
+A launcher with an existing VM can link `glibc_worker::signal_interpose`
+and call the LP64 entrypoints in `host_wait.h`. Keep the archive's libc
+aliases local to an embedding shared library. Call `gw_host_wait_prepare()`
+once before the first adapted sleep. It prepares the existing scratch
+descriptor for native remainder copyout.
+
+Use `gw_host_poll()`, `gw_host_ppoll()`, `gw_host_nanosleep()` and
+`gw_host_clock_nanosleep()` at participating Host call sites. Use
+`gw_host_epoll_wait()` for native epoll readiness and `gw_host_wait_futex()`
+for a process-private futex with an absolute monotonic deadline. In the private
+Guest transport handler, call `gw_host_wait_guest_signal()` after authenticating
+the notification and while Host TLS is active. For native Host handlers that can
+overlap these deliveries, bracket normal execution with
+`gw_host_wait_host_signal_enter()` and `gw_host_wait_host_signal_return()`.
+The Host handler's `EINTR` takes precedence when both signals reach the same
+wait. A Host signal blocked by the temporary `ppoll` mask stays pending.
+
+Guest-only interruption retries against the original budget, including
+Guest handler time. The adapter preserves readiness, the original absolute
+sleep clock and deadline, and the relative-sleep remainder on a visible
+interruption. The explicit calls share wait records and retry logic with the
+bootstrap wrappers. They can be used after VM startup without a process-wide
+signal installation or changes to the VM's private wait call sites.
+
 ### Blocking I/O and private syscall entry
 
 Host pipe I/O uses the owning libc and kernel restart semantics. The runtime's

@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "host_wait.h"
 #include "signal-router.h"
 #include "signals.h"
 #include "signal-select.h"
@@ -288,6 +289,25 @@ int sigsuspend(const sigset_t *mask) {
                           NULL);
 }
 
+int gw_host_ppoll(struct pollfd *fds, nfds_t count,
+                  const struct timespec *timeout, const sigset_t *mask) {
+  struct timespec left;
+  timeout = copy_timeout(timeout, &left);
+  void *record = begin_wait(mask, 1);
+  if (!record) {
+    return -1;
+  }
+  uint64_t bits = gw_signal_mask_wait_execution(record);
+  long arguments[] = {(long)fds,   count,       (long)timeout,
+                      (long)&bits, sizeof bits, 0};
+  return transparent_wait(record, SYS_ppoll, arguments, timeout, 2, 0, NULL);
+}
+
+int gw_host_poll(struct pollfd *fds, nfds_t count, int timeout) {
+  struct timespec duration = {timeout / 1000, (timeout % 1000) * 1000000L};
+  return gw_host_ppoll(fds, count, timeout < 0 ? NULL : &duration, NULL);
+}
+
 int ppoll(struct pollfd *fds, nfds_t count, const struct timespec *timeout,
           const sigset_t *mask) {
   int handled;
@@ -308,16 +328,7 @@ int ppoll(struct pollfd *fds, nfds_t count, const struct timespec *timeout,
     return function(fds, count, timeout, mask);
   }
 
-  struct timespec left;
-  timeout = copy_timeout(timeout, &left);
-  void *record = begin_wait(mask, 1);
-  if (!record) {
-    return -1;
-  }
-  uint64_t bits = gw_signal_mask_wait_execution(record);
-  long arguments[] = {(long)fds,   count,       (long)timeout,
-                      (long)&bits, sizeof bits, 0};
-  return transparent_wait(record, SYS_ppoll, arguments, timeout, 2, 0, NULL);
+  return gw_host_ppoll(fds, count, timeout, mask);
 }
 
 int pselect(int count, fd_set *read, fd_set *write, fd_set *except,
@@ -363,6 +374,25 @@ int pselect(int count, fd_set *read, fd_set *write, fd_set *except,
   return transparent_wait(record, SYS_pselect6, arguments, timeout, 4, 0, NULL);
 }
 
+static int adapted_epoll_wait(int fd, struct epoll_event *events, int count,
+                              int timeout, const sigset_t *mask) {
+  void *record = begin_wait(mask, 0);
+  if (!record) {
+    return -1;
+  }
+  uint64_t bits = gw_signal_mask_wait_execution(record);
+  struct timespec duration = {timeout / 1000, (timeout % 1000) * 1000000L};
+  long arguments[] = {fd,      (long)events, count,
+                      timeout, (long)&bits,  sizeof bits};
+  return transparent_wait(record, SYS_epoll_pwait, arguments,
+                          timeout < 0 ? NULL : &duration, 3, 1, NULL);
+}
+
+int gw_host_epoll_wait(int fd, struct epoll_event *events, int count,
+                       int timeout) {
+  return adapted_epoll_wait(fd, events, count, timeout, NULL);
+}
+
 int epoll_pwait(int fd, struct epoll_event *events, int count, int timeout,
                 const sigset_t *mask) {
   struct timespec logical_interval = {timeout / 1000,
@@ -387,16 +417,7 @@ int epoll_pwait(int fd, struct epoll_event *events, int count, int timeout,
     return function(fd, events, count, timeout, mask);
   }
 
-  void *record = begin_wait(mask, 0);
-  if (!record) {
-    return -1;
-  }
-  uint64_t bits = gw_signal_mask_wait_execution(record);
-  struct timespec duration = {timeout / 1000, (timeout % 1000) * 1000000L};
-  long arguments[] = {fd,      (long)events, count,
-                      timeout, (long)&bits,  sizeof bits};
-  return transparent_wait(record, SYS_epoll_pwait, arguments,
-                          timeout < 0 ? NULL : &duration, 3, 1, NULL);
+  return adapted_epoll_wait(fd, events, count, timeout, mask);
 }
 
 int epoll_pwait2(int fd, struct epoll_event *events, int count,

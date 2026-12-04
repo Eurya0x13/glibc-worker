@@ -93,19 +93,10 @@ python3 core/tests/same-thread/run.py \
 
 应用启动路径可能继承屏蔽测试通知的线程信号掩码（早期使用 SIGUSR1/SIGUSR2 时已观察到）。夹具记录 `inherited_blocked_signal_masks`，只在登记后解除两个测试通知信号的屏蔽，并在发送者停止、待处理测试信号排空后恢复原掩码，逐信号验证恢复结果。不会屏蔽或重放同步硬件故障。信号处理次数随调度变化，不作为性能指标。
 
-### 普通应用身份测试
+### Android 应用内验证
 
-`android.py` 将已构建的 ARM64 bionic Host、Guest 和匹配 runtime 打包为独立 `dev.glibc.worker.domains` 应用，不申请额外权限。它核验制品哈希，再通过 Android CLI 安装启动。应用通过 `/system/bin/linker64` 启动原生测试子进程，保留应用 UID 和所继承的系统策略。**子进程内仍是同进程双 libc，但没有运行 ART 或 HotSpot；这不是 JNI 兼容测试。**
-
-```sh
-# 先用上述 run.py 构建；仅构建时省略 --serial。
-python3 core/tests/same-thread/android.py \
-  --native core/build/tests/same-thread/arm64-v8a-android-adopt-signals \
-  --runtime "$DOMAIN_RUNTIME" --gradle "$GRADLE" \
-  --sdk "$ANDROID_HOME" --serial "$ANDROID_SERIAL"
-```
-
-应用报告与成功摘要保存在 `core/build/tests/same-thread/android-app-evidence/`。每轮启动前停止旧测试并删除旧报告，失败时不保留成功摘要。应用身份下曾观察到 24 个载体均继承了测试信号屏蔽状态，导致通知断言失败；显式处理掩码后，同一夹具通过。该结果只支持本节定义的应用身份原生路径，不能替代真实 JVM/JNI 回归。
+已有 ART 时使用 [ARM64 借用载体夹具](../arm64-carrier/README.md)。
+应用 UID 下的 HotSpot 冒烟和覆盖见 [JVM 测试手册](../../../jvm-jni/tests/README.md)。
 
 ### Host 信号所有权测试
 

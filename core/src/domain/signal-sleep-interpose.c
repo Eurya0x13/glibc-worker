@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "host_wait.h"
 #include "signal-router.h"
 #include "signal-select.h"
 #include "signal-user-copy.h"
@@ -205,21 +206,14 @@ static int native_sleep(clockid_t clock, int flags, struct timespec requested,
   return error;
 }
 
-int clock_nanosleep(clockid_t clock, int flags,
-                    const struct timespec *requested,
-                    struct timespec *remaining) {
+int gw_host_wait_prepare(void) {
+  return gw_signal_user_copy_prepare();
+}
+
+int gw_host_clock_nanosleep(clockid_t clock, int flags,
+                            const struct timespec *requested,
+                            struct timespec *remaining) {
   int saved = errno;
-  typedef int (*function_type)(clockid_t, int, const struct timespec *,
-                               struct timespec *);
-  function_type native_clock = (function_type)backend(S_CLOCK);
-  errno = saved;
-  if (!native_clock) {
-    errno = saved;
-    return ENOSYS;
-  }
-  if (!signal_router_fault_notifications()) {
-    return native_clock(clock, flags, requested, remaining);
-  }
   if (clock == CLOCK_THREAD_CPUTIME_ID) {
     return EINVAL; /* Both carrier libcs reject it before the raw syscall. */
   }
@@ -229,8 +223,12 @@ int clock_nanosleep(clockid_t clock, int flags,
   if (error == EFAULT) {
     /* Retain this libc's invalid input-pointer behavior, including a native
      * GNU dereference fault. This is not a potentially blocking valid call. */
+    typedef int (*function_type)(clockid_t, int, const struct timespec *,
+                                 struct timespec *);
+    function_type native_clock = (function_type)backend(S_CLOCK);
     errno = saved;
-    return native_clock(clock, flags, requested, remaining);
+    return native_clock ? native_clock(clock, flags, requested, remaining)
+                        : ENOSYS;
   }
   if (!error) {
 #ifdef __GLIBC__
@@ -248,6 +246,31 @@ int clock_nanosleep(clockid_t clock, int flags,
   return error;
 }
 
+int clock_nanosleep(clockid_t clock, int flags,
+                    const struct timespec *requested,
+                    struct timespec *remaining) {
+  if (signal_router_fault_notifications()) {
+    return gw_host_clock_nanosleep(clock, flags, requested, remaining);
+  }
+  int saved = errno;
+  typedef int (*function_type)(clockid_t, int, const struct timespec *,
+                               struct timespec *);
+  function_type native_clock = (function_type)backend(S_CLOCK);
+  errno = saved;
+  return native_clock ? native_clock(clock, flags, requested, remaining)
+                      : ENOSYS;
+}
+
+int gw_host_nanosleep(const struct timespec *requested,
+                      struct timespec *remaining) {
+  int error = gw_host_clock_nanosleep(CLOCK_REALTIME, 0, requested, remaining);
+  if (error) {
+    errno = error;
+    return -1;
+  }
+  return 0;
+}
+
 int nanosleep(const struct timespec *requested, struct timespec *remaining) {
   int saved = errno;
   typedef int (*function_type)(const struct timespec *, struct timespec *);
@@ -260,12 +283,7 @@ int nanosleep(const struct timespec *requested, struct timespec *remaining) {
   if (!signal_router_fault_notifications()) {
     return native_nano(requested, remaining);
   }
-  int error = clock_nanosleep(CLOCK_REALTIME, 0, requested, remaining);
-  if (error) {
-    errno = error;
-    return -1;
-  }
-  return 0;
+  return gw_host_nanosleep(requested, remaining);
 }
 
 int usleep(useconds_t microseconds) {

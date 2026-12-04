@@ -11,7 +11,7 @@
 #include <sys/prctl.h>
 #ifdef GW_DOMAIN_NONLOCAL
 #include "domain_unwind.h"
-#include "domain_signals.h"
+#include "guest-signal-dispatch.h"
 #include "domain_signal_workers.h"
 #include "domain_jump.h"
 #include "signal-stack.h"

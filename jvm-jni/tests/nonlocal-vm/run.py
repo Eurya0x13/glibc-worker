@@ -38,6 +38,7 @@ commands = [
         "-I" + str(jdk / "include"),
         "-I" + str(jdk / "include/linux"),
         str(source / "host.c"),
+        str(source / "raw-context.S"),
         "-ldl",
         "-pthread",
         "-o",
@@ -48,12 +49,17 @@ for command in commands:
     subprocess.run(command, check=True)
 rows = []
 for engine in ("int", "default"):
-    for mode in ("normal", "exception", "jump", "context"):
+    for mode in ("normal", "exception", "jump", "context", "raw"):
         command = [str(out / "host"), str(libjvm), str(out), mode, engine]
         commands.append(command)
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         result = subprocess.run(
-            command, cwd=out, capture_output=True, text=True, timeout=15
+            command,
+            cwd=out,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
         )
         (out / f"{engine}-{mode}.log").write_text(result.stdout + result.stderr)
         result.check_returncode()
@@ -70,7 +76,7 @@ for engine in ("int", "default"):
             and row["native_target_reached"] is True
         )
         assert row["waiter_attempted"] is True
-        unsafe = mode in ("jump", "context")
+        unsafe = mode in ("jump", "context", "raw")
         assert row["finally_count"] == (0 if unsafe else 1)
         assert row["monitor_acquired"] is (not unsafe)
         assert row["monitor_blocked"] is unsafe

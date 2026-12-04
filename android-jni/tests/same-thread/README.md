@@ -6,7 +6,7 @@
 
 同步调用使用调用者的内核线程，在两侧独立的栈和 TLS 之间切换。
 
-[默认后端回归证据](../results/same-thread/default-backend/README.md) 覆盖缺省、显式选择、非法选择与 ART/HotSpot 同进程装卸载。
+ 覆盖缺省、显式选择、非法选择与 ART/HotSpot 同进程装卸载。
 
 - 复用 `full_host_start`、`full_guest_start`、Host controller、公开 loader API，以及真实的 `JNI_OnLoad`、`RegisterNatives`、`JNI_OnUnload` 和关闭流程。
 - 复用生产生成的 JNI 表、参数封送、引用/ID 存储、Zig 绑定存储和 libffi 跳板。没有用测试专用 JNI 函数表代替生产桥。
@@ -84,9 +84,10 @@ python3 jvm-jni/tests/same-thread/android.py --jni-domain \
   --gradle "$GRADLE" --sdk "$ANDROID_HOME" --serial "$ANDROID_SERIAL"
 ```
 
-执行子进程复用 `jre_exec_compat.c` 在 VM 启动前关闭不兼容旧 Android HotSpot 的堆指针标记；该设置不进入 ART 或 Guest。仅设置 APK manifest 不能覆盖 exec 后的进程。
+APK `dev.glibc.worker.domains.bootstrap` 提供应用 UID 和原生库部署。
+测试运行器通过 `run-as` 执行同时承载 bionic、HotSpot 和 glibc 的原生夹具。
+旧 HotSpot 在启动前由 `jre_exec_compat.c` 关闭堆指针标记。
 
-APK `dev.glibc.worker.domains.bootstrap` 通过 linker64 启动应用 UID 下的子进程。子进程同时承载 bionic、HotSpot 与 glibc。
 
 ## 测量
 

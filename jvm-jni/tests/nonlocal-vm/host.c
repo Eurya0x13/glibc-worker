@@ -28,8 +28,13 @@ static jclass probe;
 static jmethodID contend;
 static const char *mode;
 static _Thread_local sigjmp_buf target;
+#if !defined(__ANDROID__)
 static _Thread_local ucontext_t context;
 static _Thread_local volatile sig_atomic_t resumed;
+#endif
+static _Thread_local uintptr_t raw_state[24];
+int raw_checkpoint(uintptr_t *) __attribute__((returns_twice));
+_Noreturn void raw_restore(uintptr_t *);
 static _Atomic int entered, finalized, acquired;
 static _Atomic int ready, start, attempted, waiter_done, observer_done;
 static _Atomic int waiter_state;
@@ -52,10 +57,15 @@ static void JNICALL escape_native(JNIEnv *env, jclass cls) {
   if (!strcmp(mode, "jump")) {
     siglongjmp(target, 37);
   }
+#if !defined(__ANDROID__)
   if (!strcmp(mode, "context")) {
     resumed = 1;
     assert(!setcontext(&context));
     abort();
+  }
+#endif
+  if (!strcmp(mode, "raw")) {
+    raw_restore(raw_state);
   }
   if (!strcmp(mode, "exception")) {
     jclass exception =
@@ -125,11 +135,42 @@ static void *observer(void *unused) {
   return NULL;
 }
 
+static void invoke_probe(JNIEnv *env, jmethodID enter) {
+#if !defined(__ANDROID__)
+  if (!strcmp(mode, "context")) {
+    assert(!getcontext(&context));
+    if (!resumed) {
+      (*env)->CallStaticVoidMethod(env, probe, enter);
+      abort();
+    }
+    return;
+  }
+#endif
+  if (!strcmp(mode, "raw")) {
+    if (!raw_checkpoint(raw_state)) {
+      (*env)->CallStaticVoidMethod(env, probe, enter);
+      abort();
+    }
+    return;
+  }
+  if (!sigsetjmp(target, 1)) {
+    (*env)->CallStaticVoidMethod(env, probe, enter);
+    if ((*env)->ExceptionCheck(env)) {
+      assert(!strcmp(mode, "exception"));
+      (*env)->ExceptionClear(env);
+    }
+  }
+}
+
 int main(int argc, char **argv) {
   assert(argc == 5);
   mode = argv[3];
   assert(!strcmp(mode, "normal") || !strcmp(mode, "exception") ||
-         !strcmp(mode, "jump") || !strcmp(mode, "context"));
+         !strcmp(mode, "jump") || !strcmp(mode, "context") ||
+         !strcmp(mode, "raw"));
+#if defined(__ANDROID__)
+  assert(strcmp(mode, "context"));
+#endif
   void *library = dlopen(argv[1], RTLD_NOW | RTLD_GLOBAL);
   assert(library);
   jint (*create)(JavaVM **, void **, void *) =
@@ -163,19 +204,7 @@ int main(int argc, char **argv) {
   while (atomic_load_explicit(&ready, memory_order_acquire) != 3) {
     pause_briefly();
   }
-  if (!strcmp(mode, "context")) {
-    assert(!getcontext(&context));
-    if (!resumed) {
-      (*env)->CallStaticVoidMethod(env, probe, enter);
-      abort();
-    }
-  } else if (!sigsetjmp(target, 1)) {
-    (*env)->CallStaticVoidMethod(env, probe, enter);
-    if ((*env)->ExceptionCheck(env)) {
-      assert(!strcmp(mode, "exception"));
-      (*env)->ExceptionClear(env);
-    }
-  }
+  invoke_probe(env, enter);
   assert(atomic_load(&entered));
   /* No JNI calls on the abandoned carrier: observer owns its own real env. */
   atomic_store_explicit(&start, 1, memory_order_release);
@@ -183,7 +212,8 @@ int main(int argc, char **argv) {
     pause_briefly();
   }
   assert(!pthread_join(observer_id, NULL));
-  int unsafe = !strcmp(mode, "jump") || !strcmp(mode, "context");
+  int unsafe =
+      !strcmp(mode, "jump") || !strcmp(mode, "context") || !strcmp(mode, "raw");
   if (!unsafe) {
     assert(!pthread_join(waiter_id, NULL));
     (*env)->DeleteGlobalRef(env, waiter_thread);

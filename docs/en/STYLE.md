@@ -44,8 +44,10 @@ Use identical filenames and reciprocal language navigation. Project-root README
 files contain the full English version, with links to both languages; keep them
 in sync with `docs/en/README.md`. Update both versions in the same change,
 preserving API names, commands, units, error semantics and validation limits.
-Keep reviewed historical evidence under the owning project's `tests/results/`.
-Preserve the original language and raw file contents.
+Write contracts, setup, usage and reproduction steps in `docs/`. Keep raw
+logs, captures and exploratory reports in ignored local storage. CI can publish
+generated output as job artifacts. Committed test inputs should be synthetic
+fixtures or pinned artifact metadata.
 
 Run `python3 scripts/check-docs.py` from the workspace root to check paired
 filenames, language navigation, local links/anchors and executable examples.

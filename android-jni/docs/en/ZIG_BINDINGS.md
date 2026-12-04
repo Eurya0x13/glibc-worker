@@ -51,7 +51,7 @@ Only indexed IDs consume hash entries. Each 64-slot block gains a 64-bit flag; d
 
 Retain old/new binaries and inputs.json, then `tests/compare_reference_cost.py --device SERIAL --baseline OLD_BINARY --candidate NEW_BINARY --output NEW_DIRECTORY` runs ten balanced pairs. Reports summarize per-operation mean CPU across ten trials, not individual-call P50 or full JNI/RPC latency.
 
-`reference_cost.py --source-ref COMMIT --build-only` extracts old production store/reference source with the same current fixture/toolchain and current public protocol/JNI headers; it is not a complete old runtime rebuild. Inputs retain source/fixture/binary hashes. See [ARM64 comparison and strict JNI evidence](../../tests/results/id-index-arm64.json).
+`reference_cost.py --source-ref COMMIT --build-only` extracts old production store/reference source with the same current fixture/toolchain and current public protocol/JNI headers; it is not a complete old runtime rebuild. Inputs retain source/fixture/binary hashes.
 
 ## Ownership, failures and release
 

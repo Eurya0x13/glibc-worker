@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "host_wait.h"
 #include "signal-select.h"
 #include "signal_channel.h"
 #include "signal-stack.h"
@@ -700,8 +701,7 @@ static void note_visible(struct sleep_record *record) {
   record->interrupted = 1;
 }
 
-int gw_signal_selection_interrupt(void *token, void *context,
-                                  uint64_t *execution) {
+static int interrupt_wait(void *context, uint64_t *execution, void *token) {
   struct sleep_record *record = interrupted_wait(context, 0);
   if (!record) {
     return 0;
@@ -716,10 +716,15 @@ int gw_signal_selection_interrupt(void *token, void *context,
    * a nonlocal exit or a later stack resume. */
   atomic_store_explicit(&waiting, record->previous, memory_order_release);
   note_visible(record);
-  record->restart = signal_router_token_restart(token);
+  record->restart = token && signal_router_token_restart(token);
   memcpy(&frame->uc_sigmask, &record->return_mask, sizeof record->return_mask);
   *execution = record->execution_mask;
   return 1;
+}
+
+int gw_signal_selection_interrupt(void *token, void *context,
+                                  uint64_t *execution) {
+  return interrupt_wait(context, execution, token);
 }
 
 int gw_signal_selection_hidden(void *context, uint64_t *execution) {
@@ -798,6 +803,42 @@ void gw_signal_wait_host_return(void) {
   }
 }
 
+int gw_host_wait_guest_signal(void *context) {
+  int saved = errno;
+  uint64_t execution;
+  int matched = gw_signal_selection_hidden(context, &execution);
+  if (matched) {
+    /* Keep ppoll's temporary mask across a hidden frame. Restoring the
+     * original mask here would admit a Host signal that the wait blocks. */
+    ucontext_t *frame = context;
+    memcpy(&frame->uc_sigmask, &execution, sizeof execution);
+  }
+  errno = saved;
+  return matched;
+}
+
+void gw_host_wait_host_signal_enter(void *context) {
+  int saved = errno;
+  uint64_t execution;
+  if (!interrupt_wait(context, &execution, NULL)) {
+    struct sleep_record *record =
+        atomic_load_explicit(&waiting, memory_order_acquire);
+    if (record && !record->retired && record->hidden) {
+      ucontext_t *frame = context;
+      memcpy(&frame->uc_sigmask, &record->return_mask,
+             sizeof record->return_mask);
+    }
+  }
+  gw_signal_wait_host_delivery(0);
+  errno = saved;
+}
+
+void gw_host_wait_host_signal_return(void) {
+  int saved = errno;
+  gw_signal_wait_host_return();
+  errno = saved;
+}
+
 static int retry_wait(void *argument, int result, int error, int native,
                       int restart, int cancellable) {
   struct sleep_record *record = argument;
@@ -839,14 +880,9 @@ int gw_signal_native_read_retry(void *argument, int result, int error,
   return retry_wait(argument, result, error, 1, 1, cancellable);
 }
 
-int gw_host_futex_wait(void *word, uint32_t expected,
+int gw_host_wait_futex(void *word, uint32_t expected,
                        const struct timespec *deadline) {
   const int operation = FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG;
-  if (!signal_router_enabled()) {
-    return syscall(SYS_futex, word, operation, expected, deadline, NULL,
-                   FUTEX_BITSET_MATCH_ANY);
-  }
-
   int saved_errno = errno;
   void *record = gw_signal_mask_wait_current_begin();
   if (!record) {
@@ -866,6 +902,15 @@ int gw_host_futex_wait(void *word, uint32_t expected,
     error = result < 0 ? errno : saved_errno;
   } while (gw_signal_native_wait_retry(record, result, error, 0));
   return gw_signal_mask_wait_end(record, result, error);
+}
+
+int gw_host_futex_wait(void *word, uint32_t expected,
+                       const struct timespec *deadline) {
+  if (!signal_router_enabled()) {
+    return syscall(SYS_futex, word, FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG,
+                   expected, deadline, NULL, FUTEX_BITSET_MATCH_ANY);
+  }
+  return gw_host_wait_futex(word, expected, deadline);
 }
 
 int gw_signal_selection_sleep(int descriptor, uint64_t wanted,

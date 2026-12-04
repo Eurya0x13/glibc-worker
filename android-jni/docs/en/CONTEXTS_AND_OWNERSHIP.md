@@ -51,7 +51,6 @@ Context-free shared-dependency registration is unsupported; perform it through a
 
 - `python3 android-jni/tests/context_pages.py`: ASan/UBSan concurrent claims, stable addresses, 96-depth frames, page allocation failure/recovery.
 - Add `--baseline-ref COMMIT`: same fixture/C -O1, capacities 16/256/1024/4096, one warmup and ten balanced paired measurements per capacity with fresh processes. `--android-ndk PATH --ffi-include PATH --device SERIAL` runs standalone bionic under shell UID and records thermal state. These are batch-average owner-pump CPU costs, not full TLS/JNI/RPC latency or game gains.
-- Retained evidence: [owner-inbox-arm64.json](../../tests/results/owner-inbox-arm64.json).
 - failures.py covers production RPC allocation/emergency/private/TLS/adoption failures with substitutes; bindings.py/resources.py cover real libffi, class handoff/reentry rejection, quarantine, Zig owner growth/OOM.
 - Android coverage runs three rounds of 32 Host/32 Guest threads, 32-level reentry, shared-dependency registration, background top-level reverse attribution, ambiguous/mixed rejection and post-unload ownership, alongside scope/mutex/JNI/rollback/final-zero-resource checks.
 

@@ -36,15 +36,10 @@ GW_ABI=arm64-v8a scripts/build-runtime.sh --module jvm-jni
 
 ## 同线程域
 
-加载 JVM 前在原生主程序中完成[启动期信号路由](../../core/docs/zh/SIGNAL_BOOTSTRAP.md)。JVM 侧接入由启动器维护。
+原生 Host 在加载 VM 以前安装[信号路由](../../core/docs/zh/SIGNAL_BOOTSTRAP.md)。
+游戏进程已运行 ART 的场景见 [ARM64 借用载体](../../core/docs/zh/BORROWED_CARRIER.md)。
 
-core 维护同线程域切换、收养补丁和信号路由。android-jni 的 `runtime_bridge.h` 启动接口使用同线程执行。各项目的同线程夹具、
-生成结果和已复核历史记录分别位于 `tests/same-thread/`、`build/tests/` 和
-`tests/results/`。参见
-[core 域机制与信号边界](../../core/docs/zh/DOMAINS.md) 和
-[JNI runtime 接入](../../android-jni/docs/zh/RUNTIME.md)。
-
-[测量指南](../../jvm-jni/docs/zh/PERFORMANCE.md) 说明固定工作负载和计算方法。
-[1–2 MiB 缓存验证](../../android-jni/tests/results/same-thread/array-cache/README.md)
-覆盖数组复制与分配器退页。[数组副本契约](../../android-jni/docs/zh/ARRAY_COPY_CACHE.md)
-说明调用者义务。结果适用于已验证的固定 ART、JRE 和模组制品。
+core 维护域切换、收养和信号路由。公开 JNI runtime 使用
+[同线程启动契约](../../android-jni/docs/zh/RUNTIME.md)。测试放在各项目的 `tests/`，
+生成结果保存在本地忽略的构建目录。参见[测量指南](../../jvm-jni/docs/zh/PERFORMANCE.md)
+和[数组复制契约](../../android-jni/docs/zh/ARRAY_COPY_CACHE.md)。

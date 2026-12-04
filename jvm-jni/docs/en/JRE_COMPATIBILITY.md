@@ -31,7 +31,7 @@ Artifact identity and test conclusions are separate; desktop and Android are not
 | AngelAura21, 21.0.1-internal | Pojav layout + JLI | Strict smoke/coverage pass |
 | AngelAura25, 25.0.5-internal | Same plus pinned NDK libc++ | Strict smoke/coverage pass |
 
-[Recorded evidence](../../tests/results/android-jres-arm64.json) includes artifacts, modes, APK/report hashes and counterexamples. These conclusions cover those artifacts/modes, not every same-major JRE or all JNI. JRE8 advertises at most JNI1.8 and rejects GetModule with UnsupportedOperationException; 17/21/25 advertise at most JNI10 and test GetModule success. Coverage counts include explicit rejection paths, not universal slot support.
+These fixture results cover those artifacts/modes, not every same-major JRE or all JNI. JRE8 advertises at most JNI1.8 and rejects GetModule with UnsupportedOperationException; 17/21/25 advertise at most JNI10 and test GetModule success. Coverage counts include explicit rejection paths, not universal slot support.
 
 AngelAura fixtures deploy read-only libraries in original JRE layout and use Pojav preload/JLI_Launch in the app process. Startup sources are pinned in tests/config/pojav-startup.json; no full launcher/product code is imported. Direct private-directory bin/java execution was denied; linker64 version probing succeeded. Record subprocess probes separately from in-process bridge tests. ARM64 exec children explicitly disable heap pointer tagging because manifest settings do not carry over. See the [test manual](../../tests/README.md).
 

@@ -1,0 +1,348 @@
+{
+  "objdump": "GNU objdump (GNU Binutils) 2.44",
+  "images": [
+    {
+      "name": "libc.so.6",
+      "sha256": "0dcb6f09f769317214502d8e2cad91cd1e52577fdad1c9d81b624dd599f9d6df",
+      "needed": [
+        "ld-linux-aarch64.so.1"
+      ],
+      "pt_tls": true,
+      "tls_relocs": {
+        "R_AARCH64_TLS_TPREL64": 17
+      },
+      "imports_selected": [],
+      "disassembly": {
+        "svc_sites": 428,
+        "tp_reads": 1494
+      },
+      "direct_signal_calls": []
+    },
+    {
+      "name": "ld-linux-aarch64.so.1",
+      "sha256": "35384d6f4ea094b0e0a3f833267f82d810e156c77a6cbec8f495a5628725bf54",
+      "needed": [],
+      "pt_tls": false,
+      "tls_relocs": {},
+      "imports_selected": [],
+      "disassembly": {
+        "tp_reads": 31,
+        "svc_sites": 55,
+        "tp_writes": 2
+      },
+      "direct_signal_calls": []
+    },
+    {
+      "name": "libstdc++.so.6",
+      "sha256": "0b91710f234dc87156a5e417057469ceaaa09c72f1869897b7800ed91ac5670e",
+      "needed": [
+        "libm.so.6",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1",
+        "libgcc_s.so.1"
+      ],
+      "pt_tls": true,
+      "tls_relocs": {
+        "R_AARCH64_TLSDESC": 3
+      },
+      "imports_selected": [
+        "abort",
+        "pthread_create",
+        "pthread_key_create",
+        "pthread_setspecific",
+        "syscall"
+      ],
+      "disassembly": {
+        "tp_reads": 5
+      },
+      "direct_signal_calls": []
+    },
+    {
+      "name": "libgcc_s.so.1",
+      "sha256": "b2b3539221f4c1731d6938bfc61fed055094e8d0a527adae10f2721b1c514536",
+      "needed": [
+        "libc.so.6"
+      ],
+      "pt_tls": true,
+      "tls_relocs": {
+        "R_AARCH64_TLSDESC": 1
+      },
+      "imports_selected": [
+        "abort",
+        "pthread_key_create",
+        "pthread_setspecific"
+      ],
+      "disassembly": {
+        "tp_reads": 2
+      },
+      "direct_signal_calls": []
+    },
+    {
+      "name": "C++ compatibility test Guest service",
+      "sha256": "5733a3ac85f154b7c92c2598dfa92247ee874ff607792d77d7c2e0075528acf0",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ],
+      "pt_tls": true,
+      "tls_relocs": {},
+      "imports_selected": [
+        "abort",
+        "pthread_create",
+        "syscall"
+      ],
+      "disassembly": {
+        "tp_reads": 43
+      },
+      "direct_signal_calls": []
+    },
+    {
+      "name": "SDK Guest service",
+      "sha256": "cbe642de951505800a57ba5fc235f33669f89896913db512f967c72219f4f30d",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ],
+      "pt_tls": true,
+      "tls_relocs": {},
+      "imports_selected": [
+        "abort",
+        "syscall"
+      ],
+      "disassembly": {
+        "tp_reads": 16
+      },
+      "direct_signal_calls": []
+    },
+    {
+      "name": "snappy-java-1.1.10.12.jar/org/xerial/snappy/native/Linux/aarch64/libsnappyjava.so",
+      "jar_sha256": "1c03ce77b3f2e926c25a952612e372404d80bc88c6c8052bede964804fabd732",
+      "sha256": "d2540392eb2d856e425685a0314d0a6d641379ecd74d7d7f1475391d90fb1e54",
+      "needed": [
+        "libm.so.6",
+        "libc.so.6"
+      ],
+      "pt_tls": true,
+      "tls_relocs": {
+        "R_AARCH64_TLSDESC": 1
+      },
+      "imports_selected": [
+        "__pthread_key_create",
+        "abort",
+        "syscall"
+      ],
+      "disassembly": {
+        "tp_reads": 2
+      },
+      "direct_signal_calls": []
+    },
+    {
+      "name": "lz4-java-1.8.0.jar/net/jpountz/util/linux/aarch64/liblz4-java.so",
+      "jar_sha256": "d74a3334fb35195009b338a951f918203d6bbca3d1d359033dc33edd1cadc9ef",
+      "sha256": "25f2e16f54b0232d281fc882ba88c3fb6a4d4ae80c9df35d3c3e19457be8b7cc",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ],
+      "pt_tls": false,
+      "tls_relocs": {},
+      "imports_selected": [],
+      "disassembly": {},
+      "direct_signal_calls": []
+    },
+    {
+      "name": "rocksdbjni-10.2.1.jar/librocksdbjni-linux-aarch64.so",
+      "jar_sha256": "4358a08bb96652dca35247137ec42db26e6b71f0a02633a3d7508cf2971f2f8b",
+      "sha256": "d66c468122db1d520d4b0ccc71c58907254b4dd3ce27b882f1f275a0a3b577f7",
+      "needed": [
+        "libpthread.so.0",
+        "librt.so.1",
+        "libdl.so.2",
+        "libstdc++.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ],
+      "pt_tls": true,
+      "tls_relocs": {
+        "R_AARCH64_TLSDESC": 14
+      },
+      "imports_selected": [
+        "__pthread_key_create",
+        "abort",
+        "kill",
+        "pthread_create",
+        "pthread_key_create",
+        "pthread_setspecific",
+        "raise",
+        "signal",
+        "syscall"
+      ],
+      "disassembly": {
+        "tp_reads": 409
+      },
+      "direct_signal_calls": [
+        [
+          "_ZN7rocksdb4port5CrashERKSsi",
+          "6f1124",
+          "kill"
+        ],
+        [
+          "_ZN7rocksdb4port10PrintStackEi",
+          "6f1d2c",
+          "signal"
+        ],
+        [
+          "_ZN7rocksdb4port10PrintStackEi",
+          "6f1d34",
+          "raise"
+        ],
+        [
+          "_ZN7rocksdb4port24InstallStackTraceHandlerEv",
+          "6f1ebc",
+          "signal"
+        ],
+        [
+          "_ZN7rocksdb4port24InstallStackTraceHandlerEv",
+          "6f1ec8",
+          "signal"
+        ],
+        [
+          "_ZN7rocksdb4port24InstallStackTraceHandlerEv",
+          "6f1ed4",
+          "signal"
+        ],
+        [
+          "_ZN7rocksdb4port24InstallStackTraceHandlerEv",
+          "6f1ee0",
+          "signal"
+        ]
+      ]
+    },
+    {
+      "name": "zstd-jni-1.5.7-6.jar/linux/aarch64/libzstd-jni-1.5.7-6.so",
+      "jar_sha256": "8d6feb1da335f3ab13c584c613e23c7b3c61b392e37956872057baf8f0ca1d6f",
+      "sha256": "84b324c21523ca1dbb2e7d145d22d81848e1e015793ad2c6150ca9e7547f0486",
+      "needed": [
+        "libpthread.so.0",
+        "libc.so.6"
+      ],
+      "pt_tls": false,
+      "tls_relocs": {},
+      "imports_selected": [
+        "pthread_create"
+      ],
+      "disassembly": {},
+      "direct_signal_calls": []
+    },
+    {
+      "name": "DistantHorizons-2.0.1-a-1.20.1.jar/distanthorizons/libraries/jpountz/util/linux/aarch64/liblz4-java.so",
+      "jar_sha256": "10d239eaea4286c493ed8371066d81243960c9c5db754a5e728cddc5b9e9dcea",
+      "sha256": "25f2e16f54b0232d281fc882ba88c3fb6a4d4ae80c9df35d3c3e19457be8b7cc",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ],
+      "pt_tls": false,
+      "tls_relocs": {},
+      "imports_selected": [],
+      "disassembly": {},
+      "direct_signal_calls": []
+    },
+    {
+      "name": "DistantHorizons-2.0.1-a-1.20.1.jar/org/sqlite/native/Linux/aarch64/libsqlitejdbc.so",
+      "jar_sha256": "10d239eaea4286c493ed8371066d81243960c9c5db754a5e728cddc5b9e9dcea",
+      "sha256": "d669b6d270d35dc8527d5193ee6de1b294bf3d07c3db0c816a8fcc24b8e1b4cf",
+      "needed": [
+        "libm.so.6",
+        "libpthread.so.0",
+        "libc.so.6"
+      ],
+      "pt_tls": false,
+      "tls_relocs": {},
+      "imports_selected": [
+        "pthread_create"
+      ],
+      "disassembly": {},
+      "direct_signal_calls": []
+    },
+    {
+      "name": "voicechat-fabric-1.20.1-2.5.10.jar/natives/linux-aarch64/liblame4j.so",
+      "jar_sha256": "bf456845270424490406536e8893ee55e2b5a83bdc77622269f848901ca2f40b",
+      "sha256": "e689cc496c12a638623fa3b5ed92c99706ef5aedf57e1b688b298ca327885e92",
+      "needed": [
+        "libgcc_s.so.1",
+        "libpthread.so.0",
+        "libm.so.6",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ],
+      "pt_tls": true,
+      "tls_relocs": {
+        "R_AARCH64_TLSDESC": 4
+      },
+      "imports_selected": [
+        "abort",
+        "pthread_key_create",
+        "pthread_setspecific",
+        "syscall"
+      ],
+      "disassembly": {
+        "tp_reads": 5
+      },
+      "direct_signal_calls": []
+    },
+    {
+      "name": "voicechat-fabric-1.20.1-2.5.10.jar/natives/linux-aarch64/libopus4j.so",
+      "jar_sha256": "bf456845270424490406536e8893ee55e2b5a83bdc77622269f848901ca2f40b",
+      "sha256": "6542bfb0779c21cb7c059692ad811636cb5305b3dfd43562d0e3b7cb96ccab90",
+      "needed": [
+        "libgcc_s.so.1",
+        "libpthread.so.0",
+        "libm.so.6",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ],
+      "pt_tls": true,
+      "tls_relocs": {
+        "R_AARCH64_TLSDESC": 4
+      },
+      "imports_selected": [
+        "abort",
+        "pthread_key_create",
+        "pthread_setspecific",
+        "syscall"
+      ],
+      "disassembly": {
+        "tp_reads": 5
+      },
+      "direct_signal_calls": []
+    },
+    {
+      "name": "voicechat-fabric-1.20.1-2.5.10.jar/natives/linux-aarch64/librnnoise4j.so",
+      "jar_sha256": "bf456845270424490406536e8893ee55e2b5a83bdc77622269f848901ca2f40b",
+      "sha256": "cef0c0a4661232c3437983f061b57509fefd7fcf0c8c8323e212c8d9169cd6f4",
+      "needed": [
+        "libgcc_s.so.1",
+        "libpthread.so.0",
+        "libm.so.6",
+        "libc.so.6"
+      ],
+      "pt_tls": true,
+      "tls_relocs": {
+        "R_AARCH64_TLSDESC": 7
+      },
+      "imports_selected": [
+        "abort",
+        "pthread_key_create",
+        "pthread_setspecific",
+        "syscall"
+      ],
+      "disassembly": {
+        "tp_reads": 8
+      },
+      "direct_signal_calls": []
+    }
+  ]
+}

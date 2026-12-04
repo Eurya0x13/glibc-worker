@@ -14,7 +14,18 @@
 #include "jre-layout.h"
 #endif
 
-int domain_vm_start(JavaVM **vm, JNIEnv **env, enum domain_vm_mode mode) {
+#if defined(__ANDROID__) && defined(JRE_PUBLIC_STARTUP)
+#include <android/log.h>
+
+static int vm_diagnostic(FILE *stream, const char *format, va_list args) {
+  (void)stream;
+  return __android_log_vprint(ANDROID_LOG_INFO, "GWHotSpot", format, args);
+}
+#endif
+
+int domain_vm_start_with_paths(JavaVM **vm, JNIEnv **env,
+                               enum domain_vm_mode mode,
+                               const char *library_path, const char *tmpdir) {
   const char *home = getenv("GW_JAVA_HOME");
   const char *library = getenv("GW_JVM_LIB");
   const char *jar = getenv("GW_DOMAIN_JAR");
@@ -35,8 +46,9 @@ int domain_vm_start(JavaVM **vm, JNIEnv **env, enum domain_vm_mode mode) {
   if (!create) {
     return 1;
   }
-#if defined(__ANDROID__) && JRE_EXPECTED_MAJOR == 21
-  /* AngelAura uses the regular layout and public invocation API. */
+#if defined(__ANDROID__) && \
+    (JRE_EXPECTED_MAJOR == 21 || defined(JRE_PUBLIC_STARTUP))
+  /* These artifacts use the regular layout and public invocation API. */
   const char *libraries[] = {"libverify.so", "libjava.so", "libnet.so",
                              "libnio.so"};
   for (size_t i = 0; i < sizeof libraries / sizeof libraries[0]; ++i) {
@@ -76,27 +88,59 @@ int domain_vm_start(JavaVM **vm, JNIEnv **env, enum domain_vm_mode mode) {
   char *jit_trace = mode == VM_CHECK_JNI_AND_TRACE_JIT
                         ? "-XX:+PrintCompilation"
                         : "-XX:-PrintCompilation";
+  char library_arg[PATH_MAX];
+  if (library_path &&
+      snprintf(library_arg, sizeof library_arg, "-Djava.library.path=%s",
+               library_path) >= (int)sizeof library_arg) {
+    return 1;
+  }
+  char tmp_arg[PATH_MAX];
+  if (snprintf(tmp_arg, sizeof tmp_arg, "-Djava.io.tmpdir=%s",
+               tmpdir ? tmpdir : ".") >= (int)sizeof tmp_arg) {
+    return 1;
+  }
+
   JavaVMOption options[] = {{.optionString = home_arg},
                             {.optionString = cp_arg},
                             {.optionString = boot_arg},
-                            {.optionString = "-Djava.io.tmpdir=."},
+                            {.optionString = tmp_arg},
                             {.optionString = "-Xms16m"},
                             {.optionString = "-Xmx128m"},
                             {.optionString = "-XX:+UseSerialGC"},
                             {.optionString = "-XX:-UsePerfData"},
                             {.optionString = "-XX:ActiveProcessorCount=2"},
-                            {.optionString = "-Xbatch"},
-                            {.optionString = "-XX:-TieredCompilation"},
-                            {.optionString = "-XX:CompileThreshold=100"},
                             {.optionString = jit_trace},
-                            {.optionString = "-Xcheck:jni"}};
+                            {0},
+                            {0},
+                            {0},
+                            {0},
+                            {0},
+                            {0},
+                            {0}};
   JavaVMInitArgs init = {.version = JNI_VERSION_1_6,
-                         .nOptions = sizeof options / sizeof options[0],
+                         .nOptions = sizeof options / sizeof options[0] - 7,
                          .options = options,
                          .ignoreUnrecognized = JNI_FALSE};
-  if (mode == VM_BENCHMARK) {
-    init.nOptions--;
+  if (library_path) {
+    options[init.nOptions++].optionString = library_arg;
   }
+  if (mode != VM_BENCHMARK) {
+    options[init.nOptions++].optionString = "-Xcheck:jni";
+  }
+  if (mode == VM_CHECK_JNI_REDUCED_SIGNALS || mode == VM_CHECK_JNI_EMBEDDED ||
+      mode == VM_CHECK_JNI_INTERPRETED) {
+    options[init.nOptions++].optionString = "-Xrs";
+  }
+  if (mode == VM_CHECK_JNI_INTERPRETED) {
+    options[init.nOptions++].optionString = "-Xint";
+  } else if (mode != VM_CHECK_JNI_EMBEDDED) {
+    options[init.nOptions++].optionString = "-Xbatch";
+    options[init.nOptions++].optionString = "-XX:-TieredCompilation";
+    options[init.nOptions++].optionString = "-XX:CompileThreshold=100";
+  }
+#if defined(__ANDROID__) && defined(JRE_PUBLIC_STARTUP)
+  options[init.nOptions++] = (JavaVMOption){"vfprintf", (void *)vm_diagnostic};
+#endif
 
   jint status = create(vm, (void **)env, &init);
   printf("HOTSPOT_CREATE status=%d\n", status);
@@ -105,4 +149,8 @@ int domain_vm_start(JavaVM **vm, JNIEnv **env, enum domain_vm_mode mode) {
     return 1;
   }
   return 0;
+}
+
+int domain_vm_start(JavaVM **vm, JNIEnv **env, enum domain_vm_mode mode) {
+  return domain_vm_start_with_paths(vm, env, mode, NULL, NULL);
 }

@@ -20,6 +20,14 @@ are `libc.so.6`, `libdl.so.2`, `libm.so.6`, `libpthread.so.0`, `librt.so.1`, and
 the target GNU loader's SONAME. A sole dependency on `libdl.so.2` is sufficient;
 `libdl.so` alone is not a GNU marker.
 
+AUTO inspects only the requested ELF. For example, if an entry DSO imports
+only `libhelper.so` and has no GNU version requirement, AUTO returns
+`GW_PASS` even when the helper imports GNU `libm.so.6`. Opening that helper
+directly selects Guest. An Android build of the helper importing only
+`libm.so` with Android symbol versions returns `GW_PASS`. A C caller that has
+verified the entry's GNU ABI can open it with `GW_OPEN_GUEST` and let the
+Guest loader resolve its dependencies. The JVM adapter uses AUTO.
+
 Explicit GUEST needs caller-confirmed ABI. GW_PASS permits platform handling.
 GW_ERROR must not trigger a bionic retry. owns_handle also recognizes retired
 Guest tags to prevent wrong fallback.
@@ -56,3 +64,21 @@ python3 tests/elf_route.py --libraries /path/to/test-dsos \
 ```
 
 Set `GW_ABI=arm64-v8a` for ARM64 artifacts. Desktop ASan/UBSan classifies metadata only; integration hosts validate Guest execution/lifecycle.
+
+### Optional Linux dual-libc test
+
+Run from the repository root with `CORE_CMAKE_DIR` set to the target's installed directory containing `GlibcWorkerCoreConfig.cmake`. Supplying `GW_ROUTE_TEST_LOADER` enables this test. Its directory must contain the matching `libc.so.6` and `libm.so.6`.
+
+```sh
+runtime=$(python3 core/scripts/build-domain-runtime.py --abi x86_64)
+out=bionic-dlopen/build/route-runtime
+cmake -S bionic-dlopen -B "$out" -DBUILD_TESTING=ON \
+  -DGlibcWorkerCore_DIR="$CORE_CMAKE_DIR" \
+  -DGW_ROUTE_TEST_LOADER="$runtime/ld-linux-x86-64.so.2"
+cmake --build "$out" --target route_runtime_host
+ctest --test-dir "$out" --no-tests=error -R '^explicit_guest_dependency_runtime$' --output-on-failure
+```
+
+The same test passed on native x86_64 Linux and GNU/Linux AArch64 under QEMU user mode. For the latter, use a separate Linux AArch64 cross-build with its matching core install, `--abi arm64-v8a`, `ld-linux-aarch64.so.1`, and `CMAKE_CROSSCOMPILING_EMULATOR='qemu-aarch64;-L;/usr/aarch64-linux-gnu'` (adjust the GNU sysroot for your toolchain).
+
+The unmarked entry returns `GW_PASS` in AUTO and stays loaded through the platform loader. Four explicit `GW_OPEN_GUEST` cycles open the same file under the separate GNU loader, verify the entry, helper and `cos` provider by device and inode, call the function, and close all three Guest images. Each retired handle is rejected while the Host entry remains callable. This covers the public C path with a test transport in one Linux process. Android VM and launcher integration have separate tests.

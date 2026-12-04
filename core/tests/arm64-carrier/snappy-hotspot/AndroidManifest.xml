@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.glibcworker.embeddedload">
+  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="33" />
+  <uses-permission android:name="android.permission.INTERNET" />
+  <application android:debuggable="true" android:extractNativeLibs="true"
+      android:allowBackup="false" android:label="Embedded JRE loader test">
+    <activity android:name=".Runner$Foreground" android:exported="false" />
+  </application>
+  <instrumentation android:name=".Runner" android:targetPackage="dev.glibcworker.embeddedload" />
+</manifest>

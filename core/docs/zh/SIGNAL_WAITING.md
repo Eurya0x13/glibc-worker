@@ -99,6 +99,28 @@ Host 中断之后的余量。输入转换遵循载体的 LP64 libc：GNU 会规�
 证明仅设置 `SA_RESTART` 仍会暴露 `EINTR`。夹具验证 Host TLS 下的通知恢复，
 不等于生产 Guest 处理器在 Java 执行期间进入的验收。
 
+### VM 启动后的显式等待接入
+
+已有 VM 的启动器可链接 `glibc_worker::signal_interpose`，直接调用
+`host_wait.h` 的 LP64 接口。在共享库中嵌入静态制品时，将归档内的
+libc 别名设为局部符号。第一次接入睡眠前调用一次
+`gw_host_wait_prepare()`，准备原生余量回写使用的私有描述符。
+
+在 Host 调用点使用 `gw_host_poll()`、`gw_host_ppoll()`、
+`gw_host_nanosleep()` 和 `gw_host_clock_nanosleep()`。原生 epoll
+就绪由 `gw_host_epoll_wait()` 处理，进程私有 futex 可通过
+`gw_host_wait_futex()` 使用单调时钟的绝对截止时间。私有 Guest
+通知通过认证后，在切到 Guest 前以 Host TLS 调用
+`gw_host_wait_guest_signal()`。可能与 Guest 通知重叠的原生 Host
+处理器，在正常执行前后配对调用 `gw_host_wait_host_signal_enter()`
+和 `gw_host_wait_host_signal_return()`。同一等待收到两类投递时，
+Host 的原生 `EINTR` 优先。`ppoll` 临时掩码屏蔽的 Host 信号保持待处理。
+
+只有 Guest 中断时，等待按原预算重试，Guest 处理器耗时计入预算。接口保留
+就绪结果、绝对睡眠使用的时钟和截止时间，以及可见中断后相对睡眠的原生余量。
+显式接口与启动期拦截共用等待记录和重试实现。启动器可在 VM 运行时接入，
+无需安装全进程信号拦截或改写 VM 私有等待调用。
+
 ### 阻塞 I/O 与私有系统调用入口
 
 Host 管道 I/O 保留所属 libc 和内核的重启语义。运行时的私有通知使用

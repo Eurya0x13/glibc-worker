@@ -51,7 +51,7 @@ binding 的全部模块共用一个存储池；每模块的哈希表索引 Guest
 
 保留相同夹具的修改前后二进制及各自 `inputs.json` 后，使用 `tests/compare_reference_cost.py --device SERIAL --baseline OLD_BINARY --candidate NEW_BINARY --output NEW_DIRECTORY` 做十对平衡 A/B。报告给出每轮十个 trial 的平均每操作 CPU 成本中位数，既不是单调用 P50，也不是 JNI/RPC 的完整往返延迟。
 
-`reference_cost.py --source-ref COMMIT --build-only` 可从 Git 提取指定修订的 Host 存储/引用生产源码，以当前同一夹具和工具链构建控制组；公共协议/JNI 头仍使用当前工作区，不能将它当作完整旧 runtime 的重建。输入记录包含生产源码、夹具和二进制散列。已保留的 ARM64 十对索引前后对照与严格 JNI 回归见 [id-index-arm64.json](../../tests/results/id-index-arm64.json)。
+`reference_cost.py --source-ref COMMIT --build-only` 可从 Git 提取指定修订的 Host 存储/引用生产源码，以当前同一夹具和工具链构建控制组；公共协议/JNI 头仍使用当前工作区，不能将它当作完整旧 runtime 的重建。输入记录包含生产源码、夹具和二进制散列。
 
 ## 所有权、失败和释放
 

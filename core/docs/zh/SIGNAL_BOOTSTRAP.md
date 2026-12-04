@@ -6,10 +6,9 @@
 信号注册入口，在 Host 启动 VM 或执行 Guest 代码前接管继承的信号动作。同一套接口
 支持原生 GNU/Linux 和 Android Host，无需提供 ROM 制品散列或导入槽偏移。
 
-在 Android 上，启动器可以通过 Activity 管理原生子进程，以应用 UID 运行该程序。
-将可执行程序随 APK 原生库打包。已验证的 ARM64 环境通过
-`/system/bin/linker64` 启动安装后的程序。HotSpot 和 glibc Guest 共享子进程的
-地址空间，Android 界面在主管进程的 ART 中运行。
+此入口适用于可在 VM 启动前完成初始化的原生主程序。
+已有 ART 的应用参见 [ARM64 借用载体](BORROWED_CARRIER.md)和
+[ART 启动后的同步故障接口](#art-启动后的-guest-同步故障)。
 
 ## 链接与启动
 
@@ -39,9 +38,33 @@ target_link_libraries(native_host PRIVATE
    在启动线程调用 `gw_host_signal_restore()`。运行时映射保留到进程退出。
 
 启动和关闭接口返回零或 errno 值。`EALREADY` 表示路由器已启动。`EIO` 需要由
-主管进程丢弃子进程。关闭时遇到 `EBUSY`，可待尚在使用的资源静止后重试。Host
+接入方结束该进程。关闭时遇到 `EBUSY`，可待尚在使用的资源静止后重试。Host
 须通过主程序导出的入口注册受管信号。裸系统调用和从 libc 句柄直接取得的函数
 指针会绕过该路由。
+
+## ART 启动后的 Guest 同步故障
+
+Android 应用在 ART 启动后可链接 `glibc_worker::core`，通过
+`host_fault_chain.h` 接入 Guest 同步故障。该接口保留 ART 的外层处置，
+允许 HotSpot 在启动时记录后备入口，无需 ROM profile 或 ART 私有偏移。
+
+1. 在启动 HotSpot 前，对每个受管故障信号调用一次
+   `gw_host_fault_chain_install(number)`。这会修改进程级处置，须与其他
+   原生处置更新串行执行。一次性后备处理器或无法核实的入口返回
+   `ENOTSUP`。回滚失败返回 `EIO`，处理器映射须继续驻留。
+2. 在当前 Host 载体上持有 Guest 模块引用，传入可执行地址范围和回调，
+   调用 `gw_host_fault_chain_publish()`。每条载体对同一信号可登记一条路由。
+   入口核对载体的内核 TID、原生线程指针、正值 `si_code` 和故障 PC。
+   调用方负责准备 Guest TLS，回调收到原始原生信号帧并正常返回。
+3. 释放模块、回调状态或载体前调用 `gw_host_fault_chain_retire()`。
+   `EBUSY` 表示已撤销新投递，等正在选择路由或正在执行的回调结束后重试。
+   `ENOMEM` 表示路由仍有效。回收成功后句柄失效。
+4. Guest 会话之间保留进程信号链。最终关闭时，待所有路由回收后调用
+   `gw_host_fault_chain_close()`。HotSpot 可能保留入口地址，入口及前序
+   Host 处理器的映射须保留到进程退出。
+
+该接口覆盖指定作用域的同步故障和正常回调返回。Guest 异步投递、等待重启
+和跨域上下文切换使用各自的路径。
 
 ## JVM 接入由启动器维护
 

@@ -2,11 +2,8 @@
 
 [English](../en/PERFORMANCE.md) | [简体中文](../zh/PERFORMANCE.md)
 
-The fixture measures synchronous native calls through the JVM's
-`System.load` adapter. HotSpot, bionic and the GNU Guest share a native
-child under the application's UID. The executable installs the
-[Host signal bootstrap](../../../core/docs/en/SIGNAL_BOOTSTRAP.md) before
-starting the JVM.
+This benchmark measures the JVM's direct bionic JNI path and the same-thread
+GNU JNI bridge in fresh native processes under the application's UID.
 
 ## Reproduction
 
@@ -20,11 +17,8 @@ python3 jvm-jni/tests/same-thread/performance.py \
   --pairs 10 --threads 1 8
 ```
 
-The runner verifies native inputs and the installed APK digest, uses a fresh
-application process for every run, alternates direct bionic JNI and same-thread GNU JNI at each concurrency level. It does
-not change affinity, scheduler policy, spin budgets, or production defaults.
-Only the test application is stopped and relaunched. Keep the device otherwise
-idle; temperature and Android thermal status are saved before/after each run.
+The runner verifies the native build and APK digest, alternates the backends
+and records device thermal state before and after each sample.
 
 ## Workloads and accounting
 
@@ -35,15 +29,13 @@ ordinary reference builds the same fixture source with the Android compiler and
 bypasses the Guest loader. Different compilers/libcs make it a reference floor,
 not an exact algebraic subtraction of bridge instructions.
 
-The System.load JNI fixture uses `-O3` for both the bionic and GNU Guest builds.
-The [64 KiB array comparison](../../tests/results/same-thread/array64k/REPORT.md)
-shows how the optimization level affects the generated traversal on ARM64.
+Both JNI fixture builds use `-O3`.
 
 Each case creates one or eight calling Java threads, warms each with eight
 batches, and takes thirty batches of 256 calls (64 for the large array).
 The process CPU/switch window starts after all callers finish warmup and ends
 when all finish their batches. It includes all process threads, including
-Guest workers, VM/ART background work, latch coordination and scheduling;
+Guest workers, VM background work, latch coordination and scheduling;
 it is not CPU attributed exclusively to bridge functions. Aggregate wall time
 per completed call is an inverse throughput metric at eight threads, not
 individual request latency. Initialization and ClassLoader cleanup are outside
@@ -57,7 +49,7 @@ not held constant at the very end of either phase.
 
 Return values/checksums are verified; the runner also requires the requested
 Guest/direct loader, successful ClassLoader unload, zero live modules/closures,
-VM destruction and the ART signal-chain route. CheckJNI, JFR, forced signal
+VM destruction and the Host signal route. CheckJNI, JFR, forced signal
 probes and forced GC are excluded from timed work. Forced GC is used only
 after measurement to verify unload. The VM retains the fixture's explicit
 Xbatch/non-tiered compilation and low compilation threshold; this is a controlled
@@ -68,9 +60,7 @@ bridge benchmark, not a replication of arbitrary launcher JVM flags.
 Every run directory under `jvm-jni/build/tests/system-load/arm64-v8a/performance`
 contains native identities, APK hash, device state, compressed unedited output,
 and incremental structured summaries. Comparisons use paired ratios and report
-how many pairs improve and retain raw outliers. Historical ten-pair measurements from the former ART-inline fixture,
-raw timing samples and artifact identities are in the
-[performance archive](../../tests/results/same-thread/performance/REPORT.md).
+how many pairs improve and retain raw outliers.
 
 To generate a report from a completed capture:
 
@@ -98,22 +88,10 @@ Each call compresses 4 KiB at level 1, decompresses the result, and checks
 every byte. The allocating Java APIs, context creation, and GC contribute to
 the elapsed time. The first 100 and next 400 calls are recorded separately to
 show startup. Three warmup batches of 4,096 calls and four measured batches of
-4,096 calls then execute the same loop. In one ARM64 trace the original
-400-call window contained 73 ms of C2 compiler CPU and an 18 ms young GC pause.
+4,096 calls then execute the same loop.
 
 The printed directory contains both raw streams and `zstd.json`. Each window
 has monotonic timestamps and a HotSpot compilation event count. A compilation
 event in a measured window leaves the median unset and makes the run exit
 unsuccessfully. GC pauses remain included. Compare fresh processes in
 alternating order and keep an identical-binary control for small changes.
-
-The [ARM64 paired measurements](../../tests/results/same-thread/zstd-4k-arm64.csv)
-used ten blocks of four fresh VMs on a V2239A with Android 13 and Pojav JRE 17.
-`prior` is `7ecb58e`, `shipped` is `11420f1`, and `sham` runs the identical
-`shipped` binary. `skip` changes only the final same-thread response to bypass
-`full_host_poll` when complete. Each adjacent pair of blocks reverses its
-order. The cold columns cover the 400 calls after the first 100. The warm
-columns cover the final 8,000 calls after 10,100 warmup calls. All values are
-microseconds per round trip. C2 and caller columns are thread CPU, and the CPU
-column covers the whole VM process. In steady state both `skip` and `sham`
-beat `shipped` in five of ten wall-time comparisons.

@@ -31,7 +31,6 @@ Android ARM64 真机已验证清单中固定的 JRE8、17、21、25 制品。17/
 | AngelAura21，21.0.1-internal | Pojav 目录布局 + JLI | 严格 smoke / coverage 均通过 |
 | AngelAura25，25.0.5-internal | 同上，另固定 NDK libc++ | 严格 smoke / coverage 均通过 |
 
-制品、模式、APK/报告散列与反例摘要见 [验证记录](../../tests/results/android-jres-arm64.json)。
 
 运行结论只覆盖这些固定制品与上述模式，不代表所有同主版本 JRE 或完整 JNI 规范通过。公开桥在 JRE8 上最高声明 JNI1.8，并测试 GetModule 抛 UnsupportedOperationException；17/21/25 最高声明 JNI10，并测试 GetModule 正常返回。功能触达计数包含明确拒绝路径，不表示宿主支持全部槽。
 

@@ -11,3 +11,7 @@
 **/build/
 **/vendor/
 **/work/
+
+# Local validation captures and experimental reports.
+/target/test-results/
+**/tests/results/

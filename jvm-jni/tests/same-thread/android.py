@@ -1,4 +1,4 @@
-"""Package the pinned Android HotSpot/domain fixture under application UID."""
+"""Run the pinned native HotSpot fixture under a debug APK’s application UID."""
 
 import argparse
 import fcntl
@@ -7,8 +7,9 @@ import json
 import os
 import shutil
 import subprocess
-import time
 from pathlib import Path
+
+from app_uid import digest_file, installed_paths, run_fixture
 
 source = Path(__file__).resolve().parent
 project = source.parents[1]
@@ -52,16 +53,13 @@ fixture = (
 )
 apk = output / f"{fixture}-{abi}.apk"
 identity = apk.with_suffix(".json")
-
-
-def digest_file(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+package_schema = 2
 
 
 build_hash = digest_file(native / "manifest.json")
 if args.reuse_apk:
     if json.loads(identity.read_text()) != {
+        "schema": package_schema,
         "manifest": build_hash,
         "apk": digest_file(apk),
     }:
@@ -167,7 +165,14 @@ else:
             output / "android-app/outputs/apk/debug/app-debug.apk", apk
         )
         identity.write_text(
-            json.dumps({"manifest": build_hash, "apk": digest_file(apk)}) + "\n"
+            json.dumps(
+                {
+                    "schema": package_schema,
+                    "manifest": build_hash,
+                    "apk": digest_file(apk),
+                }
+            )
+            + "\n"
         )
 if args.build_only:
     print(apk)
@@ -179,84 +184,28 @@ evidence.mkdir(parents=True, exist_ok=True)
     json.dumps(manifest, indent=2) + "\n"
 )
 adb = ["adb", "-s", args.serial]
-package = "dev.glibc.worker.domains.bootstrap"
-activity = package + "/dev.glibc.worker.domains.hotspot.MainActivity"
-# A previous run may have left a complete report. Remove it before launch so
-# polling cannot mistake that report for the result of the new executable.
-subprocess.run([*adb, "shell", "am", "force-stop", package], check=True)
-installed = subprocess.run(
-    [*adb, "shell", "pm", "list", "packages", package],
-    capture_output=True,
-    text=True,
+subprocess.run(
+    [*adb, "install", "--no-incremental", "--streaming", "-r", str(apk)],
     check=True,
 )
-if "package:" + package in installed.stdout.splitlines():
-    subprocess.run(
-        [
-            *adb,
-            "shell",
-            "run-as",
-            package,
-            "rm",
-            "-f",
-            "files/native-report.txt",
-        ],
-        check=True,
-    )
-subprocess.run(
-    [*adb, "install", "-r", str(apk)],
-    check=True,
+native_dir, apk_sha256 = installed_paths(adb, apk, abi)
+application_uid, exit_status = run_fixture(
+    adb,
+    apk,
+    native_dir,
+    profile,
+    fixture,
+    args.timeout,
+    evidence / "native-report.txt",
 )
-installed = subprocess.check_output(
-    [*adb, "shell", "pm", "path", package], text=True
-)
-installed = installed.strip().removeprefix("package:")
-with apk.open("rb") as built_apk:
-    apk_sha256 = hashlib.file_digest(built_apk, "sha256").hexdigest()
-digest = subprocess.check_output(
-    [*adb, "shell", "sha256sum", installed], text=True
-).split()[0]
-if digest != apk_sha256:
-    raise SystemExit("Installed APK differs from the build")
-options = ["--ez", "signalPressure", "true"] if args.system_load else []
-subprocess.run(
-    [*adb, "shell", "am", "start", "-n", activity, *options], check=True
-)
-deadline = time.monotonic() + args.timeout
-report = ""
-while time.monotonic() < deadline:
-    read = subprocess.run(
-        [*adb, "shell", "run-as", package, "cat", "files/native-report.txt"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    report = read.stdout
-    if any(
-        marker in report
-        for marker in (
-            "APP_DOMAIN_SUPERVISOR_PID=",
-            "APP_DOMAIN_RESULT=",
-        )
-    ):
-        break
-    time.sleep(1)
-(evidence / "native-report.txt").write_text(report)
+
+report = (evidence / "native-report.txt").read_text(errors="replace")
 
 
 def records(marker):
     prefix = marker + " "
     return [
         json.loads(line[len(prefix) :])
-        for line in report.splitlines()
-        if line.startswith(prefix)
-    ]
-
-
-def values(key):
-    prefix = key + "="
-    return [
-        int(line[len(prefix) :])
         for line in report.splitlines()
         if line.startswith(prefix)
     ]
@@ -270,18 +219,12 @@ if args.system_load:
     rows = records("SYSTEM_LOAD_RESULT")
     life = records("SYSTEM_LOAD_LIFECYCLE")
     jvm = records("JVM_ARTIFACT")
-    uids = values("APP_DOMAIN_SUPERVISOR_UID")
-    supervisors = values("APP_DOMAIN_SUPERVISOR_PID")
     if (
-        len(uids) != 1
-        or uids[0] < 10000
-        or len(supervisors) != 1
-        or [row["stage"] for row in bootstrap]
+        [row["stage"] for row in bootstrap]
         != ["before-vm", "after-vm", "after-guest-jni"]
         or len({row["pid"] for row in bootstrap}) != 1
         or any(
-            row["pid"] == supervisors[0]
-            or row["uid"] != uids[0]
+            row["uid"] != application_uid
             or row["art_loaded"]
             or not row["router_verified"]
             for row in bootstrap
@@ -319,19 +262,19 @@ if args.system_load:
         or len(life) != 1
         or not life[0]["vm_destroyed"]
         or life[0]["domains_created"] < 2
-        or values("APP_DOMAIN_EXIT") != [0]
+        or exit_status != 0
         or "WARNING in native method" in report
         or "handler modified" in report
     ):
         raise SystemExit(f"System.load application fixture failed: {evidence}")
     result = {
         "result": "PASS",
-        "execution": "android-application-exec-child",
+        "execution": "android-app-uid",
         "bootstrap": bootstrap,
         "pressure": pressure,
         "signal_delivery": delivery[0],
         "bionic_registration": bionic[0],
-        "supervisor_uid": uids[0],
+        "application_uid": application_uid,
         "contract": rows[0],
         "lifecycle": life[0],
         "jre": profile["id"],
@@ -366,11 +309,6 @@ if args.jni_domain:
         for line in report.splitlines()
         if line.startswith("JNI_DOMAIN_RESULT ")
     ]
-    uids = [
-        int(line.removeprefix("APP_DOMAIN_SUPERVISOR_UID="))
-        for line in report.splitlines()
-        if line.startswith("APP_DOMAIN_SUPERVISOR_UID=")
-    ]
     if (
         len(rows) != 1
         or rows[0]
@@ -381,8 +319,6 @@ if args.jni_domain:
             "benchmark": 0,
             "errors": 0,
         }
-        or len(uids) != 1
-        or uids[0] < 10000
         or len(coverage) != 1
         or coverage[0]["apis"] != 234
         or coverage[0]["contexts"] < 48
@@ -403,7 +339,7 @@ if args.jni_domain:
         or coverage[0]["domains_created"] != coverage[0]["domains_finished"]
         or coverage[0]["sr_deliveries"] <= 0
         or guests != [{"created": 32, "passed": 32}]
-        or "APP_DOMAIN_EXIT=0" not in report
+        or exit_status != 0
         or "WARNING in native method" in report
         or "handler modified" in report
     ):
@@ -412,8 +348,8 @@ if args.jni_domain:
         )
     result = {
         **rows[0],
-        "execution": "android-application-exec-child",
-        "supervisor_uid": uids[0],
+        "execution": "android-app-uid",
+        "application_uid": application_uid,
         "coverage": coverage[0],
         "guest_threads": guests[0],
         "conformance": contracts[0],
@@ -445,8 +381,8 @@ if (
     or len(rows) != 1
     or rows[0]["result"] != "PASS"
     or rows[0]["failures"]
-    or rows[0]["uid"] < 10000
-    or "APP_DOMAIN_EXIT=0" not in report
+    or rows[0]["uid"] != application_uid
+    or exit_status != 0
     or "DomainProbe::callback" not in report
     or vm_rows[0]["forwarded_faults"] <= 0
     or len(signal_rows) != 1
@@ -456,7 +392,7 @@ if (
     raise SystemExit(f"Application probe failed; retained report: {evidence}")
 result = rows[0]
 result.update(
-    execution="android-application-exec-child",
+    execution="android-app-uid",
     hotspot_fixture=vm_rows[0],
     signal_router=signal_rows[0],
     full_guest_jni_bridge_validated=False,

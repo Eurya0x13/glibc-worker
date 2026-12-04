@@ -1,0 +1,140 @@
+{
+  "profiles": {
+    "art-jni-baseline": {
+      "apk_sha256": "0af5113c69a3dd9a2470203a384127786354f45f91d876367fb31c3cdecf09e8",
+      "providers": {
+        "libc.so.6": "08f4d7f67cb7b12cfdd991b4ea27d31e38e56e5696521405ca20e23146f143ba",
+        "ld-linux-aarch64.so.1": "ebe17658663de65ab3aa4f0ae500834c705505ad22125a939e75dd77f4c4e9c2",
+        "libm.so.6": "f06eac8b2985231357abe7a0310edbb1784c7e528a8101c8eb6ec8edef02a280"
+      }
+    },
+    "art-jni-guarded": {
+      "apk_sha256": "eefc5bb45619d1b3fb595331caa5cc0bae66d6d610512001c6a5bd0007be4825",
+      "providers": {
+        "libc.so.6": "f2b4807db9b7d01236a424baf5fc6a841120c60e855b187737ea48b85d9a955c",
+        "ld-linux-aarch64.so.1": "9227894662d98ca90721893a0a0760c948fbd3d3adc87458a526d948c24f8af5",
+        "libm.so.6": "f06eac8b2985231357abe7a0310edbb1784c7e528a8101c8eb6ec8edef02a280"
+      }
+    },
+    "advanced-art": {
+      "apk_sha256": "5170316bfa4f08a5976225caf530e14a8b20341f017d3ef62ec60c5cf60fe391",
+      "providers": {
+        "libc.so.6": "1688dd69ad95d2416652018242b4dbec8b661c74d4e1866f1afbd43ca1e6c42a",
+        "ld-linux-aarch64.so.1": "d88120a0b74c366a2684b37cce98e4f685976d4abfa158ae300aeed92767f4ce",
+        "libm.so.6": "f06eac8b2985231357abe7a0310edbb1784c7e528a8101c8eb6ec8edef02a280"
+      }
+    },
+    "snappy-java-art": {
+      "apk_sha256": "ac8a56a6d32b89cdb22fd62072d54e84e8a9e33c8a94cfc23de61793e6218ee8",
+      "providers": {
+        "libc.so.6": "738949898939c50efa7a2ba5ed4ca4ff75188e98e5425d8a67d33ca18dcf7406",
+        "ld-linux-aarch64.so.1": "5d5aa1f154eedf6b9263ff5c99c53a5e96f0c0ac27fb114518e60b5317fc3d3a",
+        "libm.so.6": "f06eac8b2985231357abe7a0310edbb1784c7e528a8101c8eb6ec8edef02a280"
+      }
+    }
+  },
+  "entries": {
+    "d2540392eb2d856e425685a0314d0a6d641379ecd74d7d7f1475391d90fb1e54": {
+      "module": "libsnappyjava.so",
+      "needed": [
+        "libm.so.6",
+        "libc.so.6"
+      ],
+      "groups": [
+        {
+          "profiles": [
+            "art-jni-baseline",
+            "art-jni-guarded",
+            "advanced-art"
+          ],
+          "probe_build": true,
+          "symbols": [
+            "__cxa_get_globals_fast"
+          ]
+        },
+        {
+          "profiles": [
+            "snappy-java-art"
+          ],
+          "probe_build": false,
+          "symbols": [
+            "Java_org_xerial_snappy_SnappyNative_isValidCompressedBuffer__JJJ",
+            "Java_org_xerial_snappy_SnappyNative_uncompressedLength__JJ",
+            "Java_org_xerial_snappy_SnappyNative_rawUncompress__JJJ"
+          ]
+        }
+      ]
+    },
+    "25f2e16f54b0232d281fc882ba88c3fb6a4d4ae80c9df35d3c3e19457be8b7cc": {
+      "module": "liblz4-java.so",
+      "needed": [
+        "libc.so.6",
+        "ld-linux-aarch64.so.1"
+      ],
+      "groups": [
+        {
+          "profiles": [
+            "art-jni-baseline",
+            "art-jni-guarded",
+            "advanced-art"
+          ],
+          "probe_build": true,
+          "symbols": [
+            "XXH64",
+            "Java_net_jpountz_xxhash_XXHashJNI_XXH64BB"
+          ]
+        }
+      ]
+    }
+  },
+  "legacy": {
+    "0dcb6f09f769317214502d8e2cad91cd1e52577fdad1c9d81b624dd599f9d6df": {
+      "module": "libc.so.6",
+      "reason": "no-validated-entry"
+    },
+    "35384d6f4ea094b0e0a3f833267f82d810e156c77a6cbec8f495a5628725bf54": {
+      "module": "ld-linux-aarch64.so.1",
+      "reason": "no-validated-entry"
+    },
+    "0b91710f234dc87156a5e417057469ceaaa09c72f1869897b7800ed91ac5670e": {
+      "module": "libstdc++.so.6",
+      "reason": "no-validated-entry"
+    },
+    "b2b3539221f4c1731d6938bfc61fed055094e8d0a527adae10f2721b1c514536": {
+      "module": "libgcc_s.so.1",
+      "reason": "no-validated-entry"
+    },
+    "5733a3ac85f154b7c92c2598dfa92247ee874ff607792d77d7c2e0075528acf0": {
+      "module": "C++ compatibility test Guest service",
+      "reason": "service-fixed-tp"
+    },
+    "cbe642de951505800a57ba5fc235f33669f89896913db512f967c72219f4f30d": {
+      "module": "SDK Guest service",
+      "reason": "service-fixed-tp"
+    },
+    "d66c468122db1d520d4b0ccc71c58907254b4dd3ce27b882f1f275a0a3b577f7": {
+      "module": "librocksdbjni-linux-aarch64.so",
+      "reason": "no-validated-entry"
+    },
+    "84b324c21523ca1dbb2e7d145d22d81848e1e015793ad2c6150ca9e7547f0486": {
+      "module": "libzstd-jni-1.5.7-6.so",
+      "reason": "no-validated-entry"
+    },
+    "d669b6d270d35dc8527d5193ee6de1b294bf3d07c3db0c816a8fcc24b8e1b4cf": {
+      "module": "libsqlitejdbc.so",
+      "reason": "no-validated-entry"
+    },
+    "e689cc496c12a638623fa3b5ed92c99706ef5aedf57e1b688b298ca327885e92": {
+      "module": "liblame4j.so",
+      "reason": "no-validated-entry"
+    },
+    "6542bfb0779c21cb7c059692ad811636cb5305b3dfd43562d0e3b7cb96ccab90": {
+      "module": "libopus4j.so",
+      "reason": "no-validated-entry"
+    },
+    "cef0c0a4661232c3437983f061b57509fefd7fcf0c8c8323e212c8d9169cd6f4": {
+      "module": "librnnoise4j.so",
+      "reason": "no-validated-entry"
+    }
+  }
+}

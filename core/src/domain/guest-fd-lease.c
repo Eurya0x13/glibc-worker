@@ -8,7 +8,19 @@
 #include <string.h>
 #include <sys/mman.h>
 
-static __thread struct gw_guest_fd_lease *loans;
+static __thread struct gw_guest_fd_lease *native_loans;
+#ifdef GW_BORROWED_CARRIER
+extern struct gw_guest_fd_lease **gw_borrowed_fd_lease_slot(void);
+
+static struct gw_guest_fd_lease **lease_slot(void) {
+  struct gw_guest_fd_lease **borrowed = gw_borrowed_fd_lease_slot();
+  return borrowed ? borrowed : &native_loans;
+}
+
+#define loans (*lease_slot())
+#else
+#define loans native_loans
+#endif
 extern const void *gw_guest_fd_scope(void) __attribute__((weak));
 
 int gw_guest_fd_lease_open(struct gw_guest_fd_lease **out,
