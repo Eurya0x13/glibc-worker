@@ -26,10 +26,17 @@ void gw_jvm_throw(JNIEnv *env, const struct gw_loader_error *error) {
   }
 }
 
-/* Undoes a backend open whose Java-side publish failed: forget the owner,
- * close the Guest module, then re-raise the original exception; secondary
- * failures are cleared for it. A failed close leaks the handle and is only
- * reported for process disposal. */
+static int retire_owned(JNIEnv *env, uint64_t id,
+                        struct gw_loader_error *error) {
+  if (gw_jvm.backend->struct_size >= sizeof *gw_jvm.backend &&
+      gw_jvm.backend->retire) {
+    return gw_jvm.backend->retire(env, id, error);
+  }
+  return gw_jvm.backend->close(env, id, error);
+}
+
+/* Undoes an open whose Java-side publish failed. Retire the image and
+ * re-raise the original exception after clearing secondary failures. */
 static void rollback_open(JNIEnv *env, uint64_t id) {
   jthrowable cause = (*env)->ExceptionOccurred(env);
   if (cause) {
@@ -42,7 +49,7 @@ static void rollback_open(JNIEnv *env, uint64_t id) {
   }
 
   struct gw_loader_error error = {0};
-  if (gw_jvm.backend->close(env, id, &error) != GW_OK) {
+  if (retire_owned(env, id, &error) != GW_OK) {
     fprintf(stderr,
             "JVM_JNI rollback_close_failed handle=%llx "
             "process_disposal_required=1\n",
@@ -130,11 +137,11 @@ int gw_jvm_open(JNIEnv *env, jobject impl, jstring name, int throw_if_fail) {
   return rc;
 }
 
-/* GW_PASS means the id is not backend-owned and the proxy still calls the
- * original unload; the owner entry is dropped only after a real close. */
+/* GW_PASS selects the original VM unload. On GW_OK the backend has either
+ * closed the image or taken ownership of the one-shot unload notification. */
 int gw_jvm_close(JNIEnv *env, uint64_t id) {
   struct gw_loader_error error = {0};
-  int rc = gw_jvm.backend->close(env, id, &error);
+  int rc = retire_owned(env, id, &error);
 
   if (rc == GW_OK) {
     (*env)->CallStaticVoidMethod(env, gw_jvm.helper, gw_jvm.forget, (jlong)id);

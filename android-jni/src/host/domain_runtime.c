@@ -1,10 +1,14 @@
 #define _GNU_SOURCE
 #include "domain_runtime.h"
 #include "dlopen_backend.h"
+#include "loader_backend_internal.h"
 #include "nonlocal-mask.h"
 #include "signal_channel.h"
 #include <time.h>
 #include <errno.h>
+#if defined(__ANDROID__) && defined(__aarch64__)
+#include "borrowed-platform.h"
+#endif
 #ifdef GW_DOMAIN_NONLOCAL
 #include "signal-stack.h"
 #endif
@@ -20,6 +24,20 @@ static _Thread_local struct signal_slot *current_signal;
 _Atomic int domains_created, domains_finished;
 _Atomic int fail_next_context, expected_errors;
 static _Thread_local int host_tls;
+#if defined(__ANDROID__) && defined(__aarch64__)
+int gw_domain_borrowed_x18;
+static _Thread_local struct gw_borrowed_host_stack borrowed_stack;
+#endif
+
+static void switch_to_guest(struct exchange *e) {
+#if defined(__ANDROID__) && defined(__aarch64__)
+  if (gw_domain_borrowed_x18) {
+    gw_borrowed_platform_swap(&e->host, &e->guest, &borrowed_stack);
+    return;
+  }
+#endif
+  e->swap(&e->host, &e->guest);
+}
 
 #ifdef GW_DOMAIN_NONLOCAL
 int gw_domain_rpc_recoverable(void) {
@@ -143,16 +161,29 @@ int gw_domain_borrowed(void) {
   return (session.handshake.required & GW_DOMAIN_CAP_BORROWED) != 0;
 }
 
-int gw_domain_loader_begin(void) {
+static int loader_begin(int wait) {
   if (!gw_domain_borrowed()) {
     return 0;
   }
-  if (!borrowed_depth && pthread_mutex_trylock(&borrowed_lock)) {
-    return EBUSY;
+  if (!borrowed_depth) {
+    int error = wait ? pthread_mutex_lock(&borrowed_lock)
+                     : pthread_mutex_trylock(&borrowed_lock);
+    if (error) {
+      return error;
+    }
   }
 
   borrowed_depth++;
   return 0;
+}
+
+int gw_domain_loader_begin(void) {
+  return loader_begin(0);
+}
+
+/* The retirement worker and exiting native threads hold no VM loader lock. */
+int gw_domain_loader_wait(void) {
+  return loader_begin(1);
 }
 
 void gw_domain_loader_end(void) {
@@ -293,7 +324,7 @@ int gw_domain_command(struct host_context *host, struct fb_call *call,
     gw_signal_stack_get(&e->host_altstack);
     current->executing_guest = 1;
 #endif
-    e->swap(&e->host, &e->guest);
+    switch_to_guest(e);
 #ifdef GW_DOMAIN_NONLOCAL
     current->executing_guest = 0;
     gw_signal_stack_set(&e->host_altstack);
@@ -491,6 +522,7 @@ int gw_domain_context_start(struct host_context *host) {
   current = c;
   c->id = host->id;
   c->fail_allocate = injected;
+  c->borrowed_retirement = gw_loader_on_retirement_thread();
   struct exchange *e = &c->exchange;
   e->swap = domain_swap;
   e->host_tid = w->host_tid;
@@ -511,6 +543,17 @@ int gw_domain_context_start(struct host_context *host) {
     goto fail;
   }
   int borrowed = gw_domain_borrowed();
+#if defined(__ANDROID__) && defined(__aarch64__)
+  if (gw_domain_borrowed_x18 && gw_borrowed_platform_verify()) {
+    gw_dlopen_quarantine();
+    gw_domain_loader_end();
+    goto fail;
+  }
+  if (gw_domain_borrowed_x18 && gw_borrowed_platform_stack(&borrowed_stack)) {
+    gw_domain_loader_end();
+    goto fail;
+  }
+#endif
   if (borrowed) {
     e->guest.tp = (uintptr_t)__builtin_thread_pointer();
   } else {
@@ -548,7 +591,7 @@ int gw_domain_context_start(struct host_context *host) {
   e->host_mask_valid = 1;
   gw_signal_stack_get(&e->host_altstack);
 #endif
-  e->swap(&e->host, &e->guest);
+  switch_to_guest(e);
   gw_domain_loader_end();
 #ifdef GW_DOMAIN_NONLOCAL
   gw_signal_stack_set(&e->host_altstack);
@@ -595,9 +638,12 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
       c->abort_resume) {
     return EBUSY;
   }
-  int error = gw_domain_borrowed()
-                  ? gw_domain_loader_begin()
-                  : signal_prepare_release(current_signal, thread_exiting);
+  int error;
+  if (gw_domain_borrowed()) {
+    error = thread_exiting ? gw_domain_loader_wait() : gw_domain_loader_begin();
+  } else {
+    error = signal_prepare_release(current_signal, thread_exiting);
+  }
   if (error) {
     return error;
   }
@@ -606,7 +652,7 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
   uint64_t host_mask = gw_nonlocal_mask_block();
   gw_signal_stack_get(&c->exchange.host_altstack);
 #endif
-  c->exchange.swap(&c->exchange.host, &c->exchange.guest);
+  switch_to_guest(&c->exchange);
 #ifdef GW_DOMAIN_NONLOCAL
   gw_signal_stack_set(&c->exchange.host_altstack);
   if (session.guest_notification) {
@@ -617,12 +663,15 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
 #endif
   REQUIRE(c->exchange.state == DOMAIN_DONE);
   if (gw_domain_borrowed() && c->borrowed_stop_error) {
+    fprintf(stderr, "Borrowed JNI carrier detach failed (%d)\n",
+            c->borrowed_stop_error);
     gw_dlopen_quarantine();
     gw_domain_loader_end();
     return EIO;
   }
   error = owner_command(c, JNI_DOMAIN_FREE);
   if (error && gw_domain_borrowed()) {
+    fprintf(stderr, "Borrowed JNI carrier release failed (%d)\n", error);
     gw_dlopen_quarantine();
     gw_domain_loader_end();
     return EIO;

@@ -199,7 +199,9 @@ int fh_transport_close(JNIEnv *env, uint64_t id,
 #ifdef GW_DOMAIN_JNI
   int temporary = gw_domain_borrowed() && !gw_host_current;
   if (temporary) {
-    if (gw_domain_loader_begin()) {
+    int busy = gw_loader_on_retirement_thread() ? gw_domain_loader_wait()
+                                                : gw_domain_loader_begin();
+    if (busy) {
       return gw_loader_fail(error, GW_E_BUSY, "Borrowed JNI carrier is busy");
     }
     struct host_context *c = fh_context(env, error);

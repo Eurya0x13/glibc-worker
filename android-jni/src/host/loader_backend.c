@@ -3,8 +3,115 @@
 #include "jni_capabilities.h"
 #include <stdio.h>
 #include <string.h>
+#ifdef GW_DOMAIN_JNI
+#include "domain_runtime.h"
+#include "host_internal.h"
+#endif
 
 static struct gw_loader_config config;
+
+#ifdef GW_DOMAIN_JNI
+static struct {
+  pthread_mutex_t lock;
+  pthread_cond_t ready;
+  pthread_t thread;
+  uint64_t queue[FB_MODULES];
+  unsigned next, count;
+  int started, stop;
+} retirement = {.lock = PTHREAD_MUTEX_INITIALIZER,
+                .ready = PTHREAD_COND_INITIALIZER};
+
+static _Thread_local int retirement_thread;
+
+int gw_loader_on_retirement_thread(void) {
+  return retirement_thread;
+}
+
+static void *retire_images(void *unused) {
+  (void)unused;
+  retirement_thread = 1;
+  JavaVMAttachArgs args = {.version = JNI_VERSION_1_6,
+                           .name = "glibc-worker-unload"};
+  JNIEnv *env = NULL;
+  if ((*gw_host_vm)->AttachCurrentThreadAsDaemon(gw_host_vm, &env, &args) !=
+      JNI_OK) {
+    gw_dlopen_quarantine();
+    return NULL;
+  }
+
+  for (;;) {
+    pthread_mutex_lock(&retirement.lock);
+    while (!retirement.count && !retirement.stop) {
+      pthread_cond_wait(&retirement.ready, &retirement.lock);
+    }
+    if (!retirement.count) {
+      pthread_mutex_unlock(&retirement.lock);
+      break;
+    }
+    uint64_t id = retirement.queue[retirement.next];
+    retirement.next = (retirement.next + 1) % FB_MODULES;
+    retirement.count--;
+    pthread_mutex_unlock(&retirement.lock);
+
+    struct gw_loader_error error = {0};
+    if (gw_dlopen_finish_close(env, id, &error) != GW_OK) {
+      fprintf(stderr, "Deferred Guest unload failed: %s\n", error.message);
+      gw_dlopen_quarantine();
+      break;
+    }
+    if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionDescribe(env);
+      (*env)->ExceptionClear(env);
+    }
+  }
+
+  if ((*gw_host_vm)->DetachCurrentThread(gw_host_vm) != JNI_OK) {
+    gw_dlopen_quarantine();
+  }
+  return NULL;
+}
+
+static int enqueue_retirement(uint64_t id, struct gw_loader_error *error) {
+  pthread_mutex_lock(&retirement.lock);
+  if (retirement.stop) {
+    pthread_mutex_unlock(&retirement.lock);
+    return gw_loader_fail(error, GW_E_NOT_READY, "Guest loader stopped");
+  }
+
+  int rc = gw_dlopen_defer_close(id, error);
+  if (rc != GW_OK) {
+    pthread_mutex_unlock(&retirement.lock);
+    return rc;
+  }
+  if (!retirement.started) {
+    retirement.started =
+        pthread_create(&retirement.thread, NULL, retire_images, NULL) == 0;
+  }
+  if (!retirement.started || retirement.count == FB_MODULES) {
+    pthread_mutex_unlock(&retirement.lock);
+    gw_dlopen_quarantine();
+    return gw_loader_fail(error, GW_E_QUARANTINED,
+                          "Cannot schedule Guest unload; discard process");
+  }
+
+  unsigned tail = (retirement.next + retirement.count) % FB_MODULES;
+  retirement.queue[tail] = id;
+  retirement.count++;
+  pthread_cond_signal(&retirement.ready);
+  pthread_mutex_unlock(&retirement.lock);
+  return GW_OK;
+}
+
+static int stop_retirement(void) {
+  pthread_mutex_lock(&retirement.lock);
+  retirement.stop = 1;
+  int started = retirement.started;
+  pthread_cond_signal(&retirement.ready);
+  pthread_mutex_unlock(&retirement.lock);
+
+  return started ? pthread_join(retirement.thread, NULL) : 0;
+}
+#endif
 
 int gw_loader_fail(struct gw_loader_error *error, int code, const char *text) {
   return gw_dlopen_fail(error, code, text);
@@ -93,7 +200,15 @@ int gw_loader_activate(struct gw_loader_error *error) {
 }
 
 int gw_loader_stop(struct gw_loader_error *error) {
-  return gw_dlopen_stop(error);
+  int rc = gw_dlopen_stop(error);
+#ifdef GW_DOMAIN_JNI
+  if (rc == GW_OK && stop_retirement()) {
+    gw_dlopen_quarantine();
+    return gw_loader_fail(error, GW_E_QUARANTINED,
+                          "Cannot join Guest unload thread; discard process");
+  }
+#endif
+  return rc;
 }
 
 int gw_loader_enter(uint64_t id) {
@@ -233,9 +348,19 @@ static int module_state(uint64_t id) {
   return base_api()->module_state(id);
 }
 
+static int retire_library(JNIEnv *env, uint64_t id,
+                          struct gw_loader_error *error) {
+#ifdef GW_DOMAIN_JNI
+  if (env && owns_handle(id) && gw_domain_borrowed()) {
+    return enqueue_retirement(id, error);
+  }
+#endif
+  return close_library(env, id, error);
+}
+
 static const struct gw_loader_api_v1 api = {
-    GW_LOADER_ABI_V1, sizeof api,  open_image,  find_entry,
-    close_library,    owns_handle, module_state};
+    GW_LOADER_ABI_V1, sizeof api,  open_image,   find_entry,
+    close_library,    owns_handle, module_state, retire_library};
 
 const struct gw_loader_api_v1 *gw_loader_query(uint32_t version,
                                                size_t minimum_size) {

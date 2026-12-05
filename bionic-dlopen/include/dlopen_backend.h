@@ -83,6 +83,11 @@ int gw_dlopen_activate(struct gw_loader_error *);
    loading/live/closing or an open is in flight; after GW_OK the config
    pointers are released and no further opens are accepted. */
 int gw_dlopen_stop(struct gw_loader_error *);
+/* Transfer a one-shot unload to the adapter. Begin makes the handle closing
+ * without waiting. Exactly one executor must finish it on a safe thread. A
+ * failed deferred teardown quarantines the backend and retains the handle. */
+int gw_dlopen_defer_close(uint64_t, struct gw_loader_error *);
+int gw_dlopen_finish_close(void *, uint64_t, struct gw_loader_error *);
 /* Irreversible fail-closed state for unsafe teardown/rollback. Retains all
    module/config pointers until process disposal; refuses further Guest
    opens, borrows, symbol lookups, closes and stop. Does not terminate the

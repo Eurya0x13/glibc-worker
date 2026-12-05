@@ -17,6 +17,8 @@
    loader instance and cannot reconfigure it. */
 enum backend_state { UNCONFIGURED, CONFIGURED, READY, STOPPED };
 
+enum deferred_close { CLOSE_NONE, CLOSE_QUEUED, CLOSE_EXECUTING };
+
 /* One fixed-slot record. state==0 marks the slot free; generation is bumped
    on reuse, so handles issued by a previous tenant stay invalid. device and
    inode pin the image file against a second concurrent load; requested
@@ -25,6 +27,7 @@ struct module {
   uint64_t id;
   unsigned generation;
   int state, active, pins;
+  enum deferred_close deferred_close;
   dev_t device;
   ino_t inode;
   char requested[GW_LOADER_PATH];
@@ -368,10 +371,15 @@ static uint64_t reserve(const char *path, const char *image,
     if (modules[i].state && modules[i].device == st.st_dev &&
         modules[i].inode == st.st_ino) {
       if (error) {
-        error->code = GW_E_DUPLICATE;
-        snprintf(error->message, sizeof error->message,
-                 "Installed Guest image already owned by another load: %.180s",
-                 modules[i].requested);
+        if (modules[i].deferred_close != CLOSE_NONE) {
+          gw_dlopen_fail(error, GW_E_BUSY, "Guest image is still unloading");
+        } else {
+          error->code = GW_E_DUPLICATE;
+          snprintf(
+              error->message, sizeof error->message,
+              "Installed Guest image already owned by another load: %.180s",
+              modules[i].requested);
+        }
       }
       pthread_mutex_unlock(&lock);
       return 0;
@@ -538,10 +546,79 @@ static int loader_find(void *context, uint64_t id, const char *symbol,
   return rc;
 }
 
-/* Close synchronization: LIVE -> CLOSING refuses new borrows, waits out
-   active ones, then delegates teardown to the transport. A recoverable close
-   failure restores LIVE; quarantine retains CLOSING and success frees the
-   slot for a later generation. */
+/* Entered with the module lock held and returns with it released. */
+static int drain_close(void *context, struct module *m, int deferred,
+                       struct gw_loader_error *error) {
+  uint64_t id = m->id;
+  while (m->active && !quarantined) {
+    pthread_cond_wait(&quiescent, &lock);
+  }
+  if (quarantined) {
+    pthread_mutex_unlock(&lock);
+    return quarantine_error(error);
+  }
+  pthread_mutex_unlock(&lock);
+
+  int rc = config.transport.close(context, id, error);
+  pthread_mutex_lock(&lock);
+  if (quarantined) {
+    rc = quarantine_error(error);
+  } else if (rc == GW_OK) {
+    m->state = 0;
+    m->id = 0;
+    m->deferred_close = CLOSE_NONE;
+    observe(GW_DLOPEN_CLOSED, id, 0);
+  } else if (deferred) {
+    atomic_store_explicit(&quarantined, 1, memory_order_release);
+    pthread_cond_broadcast(&quiescent);
+    rc = quarantine_error(error);
+  } else {
+    m->state = GW_MODULE_LIVE;
+  }
+  pthread_mutex_unlock(&lock);
+  return rc;
+}
+
+int gw_dlopen_defer_close(uint64_t id, struct gw_loader_error *error) {
+  clear_error(error);
+  if (!owns_handle(id)) {
+    return GW_PASS;
+  }
+
+  pthread_mutex_lock(&lock);
+  struct module *m = get_module(id);
+  if (quarantined || state != READY || !m || m->state != GW_MODULE_LIVE) {
+    int rc = quarantined ? quarantine_error(error)
+                         : gw_dlopen_fail(error, GW_E_HANDLE,
+                                          "Guest handle is stale or closing");
+    pthread_mutex_unlock(&lock);
+    return rc;
+  }
+
+  m->state = GW_MODULE_CLOSING;
+  m->deferred_close = CLOSE_QUEUED;
+  pthread_mutex_unlock(&lock);
+  return GW_OK;
+}
+
+int gw_dlopen_finish_close(void *context, uint64_t id,
+                           struct gw_loader_error *error) {
+  clear_error(error);
+  pthread_mutex_lock(&lock);
+  struct module *m = get_module(id);
+  if (quarantined || !m || m->deferred_close != CLOSE_QUEUED) {
+    int rc = quarantined ? quarantine_error(error)
+                         : gw_dlopen_fail(error, GW_E_HANDLE,
+                                          "Guest close is not pending");
+    pthread_mutex_unlock(&lock);
+    return rc;
+  }
+
+  m->deferred_close = CLOSE_EXECUTING;
+  return drain_close(context, m, 1, error);
+}
+
+/* Synchronous close retains the caller's scope checks and error recovery. */
 static int loader_close(void *context, uint64_t id,
                         struct gw_loader_error *error) {
   clear_error(error);
@@ -593,31 +670,7 @@ static int loader_close(void *context, uint64_t id,
     return GW_ERROR;
   }
   m->state = GW_MODULE_CLOSING;
-  /* Active borrowers finish before transport teardown. The adapter services
-     any callbacks; this layer never owns a VM or pumps JNI. */
-  while (m->active && !quarantined) {
-    pthread_cond_wait(&quiescent, &lock);
-  }
-  if (quarantined) {
-    pthread_mutex_unlock(&lock);
-    return quarantine_error(error);
-  }
-  pthread_mutex_unlock(&lock);
-
-  int rc = config.transport.close(context, id, error);
-  pthread_mutex_lock(&lock);
-  if (quarantined) {
-    rc = quarantine_error(error);
-  } else if (rc == GW_OK) {
-    m->state = 0;
-    m->id = 0;
-    observe(GW_DLOPEN_CLOSED, id, 0);
-  } else {
-    m->state = GW_MODULE_LIVE;
-  }
-  pthread_mutex_unlock(&lock);
-
-  return rc;
+  return drain_close(context, m, 0, error);
 }
 /* The v1 function table handed out by gw_dlopen_query. Handles crossing it
    are logical ids with generations, never raw dlopen pointers. */

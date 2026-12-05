@@ -220,7 +220,7 @@ static int state(uint64_t id) {
 }
 static const struct gw_loader_api_v1 api = {
     GW_LOADER_ABI_V1, sizeof api, open_library, find_library,
-    close_library,    owns,       state};
+    close_library,    owns,       state,        NULL};
 
 const struct gw_loader_api_v1 *gw_loader_query(uint32_t version, size_t size) {
   return version == GW_LOADER_ABI_V1 && size <= sizeof api ? &api : NULL;

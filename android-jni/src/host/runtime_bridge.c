@@ -4,6 +4,9 @@
 #include "dlopen_backend.h"
 #include "signal-relay.h"
 #include <errno.h>
+#if defined(__ANDROID__) && defined(__aarch64__)
+#include "borrowed-platform.h"
+#endif
 
 static int owned_runtime, owned_relay;
 static atomic_flag runtime_operation = ATOMIC_FLAG_INIT;
@@ -16,10 +19,18 @@ static int start_borrowed(JNIEnv *env, const struct gw_host_runtime_config *c) {
   (void)c;
   return ENOTSUP;
 #else
-  if (c->guest_notification || c->signals ||
+  unsigned options =
+      c->version == GW_HOST_RUNTIME_CONFIG_V3 ? c->borrowed_options : 0;
+  if ((c->version != GW_HOST_RUNTIME_CONFIG_V3 && c->guest_notification) ||
+      (options & ~GW_HOST_BORROWED_X18) || c->signals ||
       (c->bridge->flags & GW_HOST_DIRECT_IMAGES)) {
     return EINVAL;
   }
+#if !defined(__ANDROID__) || !defined(__aarch64__)
+  if (options) {
+    return ENOTSUP;
+  }
+#endif
   if (full_host_state() != GW_HOST_NEW || owned_runtime) {
     return EALREADY;
   }
@@ -29,12 +40,26 @@ static int start_borrowed(JNIEnv *env, const struct gw_host_runtime_config *c) {
 
   owned_runtime = 1;
   session.shared.magic = MAGIC;
-  int error =
-      domain_owner_start(c->loader_path, c->library_path, c->service_path, 1);
+  int error = 0;
+#if defined(__ANDROID__) && defined(__aarch64__)
+  if (options & GW_HOST_BORROWED_X18) {
+    error = gw_borrowed_platform_install();
+    gw_domain_borrowed_x18 = !error;
+  }
+#endif
+  if (!error) {
+    error =
+        domain_owner_start(c->loader_path, c->library_path, c->service_path, 1);
+  }
   if (!error && full_host_ready() != JNI_OK) {
     error = EPROTO;
   }
   if (error) {
+#if defined(__ANDROID__) && defined(__aarch64__)
+    if (gw_domain_borrowed_x18 && gw_borrowed_platform_restore()) {
+      error = EIO;
+    }
+#endif
     gw_dlopen_quarantine();
   }
   return error;
@@ -45,9 +70,11 @@ static int start_runtime(JNIEnv *env, const struct gw_host_runtime_config *c) {
   int borrowed = c && c->backend == GW_EXECUTION_BORROWED_CARRIER;
   if (!env || !c ||
       (c->version != GW_HOST_RUNTIME_CONFIG_V1 &&
-       c->version != GW_HOST_RUNTIME_CONFIG_V2) ||
+       c->version != GW_HOST_RUNTIME_CONFIG_V2 &&
+       c->version != GW_HOST_RUNTIME_CONFIG_V3) ||
       c->size != sizeof *c ||
       (c->version == GW_HOST_RUNTIME_CONFIG_V1 && c->reserved) ||
+      (!borrowed && c->version == GW_HOST_RUNTIME_CONFIG_V3 && c->reserved) ||
       !c->loader_path || !*c->loader_path || !c->library_path ||
       !*c->library_path || !c->service_path || !*c->service_path ||
       !c->bridge || (!borrowed && c->backend != GW_EXECUTION_SAME_THREAD)) {
@@ -177,6 +204,13 @@ static int shutdown_runtime(void) {
     return EBUSY;
   }
 
+#if defined(__ANDROID__) && defined(__aarch64__)
+  if (gw_domain_borrowed_x18 && gw_borrowed_platform_verify()) {
+    gw_dlopen_quarantine();
+    return EIO;
+  }
+#endif
+
   if (session.guest_notification) {
     int error = owner_command(NULL, JNI_DOMAIN_CHECK_STOP);
     if (error == EBUSY) {
@@ -193,6 +227,11 @@ static int shutdown_runtime(void) {
   }
 
   int error = owner_command(NULL, JNI_DOMAIN_STOP);
+#if defined(__ANDROID__) && defined(__aarch64__)
+  if (!error && gw_domain_borrowed_x18) {
+    error = gw_borrowed_platform_restore();
+  }
+#endif
   if (!error && owned_relay) {
     error = signal_host_relay_stop();
     if (!error) {
@@ -245,6 +284,15 @@ int gw_host_runtime_start(JNIEnv *env, const struct gw_host_runtime_config *c) {
 
 int gw_host_runtime_release_thread(void) {
   return gw_domain_release_context();
+}
+
+int gw_host_runtime_borrowed_signal_x18(uintptr_t *saved) {
+#if defined(__ANDROID__) && defined(__aarch64__)
+  return gw_borrowed_platform_signal_x18(saved);
+#else
+  (void)saved;
+  return ENOTSUP;
+#endif
 }
 
 int gw_host_runtime_shutdown(void) {

@@ -501,6 +501,10 @@ struct host_context *fh_context(JNIEnv *env, struct gw_loader_error *error) {
       gw_rpc_current = NULL;
 #endif
       atomic_store_explicit(&w->state, FB_FREE, memory_order_release);
+      if (gw_dlopen_is_quarantined()) {
+        return context_failure(env, error, GW_E_QUARANTINED,
+                               "Guest bridge quarantined; discard process");
+      }
       return context_failure(env, error,
                              status == JNI_ENOMEM ? GW_E_CAPACITY : GW_E_BRIDGE,
                              "Cannot adopt Guest domain for Host thread");

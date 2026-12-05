@@ -46,6 +46,9 @@ static int close_image(void *ctx, uint64_t id, struct gw_loader_error *error) {
 
   assert(id == retained_id);
   closes++;
+  if (phase == 4) {
+    return gw_dlopen_fail(error, GW_E_BUSY, "Injected deferred close failure");
+  }
   gw_dlopen_quarantine();
   return gw_dlopen_fail(error, GW_E_QUARANTINED,
                         "Close failed; discard process");
@@ -101,6 +104,10 @@ int main(int argc, char **argv) {
     assert(opened == GW_OK);
     if (phase == 1) {
       assert(api->close(NULL, retained_id, &error) == GW_ERROR);
+      assert(closes == 1 && error.code == GW_E_QUARANTINED);
+    } else if (phase == 4) {
+      assert(gw_dlopen_defer_close(retained_id, &error) == GW_OK);
+      assert(gw_dlopen_finish_close(NULL, retained_id, &error) == GW_ERROR);
       assert(closes == 1 && error.code == GW_E_QUARANTINED);
     } else {
       assert(phase == 3 ? gw_dlopen_scope_enter(retained_id)

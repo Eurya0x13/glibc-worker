@@ -17,36 +17,67 @@ The start configuration is versioned and explicit:
 - `signals`: the immutable ownership contract matching the already prepared
   Host signal router.
 
-The private Host/Guest transport is version 25. Deploy the rebuilt Host and Guest service together. On Android x86_64 the normal signal path shares the Linux signal frame prefix. Native unwind requires matching complete contexts and rejects the bionic/glibc layout difference with `EPROTO`.
+The private Host/Guest transport is version 26. Deploy the rebuilt Host and Guest service together. On Android x86_64 the normal signal path shares the Linux signal frame prefix. Native unwind requires matching complete contexts and rejects the bionic/glibc layout difference with `EPROTO`.
 
 ## Borrowed carriers in an existing ART process
 
-Build the matching [GNU carrier provider](../../../core/docs/en/BORROWED_CARRIER.md)
+Use `borrowed/` in the SDK archive for the matching ABI. To build it locally,
+build the [GNU carrier provider](../../../core/docs/en/BORROWED_CARRIER.md)
 and pass its output directory as `GW_BORROWED_PROVIDER` to
 `scripts/build-runtime.sh --module jvm-jni`. Use a separate `GW_RUNTIME_OUT`
 for this package. Deploy both `libguest_service.so` and `libguest_dispatch.so`
 from it. Include the GNU alias directory and the dispatcher's installed directory
 in `library_path`.
 
+On ARM64, build the provider with `--carrier-compat --sdk-runtime`. The SDK
+builds glibc and GNU compiler runtime libraries with x18 reserved and checks
+the resulting instructions during packaging. GCC's build needs the host GMP,
+MPFR and MPC development packages. The package check covers bundled libraries.
+
 Start the embedded HotSpot on a dedicated lifecycle thread and configure its
 reviewed JVM adapter profile. Call `gw_host_runtime_start` with that VM's
 `JNIEnv`, the borrowed carrier backend, the installed image catalog, zero
 `guest_notification` and a null `signals` pointer. Use this backend with
 modules and dependencies reviewed for the borrowed GNU TLS ABI, including
-preservation of x18 on ARM64. This path uses ART and HotSpot's existing signal
-routes, so scoped Guest signal delivery and native recovery have a separate
-integration contract.
+preservation of x18 on ARM64 in the default configuration. Scoped Guest
+signal delivery and native recovery have a separate integration contract.
 
 The GNU owner opens, resolves and closes ELF images. The calling VM thread
 retains its bionic thread pointer while running JNI initialization, methods
 and callbacks. Loader transactions refresh the logical TLS of idle carriers.
-Admit callers within the provider's two-carrier capacity and serialize calls
-across carriers. A conflicting entry can return `GW_E_BUSY` or throw a Java
-state exception. JNI reentry on the current carrier uses nested call frames.
+The SDK admits up to two ordinary carriers and reserves one for VM-driven
+unload. Capacity exhaustion permits retry after a caller retires. Calls are
+serialized across carriers. A conflicting entry can return `GW_E_BUSY` or
+throw a Java state exception. JNI reentry on the current carrier uses nested
+call frames.
 
 Quiesce callers and use `gw_host_runtime_release_thread` on each calling
-thread before detaching it. A context created solely for ClassLoader unload
-retires automatically. Then shut down the SDK from the lifecycle thread.
+thread before detaching it. On ClassLoader unload, the backend marks the image
+closing and a daemon attached to HotSpot completes `JNI_OnUnload` and teardown
+outside the JVM's loader monitor. A reload of the same image can retry after
+the pending close. Shut down the SDK from the lifecycle thread once pending
+unloads have finished. If `gw_host_runtime_release_thread` returns `EBUSY`
+during that cleanup, retry after the loader transaction finishes.
+
+### ARM64 Guest code that uses x18
+
+Select `GW_HOST_RUNTIME_CONFIG_V3` and set `borrowed_options` to
+`GW_HOST_BORROWED_X18` with `GW_EXECUTION_BORROWED_CARRIER`. Apply this option
+after ART and HotSpot have installed their final kernel signal actions. The
+SDK reads those actions at runtime and restores the suspended Host's `x18`
+before invoking them. JNI callbacks use the normal borrowed domain switch.
+No changes to the Guest DSO or device-specific signal profiles are needed.
+The embedded VM supplies the Android platform register at each native entry.
+The SDK restores the value saved with that specific Host continuation.
+
+The launcher holds the [kernel action contract](../../../core/docs/en/SIGNAL_BOOTSTRAP.md#arm64-borrowed-carriers-that-use-x18)
+until the SDK has shut down. Keep the involved handler images mapped and the
+carrier's alternate signal stack stable during its admission. Existing
+one-shot kernel handlers cause this option to return `ENOTSUP`. A change that
+replaces an owned kernel entry is detected at carrier admission or shutdown
+and requires discarding the process. Guest-controlled kernel signal changes,
+signal-handler JNI reentry and unmanaged non-local transfers across the
+borrowed boundary fall outside this contract.
 
 ## Same-thread startup before the VM
 

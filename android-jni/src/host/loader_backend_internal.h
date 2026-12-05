@@ -39,4 +39,7 @@ int gw_loader_scope_leave(uint64_t handle);
 uint64_t gw_loader_last_handle(void);
 int gw_loader_version_supported(jint version);
 int gw_loader_fail(struct gw_loader_error *, int code, const char *message);
+#ifdef GW_DOMAIN_JNI
+int gw_loader_on_retirement_thread(void);
+#endif
 #endif

@@ -82,6 +82,18 @@ void gw_borrowed_elf_operation(struct fb_call *cmd) {
 }
 
 static int allocate_context(struct jni_domain_context *c) {
+  /* Leave one provider slot for VM unload while ordinary carriers are idle. */
+  if (!c->borrowed_retirement) {
+    unsigned count = 0;
+    for (struct jni_domain_context *p = borrowed_contexts; p;
+         p = p->borrowed_next) {
+      count += !p->borrowed_retirement;
+    }
+    if (count >= 2) {
+      return ENOSPC;
+    }
+  }
+
   int error = gw_borrowed_carrier_admit(&c->borrowed, c->exchange.guest.tp,
                                         c->exchange.host_tid, NULL, 0, 262144);
   if (error) {
@@ -550,7 +562,8 @@ int main(int argc, char **argv) {
 #ifdef GW_JNI_BORROWED_SERVICE
   supported |= GW_DOMAIN_CAP_BORROWED;
   if (!(hello->required & GW_DOMAIN_CAP_BORROWED) ||
-      !dlsym(RTLD_DEFAULT, "__gw_trial_detach")) {
+      !dlsym(RTLD_DEFAULT, "__gw_trial_detach") ||
+      !dlsym(RTLD_DEFAULT, "__gw_trial_discard")) {
     session->error = ELIBBAD;
     goto reject;
   }

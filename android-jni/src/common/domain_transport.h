@@ -14,7 +14,7 @@
 #include <ucontext.h>
 
 #define GW_DOMAIN_TRANSPORT_MAGIC UINT64_C(0x4757444f4d41494e)
-#define GW_DOMAIN_TRANSPORT_VERSION 25u
+#define GW_DOMAIN_TRANSPORT_VERSION 26u
 #define GW_DOMAIN_NOTE_OWNER "GWC"
 #define GW_DOMAIN_NOTE_TYPE UINT32_C(0x47574401)
 #define GW_DOMAIN_LIBC_CAPABILITIES UINT64_C(0x4757440100000012)
@@ -105,6 +105,7 @@ struct jni_domain_context {
   struct jni_domain_signal *live_signals;
   struct gw_borrowed_carrier borrowed;
   struct jni_domain_context *borrowed_next;
+  int borrowed_retirement;
   int borrowed_stop_error;
 };
 

@@ -29,6 +29,9 @@ struct gw_loader_api_v1 {
   int (*close)(JNIEnv *, uint64_t handle, struct gw_loader_error *);
   int (*owns_handle)(uint64_t handle); /* Recognizes retired Guest tags too. */
   int (*module_state)(uint64_t handle);
+  /* VM-owned, one-shot unload notification. GW_OK transfers retirement to
+   * the backend, which may finish after the VM releases its loader monitor. */
+  int (*retire)(JNIEnv *, uint64_t handle, struct gw_loader_error *);
 };
 
 #ifdef __cplusplus

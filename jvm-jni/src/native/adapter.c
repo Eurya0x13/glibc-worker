@@ -269,7 +269,8 @@ static int install_hooks(JNIEnv *env) {
  * untouched or fully restored. */
 static int prepare(JNIEnv *env, const char *path,
                    struct gw_loader_error *error) {
-  gw_jvm.backend = gw_loader_query(GW_LOADER_ABI_V1, sizeof *gw_jvm.backend);
+  gw_jvm.backend = gw_loader_query(GW_LOADER_ABI_V1,
+                                   offsetof(struct gw_loader_api_v1, retire));
   gw_jvm.shape = gw_jvm_shape(gw_jvm.profile.family);
   if (!gw_jvm.backend || !gw_jvm.shape || !resolve_helper(env)) {
     return gw_dlopen_fail(error, GW_E_BRIDGE,

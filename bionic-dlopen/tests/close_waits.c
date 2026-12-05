@@ -231,7 +231,22 @@ int main(void) {
   CHECK(api->close(NULL, modules[1].handle, &error) == GW_OK); /* No wait. */
   CHECK(gw_dlopen_scope_leave(modules[0].handle));
   CHECK(api->close(NULL, modules[0].handle, &error) == GW_OK);
-  CHECK(api->close(NULL, modules[2].handle, &error) == GW_OK);
+
+  uint64_t deferred = modules[2].handle;
+  CHECK(gw_dlopen_enter(deferred));
+  CHECK(gw_dlopen_defer_close(deferred, &error) == GW_OK);
+  CHECK(api->module_state(deferred) == GW_MODULE_CLOSING);
+  CHECK(!gw_dlopen_enter(deferred) && closes == 2);
+  CHECK(gw_dlopen_stop(&error) == GW_ERROR && error.code == GW_E_BUSY);
+  struct gw_dlopen_library reopened;
+  CHECK(api->open(NULL, paths[2], GW_OPEN_GUEST, &reopened, &error) ==
+            GW_ERROR &&
+        error.code == GW_E_BUSY);
+
+  gw_dlopen_leave(deferred);
+  CHECK(gw_dlopen_finish_close(NULL, deferred, &error) == GW_OK);
+  CHECK(gw_dlopen_finish_close(NULL, deferred, &error) == GW_ERROR &&
+        error.code == GW_E_HANDLE);
   CHECK(closes == 3);
 
   for (unsigned i = 0; i < 3; i++) {

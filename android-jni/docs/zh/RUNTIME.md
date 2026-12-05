@@ -12,28 +12,51 @@
 - bridge：已有映像策略、JNI flags 和可选已注册 VM adapter。
 - signals：与已准备 Host 信号路由器匹配的不可变所有权契约。
 
-Host/Guest 私有传输协议版本为 25。部署时须一并替换 Host 和 Guest 服务。Android x86_64 的普通信号路径使用 Linux 信号帧的公共字段。原生展开需要完整布局相同，遇到 bionic 与 glibc 的上下文布局差异时返回 `EPROTO`。
+Host/Guest 私有传输协议版本为 26。部署时须一并替换 Host 和 Guest 服务。Android x86_64 的普通信号路径使用 Linux 信号帧的公共字段。原生展开需要完整布局相同，遇到 bionic 与 glibc 的上下文布局差异时返回 `EPROTO`。
 
 ## 在已有 ART 的进程中借用载体
 
-构建匹配的 [GNU 载体运行时](../../../core/docs/zh/BORROWED_CARRIER.md)，将输出目录通过
+使用对应 ABI 的 SDK 归档中的 `borrowed/`。本地构建时，先构建
+[GNU 载体运行时](../../../core/docs/zh/BORROWED_CARRIER.md)，将输出目录通过
 `GW_BORROWED_PROVIDER` 传给 `scripts/build-runtime.sh --module jvm-jni`。用独立的
 `GW_RUNTIME_OUT` 存放此包。部署同包的 `libguest_service.so` 和
 `libguest_dispatch.so`，将 GNU 别名目录与 dispatcher 的安装目录都加入 `library_path`。
 
+ARM64 的 provider 使用 `--carrier-compat --sdk-runtime` 构建。SDK 编译 glibc 和 GNU
+编译器运行库时保留 x18，打包时检查制品指令。构建 GCC 需要宿主 GMP、MPFR 和 MPC
+开发包。打包检查覆盖随包的库。
+
 在独立的生命周期线程启动内嵌 HotSpot，配置审核过的 JVM adapter profile。调用
 `gw_host_runtime_start` 时使用该 VM 的 `JNIEnv`、借用载体后端和已安装映像清单，
 并设定 `guest_notification` 为零、`signals` 为空指针。部署通过借用载体 GNU TLS
-ABI 审查的模组及依赖，其中 ARM64 代码须保留 x18。此路径采用 ART 和 HotSpot 的
-既有信号路由，Guest 信号投递和原生恢复有各自的接入契约。
+ABI 审查的模组及依赖。默认配置下，ARM64 代码须保留 x18。Guest 信号投递和
+原生恢复有各自的接入契约。
 
 真实 GNU owner 负责打开、解析和关闭 ELF 映像。VM 调用线程保留 bionic 线程指针，
-执行 JNI 初始化、方法和回调。装载事务刷新空闲载体的逻辑 TLS。按运行时的两个
-载体容量接入线程，并对跨载体调用串行化。冲突入口可能返回 `GW_E_BUSY` 或抛出
-Java 状态异常。当前载体上的 JNI 重入使用嵌套调用帧。
+执行 JNI 初始化、方法和回调。装载事务刷新空闲载体的逻辑 TLS。SDK 最多准入两个普通
+载体，另为 VM 卸载保留一个。容量耗尽后可在其他调用线程退役后重试。不同载体的调用
+串行执行。冲突入口可能返回 `GW_E_BUSY` 或抛出 Java 状态异常。当前载体上的 JNI 重入
+使用嵌套调用帧。
 
 所有调用静止后，在各调用线程从 VM 分离前调用 `gw_host_runtime_release_thread`。
-仅为 ClassLoader 卸载创建的上下文会自动退休。最后在生命周期线程关闭 SDK。
+ClassLoader 卸载时，后端先把映像标记为正在关闭，再由附着到 HotSpot 的守护线程在
+JVM 装载锁之外执行 `JNI_OnUnload` 和清理。重新装载同一映像可在关闭完成后重试。
+等所有排队的卸载完成后，在生命周期线程关闭 SDK。清理期间调用
+`gw_host_runtime_release_thread` 若返回 `EBUSY`，可在装载事务完成后重试。
+
+### ARM64 Guest 使用 x18
+
+使用 `GW_EXECUTION_BORROWED_CARRIER` 时，可选择 `GW_HOST_RUNTIME_CONFIG_V3`，
+把 `borrowed_options` 设为 `GW_HOST_BORROWED_X18`。在 ART 和 HotSpot 安装好
+最终内核信号处置后启用。SDK 运行时读取这些处置，调用前先恢复挂起的 Host `x18`。
+JNI 回调继续走借用载体的域切换。Guest DSO 可以直接使用，无需机型信号 profile。
+内嵌 VM 每次进入原生代码时提供 Android 平台寄存器，SDK 恢复该次 Host 上下文保存的值。
+
+启动器须维持[内核处置契约](../../../core/docs/zh/SIGNAL_BOOTSTRAP.md#使用-x18-的-arm64-借用载体)
+直至 SDK 关闭。相关处理器映像须保留，载体准入期间的备用信号栈须保持稳定。存在
+一次性内核处理器时，该选项返回 `ENOTSUP`。若载体准入或关闭时发现已认领的入口
+被替换，须丢弃进程。Guest 自行修改内核信号处置、从信号处理器重入 JNI、任意跨越
+借用载体边界的非局部跳转超出此契约。
 
 ## VM 启动前的同线程接入
 

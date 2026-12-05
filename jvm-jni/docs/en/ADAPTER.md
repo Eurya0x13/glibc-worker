@@ -69,6 +69,13 @@ libjava/libjvm digests for its supported artifacts. The
 the native executable before JVM loading. It uses platform symbol interposition
 and is shared by JVM and non-JVM hosts.
 
+For ARM64 borrowed carriers using `GW_HOST_BORROWED_X18` after ART startup,
+call `JvmAdapter.prepareSignalRegistrations()` inside HotSpot before starting
+the SDK. Pass a readable regular file the launcher already has. The helper
+initializes networking and performs a `FileChannel` operation without opening
+a connection. This lets the SDK capture HotSpot's I/O interrupt action after
+OpenJDK's lazy initialization. See [OpenJDK's NativeThread implementation](https://github.com/openjdk/jdk17u/blob/master/src/java.base/unix/native/libnio/ch/NativeThread.c).
+
 ## Runtime composition
 
 Use four installed packages modularly or scripts/package-runtime.sh's single libglibc_bridge.so/merged helpers. Choose one per process to avoid duplicate singletons. Compatibility packaging includes public bridge/adapter, not test Activity, JNI fixtures or JRE startup path-cache patches.

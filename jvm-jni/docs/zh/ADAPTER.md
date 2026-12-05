@@ -71,6 +71,12 @@ OpenJDK 8–25 的装载接口可分为若干版本族，且维护分支存在�
 [Host 启动期信号路由](../../../core/docs/zh/SIGNAL_BOOTSTRAP.md)
 在加载 JVM 前由原生主程序完成，JVM 与其他宿主共用同一套平台符号拦截。
 
+在已启动 ART 的 ARM64 进程中启用借用载体的 `GW_HOST_BORROWED_X18` 时，启动 SDK 前
+先在 HotSpot 内调用 `JvmAdapter.prepareSignalRegistrations()`，传入启动器已有的可读普通
+文件。辅助函数会初始化网络类并执行一次 `FileChannel` 操作，无需建立连接。这样 SDK
+可以在 OpenJDK 完成惰性初始化之后捕获其 I/O 中断信号处置。见
+[OpenJDK NativeThread 实现](https://github.com/openjdk/jdk17u/blob/master/src/java.base/unix/native/libnio/ch/NativeThread.c)。
+
 ## 运行时组合
 
 模块化使用四个独立安装包；旧宿主可选择 `scripts/package-runtime.sh` 组装的单 DSO `libglibc_bridge.so` 和合并 helper JAR。同一进程只能选择一种组合，避免两套单例状态。兼容制品包含公共桥和适配器，但不包含测试 Activity、JNI 夹具或测试 JRE 路径缓存补丁。

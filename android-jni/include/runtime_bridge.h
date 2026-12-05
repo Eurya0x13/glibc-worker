@@ -5,6 +5,11 @@
 
 #define GW_HOST_RUNTIME_CONFIG_V1 1u
 #define GW_HOST_RUNTIME_CONFIG_V2 2u
+#define GW_HOST_RUNTIME_CONFIG_V3 3u
+
+/* V3, ARM64 Android only. The application owns the process-wide signal
+ * registration lifecycle for the duration of the borrowed runtime. */
+#define GW_HOST_BORROWED_X18 1u
 
 /* Value 1 belonged to the retired worker backend and is rejected. */
 enum gw_execution_backend {
@@ -20,6 +25,7 @@ struct gw_host_runtime_config {
   union {
     uint32_t reserved;           /* V1: required zero. */
     uint32_t guest_notification; /* V2: explicit unused kernel RT number. */
+    uint32_t borrowed_options;   /* V3, BORROWED_CARRIER only. */
   };
 
   const char *loader_path;
@@ -51,12 +57,21 @@ extern "C" {
  *
  * BORROWED_CARRIER uses the paired carrier-compatible GNU package after ART
  * startup. Supply its installed image catalog, zero guest_notification and
- * NULL signals. Deploy modules reviewed for the borrowed-carrier ABI. */
+ * NULL signals. Deploy modules reviewed for the borrowed-carrier ABI. On
+ * ARM64, GW_HOST_BORROWED_X18 allows GNU code to use x18. Start after ART and
+ * the selected VM have installed their final kernel actions. Keep those
+ * actions and their images live until runtime shutdown. */
 int gw_host_runtime_start(JNIEnv *env, const struct gw_host_runtime_config *);
 
 /* Release an idle calling thread's Guest JNI context before detaching from the
  * selected VM. Calling on the lifecycle thread leaves its control lane live. */
 int gw_host_runtime_release_thread(void);
+
+/* Signal-handler diagnostic on an active ARM64 borrowed carrier. After
+ * interrupting Guest execution, returns the suspended Host register selected
+ * for entry into its native action. Async-signal-safe and does not set errno.
+ * ENOENT means the calling thread has no active borrowed continuation. */
+int gw_host_runtime_borrowed_signal_x18(uintptr_t *saved);
 
 /* Call on the startup thread after quiescing calls and closing modules.
  * Success does not unload the runtime, destroy the VM or reclaim idle domain
