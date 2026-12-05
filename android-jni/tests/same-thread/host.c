@@ -177,7 +177,7 @@ int main(int argc, char **argv) {
   session.reserved_signals = signals.host_reserved;
   session.note_guest = signal_note_guest_thread;
   session.guest_thread = signal_guest_lifecycle;
-  int startup_error = domain_owner_start(argv[1], argv[2], argv[3]);
+  int startup_error = domain_owner_start(argv[1], argv[2], argv[3], 0);
   if (startup_error) {
     fprintf(stderr,
             "Guest supervisor startup: %s (%d), ready=%d, Guest error=%d\n",

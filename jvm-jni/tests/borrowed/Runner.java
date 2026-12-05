@@ -1,0 +1,72 @@
+package dev.glibcworker.borrowed;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Bundle;
+import android.os.Process;
+import android.system.Os;
+import android.util.Log;
+import dev.glibc.worker.GuestLibraries;
+import dev.glibcworker.dualvm.RuntimeFiles;
+import java.io.File;
+
+public final class Runner extends Instrumentation {
+  public static final class Foreground extends Activity {}
+
+  private static native void runHotSpot(String nativeDirectory, String aliases, String files);
+
+  @Override
+  public void onCreate(Bundle args) {
+    super.onCreate(args);
+    start();
+  }
+
+  private void exercise(Context context) throws Exception {
+    if (!"Dalvik".equals(System.getProperty("java.vm.name"))) {
+      throw new AssertionError("Expected ART");
+    }
+
+    int pid = Process.myPid();
+    int tid = Process.myTid();
+    String nativeDirectory = context.getApplicationInfo().nativeLibraryDir;
+    File files = context.getFilesDir();
+    RuntimeFiles.prepareJre(context);
+    for (String asset : new String[] {"launcher.jar", "methods.jar", "helpers.jar", "images.tsv"}) {
+      RuntimeFiles.extract(context, asset);
+    }
+
+    File aliases = GuestLibraries.prepare(
+        files, new File(nativeDirectory), context.getAssets().open("glibc-libs.tsv"));
+    Os.setenv("GW_DOMAIN_JAR",
+        new File(files, "launcher.jar") + ":" + new File(files, "helpers.jar"), true);
+    System.loadLibrary("borrowed_test");
+    runHotSpot(nativeDirectory, aliases.toString(), files.toString());
+    if (pid != Process.myPid() || tid != Process.myTid()) {
+      throw new AssertionError("ART carrier changed");
+    }
+  }
+
+  @Override
+  public void onStart() {
+    Bundle result = new Bundle();
+    int status = Activity.RESULT_CANCELED;
+    Activity foreground = null;
+    try {
+      Intent intent = new Intent(getTargetContext(), Foreground.class);
+      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+      foreground = startActivitySync(intent);
+      exercise(getTargetContext());
+      result.putString("borrowed_sdk", "PASS pid=" + Process.myPid());
+      status = Activity.RESULT_OK;
+    } catch (Throwable error) {
+      result.putString("borrowed_sdk_error", Log.getStackTraceString(error));
+    } finally {
+      if (foreground != null) {
+        runOnMainSync(foreground::finish);
+      }
+    }
+    finish(status, result);
+  }
+}

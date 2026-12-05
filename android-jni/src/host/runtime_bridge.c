@@ -10,7 +10,39 @@ static atomic_flag runtime_operation = ATOMIC_FLAG_INIT;
 extern int gw_guest_fds_attach(struct gw_guest_fd_state *)
     __attribute__((weak));
 
+static int start_borrowed(JNIEnv *env, const struct gw_host_runtime_config *c) {
+#ifdef GW_DOMAIN_NONLOCAL
+  (void)env;
+  (void)c;
+  return ENOTSUP;
+#else
+  if (c->guest_notification || c->signals ||
+      (c->bridge->flags & GW_HOST_DIRECT_IMAGES)) {
+    return EINVAL;
+  }
+  if (full_host_state() != GW_HOST_NEW || owned_runtime) {
+    return EALREADY;
+  }
+  if (full_host_start(&session.shared, env, c->bridge) != JNI_OK) {
+    return EIO;
+  }
+
+  owned_runtime = 1;
+  session.shared.magic = MAGIC;
+  int error =
+      domain_owner_start(c->loader_path, c->library_path, c->service_path, 1);
+  if (!error && full_host_ready() != JNI_OK) {
+    error = EPROTO;
+  }
+  if (error) {
+    gw_dlopen_quarantine();
+  }
+  return error;
+#endif
+}
+
 static int start_runtime(JNIEnv *env, const struct gw_host_runtime_config *c) {
+  int borrowed = c && c->backend == GW_EXECUTION_BORROWED_CARRIER;
   if (!env || !c ||
       (c->version != GW_HOST_RUNTIME_CONFIG_V1 &&
        c->version != GW_HOST_RUNTIME_CONFIG_V2) ||
@@ -18,8 +50,12 @@ static int start_runtime(JNIEnv *env, const struct gw_host_runtime_config *c) {
       (c->version == GW_HOST_RUNTIME_CONFIG_V1 && c->reserved) ||
       !c->loader_path || !*c->loader_path || !c->library_path ||
       !*c->library_path || !c->service_path || !*c->service_path ||
-      !c->bridge || c->backend != GW_EXECUTION_SAME_THREAD) {
+      !c->bridge || (!borrowed && c->backend != GW_EXECUTION_SAME_THREAD)) {
     return EINVAL;
+  }
+
+  if (borrowed) {
+    return start_borrowed(env, c);
   }
 
   int error = gw_signal_contract_validate(c->signals);
@@ -108,7 +144,7 @@ static int start_runtime(JNIEnv *env, const struct gw_host_runtime_config *c) {
 
   if (!error) {
     error =
-        domain_owner_start(c->loader_path, c->library_path, c->service_path);
+        domain_owner_start(c->loader_path, c->library_path, c->service_path, 0);
   }
   if (!error && session.guest_fds && gw_guest_fds_attach) {
     error = gw_guest_fds_attach(session.guest_fds);
@@ -205,6 +241,10 @@ int gw_host_runtime_start(JNIEnv *env, const struct gw_host_runtime_config *c) {
   int error = start_runtime(env, c);
   leave_operation(cancel_state);
   return error;
+}
+
+int gw_host_runtime_release_thread(void) {
+  return gw_domain_release_context();
 }
 
 int gw_host_runtime_shutdown(void) {

@@ -13,6 +13,8 @@ extern void domain_start(void);
 extern __typeof__(gw_host_futex_wait) gw_host_futex_wait __attribute__((weak));
 struct jni_domain_session session;
 static pthread_mutex_t owner_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t borrowed_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local unsigned borrowed_depth;
 static _Thread_local struct jni_domain_context *current;
 static _Thread_local struct signal_slot *current_signal;
 _Atomic int domains_created, domains_finished;
@@ -135,6 +137,31 @@ int adoption_signal_check(struct signal_slot *slot) {
 
 int gw_domain_host_active(void) {
   return current != NULL;
+}
+
+int gw_domain_borrowed(void) {
+  return (session.handshake.required & GW_DOMAIN_CAP_BORROWED) != 0;
+}
+
+int gw_domain_loader_begin(void) {
+  if (!gw_domain_borrowed()) {
+    return 0;
+  }
+  if (!borrowed_depth && pthread_mutex_trylock(&borrowed_lock)) {
+    return EBUSY;
+  }
+
+  borrowed_depth++;
+  return 0;
+}
+
+void gw_domain_loader_end(void) {
+  if (gw_domain_borrowed()) {
+    REQUIRE(borrowed_depth);
+    if (!--borrowed_depth) {
+      pthread_mutex_unlock(&borrowed_lock);
+    }
+  }
 }
 
 static int reject_damaged_router(struct fb_call *call, int sequence) {
@@ -356,8 +383,8 @@ int owner_command(struct jni_domain_context *context, int operation) {
 }
 
 int domain_owner_start(const char *loader, const char *libraries,
-                       const char *service) {
-  int lease_error = signal_router_lease_guest_nptl();
+                       const char *service, int borrowed) {
+  int lease_error = borrowed ? 0 : signal_router_lease_guest_nptl();
   if (lease_error) {
     return lease_error;
   }
@@ -373,6 +400,9 @@ int domain_owner_start(const char *loader, const char *libraries,
       .sigmask_offset = offsetof(ucontext_t, uc_sigmask),
       .mcontext_offset = offsetof(ucontext_t, uc_mcontext),
       .required = GW_DOMAIN_CAP_ADOPTION | GW_DOMAIN_CAP_STOP_QUIESCENT};
+  if (borrowed) {
+    session.handshake.required |= GW_DOMAIN_CAP_BORROWED;
+  }
 #ifdef GW_DOMAIN_NONLOCAL
   session.handshake.required |= GW_DOMAIN_CAP_NATIVE_UNWIND;
   if (session.guest_notification) {
@@ -477,14 +507,33 @@ int gw_domain_context_start(struct host_context *host) {
     goto fail;
   }
 #endif
-  current_signal = signal_acquire(e);
-  if (!current_signal || owner_command(c, JNI_DOMAIN_ALLOC)) {
+  if (gw_domain_loader_begin()) {
+    goto fail;
+  }
+  int borrowed = gw_domain_borrowed();
+  if (borrowed) {
+    e->guest.tp = (uintptr_t)__builtin_thread_pointer();
+  } else {
+    current_signal = signal_acquire(e);
+  }
+  int allocated = (borrowed || current_signal)
+                      ? owner_command(c, JNI_DOMAIN_ALLOC)
+                      : ENOMEM;
+  if (allocated) {
+    gw_domain_loader_end();
+    if (borrowed && c->borrowed.storage) {
+      gw_dlopen_quarantine();
+      return JNI_ERR;
+    }
     goto fail;
   }
   e->guest.pc = (uintptr_t)domain_start;
 #if defined(__aarch64__)
   e->guest.saved[0] = (uintptr_t)c;
   e->guest.saved[1] = (uintptr_t)session.entry;
+  if (borrowed) {
+    __asm__ volatile("mov %0, x18" : "=r"(e->guest.saved[12]));
+  }
 #else
   e->guest.saved[2] = (uintptr_t)c;
   e->guest.saved[3] = (uintptr_t)session.entry;
@@ -500,6 +549,7 @@ int gw_domain_context_start(struct host_context *host) {
   gw_signal_stack_get(&e->host_altstack);
 #endif
   e->swap(&e->host, &e->guest);
+  gw_domain_loader_end();
 #ifdef GW_DOMAIN_NONLOCAL
   gw_signal_stack_set(&e->host_altstack);
   if (session.guest_notification) {
@@ -509,6 +559,10 @@ int gw_domain_context_start(struct host_context *host) {
   }
   gw_nonlocal_mask_restore(host_mask);
 #endif
+  if (borrowed && c->borrowed_stop_error) {
+    gw_dlopen_quarantine();
+    return JNI_ERR;
+  }
   REQUIRE(atomic_load(&c->ready));
   atomic_fetch_add(&domains_created, 1);
   return JNI_OK;
@@ -541,7 +595,9 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
       c->abort_resume) {
     return EBUSY;
   }
-  int error = signal_prepare_release(current_signal, thread_exiting);
+  int error = gw_domain_borrowed()
+                  ? gw_domain_loader_begin()
+                  : signal_prepare_release(current_signal, thread_exiting);
   if (error) {
     return error;
   }
@@ -560,8 +616,22 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
   gw_nonlocal_mask_restore(host_mask);
 #endif
   REQUIRE(c->exchange.state == DOMAIN_DONE);
-  REQUIRE(!owner_command(c, JNI_DOMAIN_FREE));
-  signal_release(current_signal);
+  if (gw_domain_borrowed() && c->borrowed_stop_error) {
+    gw_dlopen_quarantine();
+    gw_domain_loader_end();
+    return EIO;
+  }
+  error = owner_command(c, JNI_DOMAIN_FREE);
+  if (error && gw_domain_borrowed()) {
+    gw_dlopen_quarantine();
+    gw_domain_loader_end();
+    return EIO;
+  }
+  REQUIRE(!error);
+  if (current_signal) {
+    signal_release(current_signal);
+  }
+  gw_domain_loader_end();
   current_signal = NULL;
   size_t page = (size_t)sysconf(_SC_PAGESIZE);
   if (c->abort_stack) {

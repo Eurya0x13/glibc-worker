@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+abi=${1:?Usage: run.sh ABI SERIAL APK OUTPUT}
+serial=${2:?Set the Android device serial}
+apk=${3:?Set the SDK test APK}
+output=${4:?Set the report directory}
+package=dev.glibcworker.borrowed
+adb_command=("${ADB:-adb}" -s "$serial")
+
+mkdir -p "$output"
+[[ $("${adb_command[@]}" shell getprop ro.product.cpu.abi | tr -d '\r') == "$abi" ]]
+if "${adb_command[@]}" shell pm path "$package" | grep -q '^package:'; then
+  echo "An existing $package installation is present on $serial" >&2
+  exit 2
+fi
+
+"${adb_command[@]}" install --no-incremental "$apk"
+cleanup() {
+  "${adb_command[@]}" exec-out run-as "$package" cat files/native.log \
+    >"$output/native.log" 2>&1 || true
+  "${adb_command[@]}" logcat -d -b crash -t 200 \
+    >"$output/crash.log" 2>&1 || true
+  "${adb_command[@]}" uninstall "$package" >"$output/uninstall.log" 2>&1
+}
+trap cleanup EXIT
+
+timeout 120 "${adb_command[@]}" shell am instrument -r -w "$package/.Runner" \
+  | tr -d '\r' | tee "$output/instrumentation.log"
+grep -q '^INSTRUMENTATION_RESULT: borrowed_sdk=PASS pid=' "$output/instrumentation.log"
+grep -q '^INSTRUMENTATION_CODE: -1$' "$output/instrumentation.log"

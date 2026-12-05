@@ -7,7 +7,10 @@
 #define GW_HOST_RUNTIME_CONFIG_V2 2u
 
 /* Value 1 belonged to the retired worker backend and is rejected. */
-enum gw_execution_backend { GW_EXECUTION_SAME_THREAD = 0 };
+enum gw_execution_backend {
+  GW_EXECUTION_SAME_THREAD = 0,
+  GW_EXECUTION_BORROWED_CARRIER = 2
+};
 
 struct gw_host_runtime_config {
   uint32_t version;
@@ -44,8 +47,16 @@ extern "C" {
  * The selected VM is obtained from env by the bridge, not created here.
  * Use a dedicated bootstrap/lifecycle thread. Its context zero is the GNU
  * supervisor's control channel; application JNI calls use other VM threads.
- * Overlapping lifecycle calls return EBUSY before accessing that channel. */
+ * Overlapping lifecycle calls return EBUSY before accessing that channel.
+ *
+ * BORROWED_CARRIER uses the paired carrier-compatible GNU package after ART
+ * startup. Supply its installed image catalog, zero guest_notification and
+ * NULL signals. Deploy modules reviewed for the borrowed-carrier ABI. */
 int gw_host_runtime_start(JNIEnv *env, const struct gw_host_runtime_config *);
+
+/* Release an idle calling thread's Guest JNI context before detaching from the
+ * selected VM. Calling on the lifecycle thread leaves its control lane live. */
+int gw_host_runtime_release_thread(void);
 
 /* Call on the startup thread after quiescing calls and closing modules.
  * Success does not unload the runtime, destroy the VM or reclaim idle domain

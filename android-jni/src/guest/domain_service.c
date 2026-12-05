@@ -6,6 +6,7 @@
 #include <elf.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <setjmp.h>
 #include <sys/prctl.h>
@@ -17,6 +18,7 @@
 #include "signal-stack.h"
 #endif
 
+#ifndef GW_JNI_BORROWED_SERVICE
 static const struct {
   Elf64_Nhdr header;
   char owner[4];
@@ -27,9 +29,101 @@ static const struct {
                .n_type = GW_DOMAIN_NOTE_TYPE},
     .owner = GW_DOMAIN_NOTE_OWNER,
     .transport = GW_DOMAIN_TRANSPORT_VERSION};
+#endif
 
 static struct jni_domain_session *session;
 static __thread struct jni_domain_context *current;
+#ifdef GW_JNI_BORROWED_SERVICE
+static struct jni_domain_context *borrowed_contexts;
+static _Atomic(struct fb_call *) elf_request;
+static _Atomic int elf_done;
+static int elf_uncertain;
+
+static int refresh_carriers(void) {
+  for (struct jni_domain_context *c = borrowed_contexts; c;
+       c = c->borrowed_next) {
+    int error = gw_borrowed_carrier_refresh(&c->borrowed, c->exchange.guest.tp);
+    if (error) {
+      return error;
+    }
+  }
+  return 0;
+}
+
+static void run_elf_operation(struct fb_call *cmd) {
+  if (!elf_uncertain) {
+    fg_elf_operation(cmd);
+    if (cmd->op == FB_LOAD || cmd->op == FB_UNLOAD ||
+        cmd->op == FB_ABORT_LOAD) {
+      elf_uncertain = refresh_carriers();
+    }
+  }
+  if (elf_uncertain) {
+    cmd->error = GW_DOMAIN_ELF_UNCERTAIN;
+    snprintf(cmd->diagnostic, sizeof cmd->diagnostic,
+             "Cannot refresh borrowed Guest TLS (%d)", elf_uncertain);
+  }
+}
+
+void gw_borrowed_elf_operation(struct fb_call *cmd) {
+  if (!current) {
+    run_elf_operation(cmd);
+    return;
+  }
+
+  /* The Host loader scope serializes foreign carrier execution and drains
+   * this request before returning. The command frame stays live throughout. */
+  atomic_store_explicit(&elf_done, 0, memory_order_relaxed);
+  atomic_store_explicit(&elf_request, cmd, memory_order_release);
+  fb_event_notify(&fb_context_at(G, 0)->guest_event);
+  while (!atomic_load_explicit(&elf_done, memory_order_acquire)) {
+    wait_word(&elf_done, 0);
+  }
+}
+
+static int allocate_context(struct jni_domain_context *c) {
+  int error = gw_borrowed_carrier_admit(&c->borrowed, c->exchange.guest.tp,
+                                        c->exchange.host_tid, NULL, 0, 262144);
+  if (error) {
+    return error;
+  }
+  error = gw_borrowed_carrier_refresh(&c->borrowed, c->exchange.guest.tp);
+  if (error) {
+    return EOWNERDEAD;
+  }
+
+  c->exchange.guest.sp = c->exchange.stack_high & ~(uintptr_t)15;
+  c->borrowed_next = borrowed_contexts;
+  borrowed_contexts = c;
+  return 0;
+}
+
+static int free_context(struct jni_domain_context *c) {
+  struct jni_domain_context **link = &borrowed_contexts;
+  while (*link && *link != c) {
+    link = &(*link)->borrowed_next;
+  }
+  if (!*link) {
+    return ESRCH;
+  }
+
+  int error = gw_borrowed_carrier_release(&c->borrowed);
+  if (!error) {
+    *link = c->borrowed_next;
+  }
+  return error;
+}
+
+static void poll_elf_operation(void) {
+  struct fb_call *call =
+      atomic_exchange_explicit(&elf_request, NULL, memory_order_acquire);
+  if (call) {
+    run_elf_operation(call);
+    atomic_store_explicit(&elf_done, 1, memory_order_release);
+    wake_word(&elf_done);
+  }
+}
+#endif
 static int (*install_thread_hook)(void (*)(int));
 static int (*allocate_domain)(void *, size_t, void **, void **, void **);
 static int (*bind_domain)(void *);
@@ -305,9 +399,25 @@ static void serve(void *argument) {
 
 static void adopted_entry(void *argument) {
   struct jni_domain_context *c = argument;
+#ifdef GW_JNI_BORROWED_SERVICE
+  struct gw_borrowed_carrier *b = &c->borrowed;
+  int error = b->enter(b->token, b->ticket);
+  if (!error) {
+    serve(c);
+    error = b->leave(b->token, b->ticket);
+  }
+  if (!error) {
+    error = b->finish(b->token, b->ticket);
+  }
+  if (!error) {
+    error = b->detach(b->token, b->ticket);
+  }
+  c->borrowed_stop_error = error;
+#else
   if (bind_domain(c->token) || run_domain(serve, c) || finish_domain()) {
     _exit(121);
   }
+#endif
   c->exchange.state = DOMAIN_DONE;
   c->exchange.swap(&c->exchange.guest, &c->exchange.host);
   _exit(122);
@@ -353,7 +463,9 @@ static int quiesce_owner(void) {
   if (applied != GW_DOMAIN_STOP_MASK) {
     return EIO;
   }
-  session->note_guest(0, 0, 0);
+  if (session->note_guest) {
+    session->note_guest(0, 0, 0);
+  }
   session->owner_stopped_mask = applied;
   return 0;
 }
@@ -423,7 +535,11 @@ static int setup_signals(void) {
 }
 #endif
 
+#ifdef GW_JNI_BORROWED_SERVICE
+int gw_borrowed_service_main(int argc, char **argv) {
+#else
 int main(int argc, char **argv) {
+#endif
   if (argc != 2) {
     syscall(SYS_exit, 124);
     __builtin_unreachable();
@@ -431,6 +547,14 @@ int main(int argc, char **argv) {
   session = (void *)(uintptr_t)strtoull(argv[1], NULL, 16);
   struct jni_domain_handshake *hello = &session->handshake;
   uint64_t supported = GW_DOMAIN_CAP_ADOPTION | GW_DOMAIN_CAP_STOP_QUIESCENT;
+#ifdef GW_JNI_BORROWED_SERVICE
+  supported |= GW_DOMAIN_CAP_BORROWED;
+  if (!(hello->required & GW_DOMAIN_CAP_BORROWED) ||
+      !dlsym(RTLD_DEFAULT, "__gw_trial_detach")) {
+    session->error = ELIBBAD;
+    goto reject;
+  }
+#endif
 #ifdef GW_DOMAIN_NONLOCAL
   supported |= GW_DOMAIN_CAP_NATIVE_UNWIND | GW_DOMAIN_CAP_WORKER_ASYNC |
                GW_DOMAIN_CAP_ADOPTED_ASYNC;
@@ -454,7 +578,7 @@ int main(int argc, char **argv) {
     goto reject;
   }
   hello->accepted = supported;
-  if (install_thread_hook(session->guest_thread)) {
+  if (session->guest_thread && install_thread_hook(session->guest_thread)) {
     session->error = EINVAL;
     goto reject;
   }
@@ -469,15 +593,17 @@ int main(int argc, char **argv) {
   }
 #endif
   full_guest_start(&session->shared);
-  session->note_guest(0, syscall(SYS_gettid),
-                      (uintptr_t)__builtin_thread_pointer());
+  if (session->note_guest) {
+    session->note_guest(0, syscall(SYS_gettid),
+                        (uintptr_t)__builtin_thread_pointer());
+  }
 #ifdef GW_DOMAIN_NONLOCAL
   if (session->guest_notification) {
     gw_guest_workers_unmask();
   } else {
     gw_nonlocal_mask_restore(session->owner_start_mask);
   }
-#else
+#elif !defined(GW_JNI_BORROWED_SERVICE)
   gw_nonlocal_mask_restore(session->owner_start_mask);
 #endif
   session->entry = adopted_entry;
@@ -494,6 +620,9 @@ int main(int argc, char **argv) {
       int operation = session->operation;
       session->error = 0;
       if (operation == JNI_DOMAIN_ALLOC) {
+#ifdef GW_JNI_BORROWED_SERVICE
+        session->error = c->fail_allocate ? ENOMEM : allocate_context(c);
+#else
         void *tp, *top;
         session->error = c->fail_allocate
                              ? ENOMEM
@@ -505,8 +634,13 @@ int main(int argc, char **argv) {
           c->exchange.guest.tp = (uintptr_t)tp;
           c->exchange.guest.sp = (uintptr_t)top & ~(uintptr_t)15;
         }
+#endif
       } else if (operation == JNI_DOMAIN_FREE) {
+#ifdef GW_JNI_BORROWED_SERVICE
+        session->error = free_context(c);
+#else
         session->error = free_domain(c->token);
+#endif
 #ifdef GW_DOMAIN_NONLOCAL
       } else if (operation == JNI_DOMAIN_CHECK_STOP) {
         session->error =
@@ -524,6 +658,9 @@ int main(int argc, char **argv) {
         park_owner();
       }
     }
+#ifdef GW_JNI_BORROWED_SERVICE
+    poll_elf_operation();
+#endif
     full_guest_poll();
     fb_event_wait(event, observed);
   }

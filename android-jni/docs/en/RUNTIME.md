@@ -8,7 +8,8 @@ normal JNI bridge; no experiment header or test executable is required.
 
 The start configuration is versioned and explicit:
 
-- `backend`: use `GW_EXECUTION_SAME_THREAD` (zero). Other values return `EINVAL` before startup.
+- `backend`: use `GW_EXECUTION_SAME_THREAD` (zero) for startup before the VM,
+  or `GW_EXECUTION_BORROWED_CARRIER` for an existing ART process.
 - `loader_path`, `library_path`, `service_path`: the matching packaged GNU
   runtime and service, deployed by the embedder.
 - `bridge`: the existing image policy, JNI bridge flags and optional registered
@@ -16,7 +17,38 @@ The start configuration is versioned and explicit:
 - `signals`: the immutable ownership contract matching the already prepared
   Host signal router.
 
-The private Host/Guest transport is version 24. Deploy the rebuilt Host and Guest service together. On Android x86_64 the normal signal path shares the Linux signal frame prefix. Native unwind requires matching complete contexts and rejects the bionic/glibc layout difference with `EPROTO`.
+The private Host/Guest transport is version 25. Deploy the rebuilt Host and Guest service together. On Android x86_64 the normal signal path shares the Linux signal frame prefix. Native unwind requires matching complete contexts and rejects the bionic/glibc layout difference with `EPROTO`.
+
+## Borrowed carriers in an existing ART process
+
+Build the matching [GNU carrier provider](../../../core/docs/en/BORROWED_CARRIER.md)
+and pass its output directory as `GW_BORROWED_PROVIDER` to
+`scripts/build-runtime.sh --module jvm-jni`. Use a separate `GW_RUNTIME_OUT`
+for this package. Deploy both `libguest_service.so` and `libguest_dispatch.so`
+from it. Include the GNU alias directory and the dispatcher's installed directory
+in `library_path`.
+
+Start the embedded HotSpot on a dedicated lifecycle thread and configure its
+reviewed JVM adapter profile. Call `gw_host_runtime_start` with that VM's
+`JNIEnv`, the borrowed carrier backend, the installed image catalog, zero
+`guest_notification` and a null `signals` pointer. Use this backend with
+modules and dependencies reviewed for the borrowed GNU TLS ABI, including
+preservation of x18 on ARM64. This path uses ART and HotSpot's existing signal
+routes, so scoped Guest signal delivery and native recovery have a separate
+integration contract.
+
+The GNU owner opens, resolves and closes ELF images. The calling VM thread
+retains its bionic thread pointer while running JNI initialization, methods
+and callbacks. Loader transactions refresh the logical TLS of idle carriers.
+Admit callers within the provider's two-carrier capacity and serialize calls
+across carriers. A conflicting entry can return `GW_E_BUSY` or throw a Java
+state exception. JNI reentry on the current carrier uses nested call frames.
+
+Quiesce callers and use `gw_host_runtime_release_thread` on each calling
+thread before detaching it. A context created solely for ClassLoader unload
+retires automatically. Then shut down the SDK from the lifecycle thread.
+
+## Same-thread startup before the VM
 
 The selected VM comes from the real `JNIEnv` supplied by the launcher.
 Before loading the VM, initialize the [Host signal bootstrap](../../../core/docs/en/SIGNAL_BOOTSTRAP.md)
@@ -45,7 +77,7 @@ touching the transport. Terminal failures after the bridge claim retain helpers.
 Before starting GNU code, startup creates the real Host dispatcher described by
 the [signal relay contract](../../../core/docs/en/HOST_SIGNAL_RELAY.md). A routed
 Host arrival on a genuine GNU pthread waits for that dispatcher to finish its
-handler. Both backends preserve this explicit change of handler thread; the
+handler. The relay preserves this explicit change of handler thread; the
 dispatcher is not implicitly attached to the VM and must not invoke JNI from a
 signal handler. If the embedder already started the dispatcher, startup borrows
 it and shutdown leaves it running. Otherwise startup owns it and shutdown joins

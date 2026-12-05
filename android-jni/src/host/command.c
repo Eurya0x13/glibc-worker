@@ -2,6 +2,9 @@
 #include <string.h>
 #include "host_internal.h"
 #include "dlopen_backend.h"
+#ifdef GW_DOMAIN_JNI
+#include "domain_runtime.h"
+#endif
 #ifdef GW_DOMAIN_NONLOCAL
 #include "nonlocal.h"
 #include "domain_unwind.h"
@@ -52,6 +55,15 @@ jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
     return zero;
   }
 
+#ifdef GW_DOMAIN_JNI
+  if (gw_domain_loader_begin()) {
+    c->command_error = GW_E_BUSY;
+    snprintf(c->diagnostic, sizeof c->diagnostic,
+             "Borrowed JNI carrier already executing on another thread");
+    fh_throw(c->env, FB_FAILURE_STATE, c->diagnostic);
+    return zero;
+  }
+#endif
   GW_RPC_SCOPE(boundary, GW_RPC_STAGE_COUNT, -1);
 #if GW_RPC_PROFILE
   struct gw_rpc_token metrics =
@@ -159,6 +171,12 @@ jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
 
   GW_RPC_SCOPE(finish, GW_RPC_HOST_COMMAND_FINISH, -1);
   c->command_error = r->error;
+#ifdef GW_DOMAIN_JNI
+  if (r->error == GW_DOMAIN_ELF_UNCERTAIN) {
+    gw_dlopen_quarantine();
+    c->command_error = GW_E_QUARANTINED;
+  }
+#endif
   /* A nested command can have left a diagnostic in the shared Host context.
      Publish this reply's text even when it is empty. */
   if (r->diagnostic[0]) {
@@ -182,6 +200,9 @@ jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
     gw_nonlocal_leave(&unwind);
     gw_nonlocal_mask_restore(cleanup_mask);
   }
+#endif
+#ifdef GW_DOMAIN_JNI
+  gw_domain_loader_end();
 #endif
   return r->result;
 }

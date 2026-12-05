@@ -37,6 +37,13 @@ native library deployment. It launches the native fixture directly.
 
 ## Validate coexistence with ART
 
+Build the [borrowed-carrier SDK](../../../android-jni/docs/en/RUNTIME.md#borrowed-carriers-in-an-existing-art-process)
+and run the [installed SDK test](../../tests/borrowed/README.md) on arm64-v8a
+and x86_64. Its APK uses the SDK for automatic load, JNI dispatch, unload and
+carrier retirement. It starts BambooJDK HotSpot inside the ART application
+and exercises both JVM load methods, `JNI_OnLoad`, `RegisterNatives`, native
+exports, Java callbacks and ClassLoader-driven unload and reload.
+
 Use the [embedded Snappy fixture](../../../core/tests/embedded-jni/README.md)
 to start a pinned BambooJDK 17 inside a running ART application and load
 the original Snappy JAR. The bundled case verifies the ARM64 resource,

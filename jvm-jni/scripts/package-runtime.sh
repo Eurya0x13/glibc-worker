@@ -22,3 +22,4 @@ mkdir -p "$out/classes"
 cp -R "$jni_build/classes/." "$out/classes/"
 cp -R "$jvm_build/classes/." "$out/classes/"
 jar cf "$out/glibc-bridge-helpers.jar" -C "$out/classes" .
+cp "$project/include/jvm_adapter.h" "$out/include/"

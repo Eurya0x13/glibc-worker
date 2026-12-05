@@ -6,12 +6,36 @@
 
 启动配置带版本并要求显式输入：
 
-- backend：使用 `GW_EXECUTION_SAME_THREAD`（零）。其他值在启动前返回 `EINVAL`。
+- backend：在 VM 启动前使用 `GW_EXECUTION_SAME_THREAD`（零），在已有 ART 的进程中
+  使用 `GW_EXECUTION_BORROWED_CARRIER`。
 - loader_path、library_path、service_path：由宿主部署的匹配 GNU runtime 和服务。
 - bridge：已有映像策略、JNI flags 和可选已注册 VM adapter。
 - signals：与已准备 Host 信号路由器匹配的不可变所有权契约。
 
-Host/Guest 私有传输协议版本为 24。部署时须一并替换 Host 和 Guest 服务。 Android x86_64 的普通信号路径使用 Linux 信号帧的公共字段。原生展开需要完整布局相同，遇到 bionic 与 glibc 的上下文布局差异时返回 `EPROTO`。
+Host/Guest 私有传输协议版本为 25。部署时须一并替换 Host 和 Guest 服务。Android x86_64 的普通信号路径使用 Linux 信号帧的公共字段。原生展开需要完整布局相同，遇到 bionic 与 glibc 的上下文布局差异时返回 `EPROTO`。
+
+## 在已有 ART 的进程中借用载体
+
+构建匹配的 [GNU 载体运行时](../../../core/docs/zh/BORROWED_CARRIER.md)，将输出目录通过
+`GW_BORROWED_PROVIDER` 传给 `scripts/build-runtime.sh --module jvm-jni`。用独立的
+`GW_RUNTIME_OUT` 存放此包。部署同包的 `libguest_service.so` 和
+`libguest_dispatch.so`，将 GNU 别名目录与 dispatcher 的安装目录都加入 `library_path`。
+
+在独立的生命周期线程启动内嵌 HotSpot，配置审核过的 JVM adapter profile。调用
+`gw_host_runtime_start` 时使用该 VM 的 `JNIEnv`、借用载体后端和已安装映像清单，
+并设定 `guest_notification` 为零、`signals` 为空指针。部署通过借用载体 GNU TLS
+ABI 审查的模组及依赖，其中 ARM64 代码须保留 x18。此路径采用 ART 和 HotSpot 的
+既有信号路由，Guest 信号投递和原生恢复有各自的接入契约。
+
+真实 GNU owner 负责打开、解析和关闭 ELF 映像。VM 调用线程保留 bionic 线程指针，
+执行 JNI 初始化、方法和回调。装载事务刷新空闲载体的逻辑 TLS。按运行时的两个
+载体容量接入线程，并对跨载体调用串行化。冲突入口可能返回 `GW_E_BUSY` 或抛出
+Java 状态异常。当前载体上的 JNI 重入使用嵌套调用帧。
+
+所有调用静止后，在各调用线程从 VM 分离前调用 `gw_host_runtime_release_thread`。
+仅为 ClassLoader 卸载创建的上下文会自动退休。最后在生命周期线程关闭 SDK。
+
+## VM 启动前的同线程接入
 
 启动器提供实际 JVM 线程上的 `JNIEnv`。加载 VM 前在原生主程序中完成
 [Host 启动期信号路由](../../../core/docs/zh/SIGNAL_BOOTSTRAP.md)。可选通道配好后，
@@ -31,7 +55,7 @@ start 返回零或 errno。启动 GNU 代码前，Host 打开服务文件并核�
 
 启动 GNU 代码前，接口创建真实 Host 分发线程，遵守
 [信号转交契约](../../../core/docs/zh/HOST_SIGNAL_RELAY.md)。真正 GNU pthread 收到
-路由的 Host 信号后，等待分发线程执行完处理器。两种后端均明确改变处理线程；
+路由的 Host 信号后，等待分发线程执行完处理器。中继会明确改变处理线程；
 分发线程不会自动附着到 VM，也不能在信号处理器中调用 JNI。宿主已经启动分发线程时，
 runtime 只借用它，关闭后保留其运行；否则 runtime 拥有该线程，在 Guest 控制停止后
 join。两种情况都在请求未完成时拒绝关闭。外部所有者在 runtime 关闭之后、还原路由器

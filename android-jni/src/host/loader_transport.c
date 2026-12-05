@@ -3,6 +3,9 @@
 #include <stdio.h>
 #include "host_internal.h"
 #include "dlopen_backend.h"
+#ifdef GW_DOMAIN_JNI
+#include "domain_runtime.h"
+#endif
 
 struct load_frame {
   uint64_t module;
@@ -20,9 +23,17 @@ static int enter_frame(struct host_context *c, uint64_t id,
     return gw_loader_fail(error, GW_E_QUARANTINED,
                           "Guest bridge quarantined; discard process");
   }
+#ifdef GW_DOMAIN_JNI
+  if (gw_domain_loader_begin()) {
+    return gw_loader_fail(error, GW_E_BUSY, "Borrowed JNI carrier is busy");
+  }
+#endif
 
   *saved = (struct load_frame){c->module, c->local_depth};
   if ((*c->env)->PushLocalFrame(c->env, 1024) != JNI_OK) {
+#ifdef GW_DOMAIN_JNI
+    gw_domain_loader_end();
+#endif
     return gw_loader_fail(error, GW_E_BRIDGE,
                           "Cannot create loader local frame");
   }
@@ -39,6 +50,9 @@ static void leave_frame(struct host_context *c, struct load_frame saved) {
   fh_drop_locals(c, saved.local_depth + 1);
   c->local_depth = saved.local_depth;
   c->module = saved.module;
+#ifdef GW_DOMAIN_JNI
+  gw_domain_loader_end();
+#endif
 }
 
 /* Detach the pending exception (or return NULL) so cleanup JNI may run. */
@@ -105,6 +119,8 @@ jint fh_transport_load(JNIEnv *env, uint64_t id, const char *image,
                  "Guest commit failed; resources retained; discard process");
       accepted = 0;
     }
+  } else if (gw_dlopen_is_quarantined()) {
+    quarantine(error, c->diagnostic);
   } else {
     gw_loader_fail(
         error,
@@ -140,9 +156,8 @@ jint fh_transport_load(JNIEnv *env, uint64_t id, const char *image,
 /* Guest unload transaction: prepare (JNI_OnUnload), remove VM native
    entries, then dlclose; only a fully successful pass releases the module's
    bindings and ID-cache entries. */
-int fh_transport_close(JNIEnv *env, uint64_t id,
+static int close_image(JNIEnv *env, struct host_context *c, uint64_t id,
                        struct gw_loader_error *error) {
-  struct host_context *c = fh_context(env, error);
   struct load_frame saved;
   if (!c) {
     return GW_ERROR;
@@ -177,6 +192,27 @@ int fh_transport_close(JNIEnv *env, uint64_t id,
   restore_exception(env, pending);
   leave_frame(c, saved);
   return rc;
+}
+
+int fh_transport_close(JNIEnv *env, uint64_t id,
+                       struct gw_loader_error *error) {
+#ifdef GW_DOMAIN_JNI
+  int temporary = gw_domain_borrowed() && !gw_host_current;
+  if (temporary) {
+    if (gw_domain_loader_begin()) {
+      return gw_loader_fail(error, GW_E_BUSY, "Borrowed JNI carrier is busy");
+    }
+    struct host_context *c = fh_context(env, error);
+    int rc = close_image(env, c, id, error);
+    if (c && !gw_dlopen_is_quarantined() && gw_domain_release_context()) {
+      rc = quarantine(error, "Cannot retire the unload carrier");
+    }
+    gw_domain_loader_end();
+    return rc;
+  }
+#endif
+
+  return close_image(env, fh_context(env, error), id, error);
 }
 
 /* Resolve one symbol into a trampoline binding owned by the image; *entry

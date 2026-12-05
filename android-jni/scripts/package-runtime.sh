@@ -50,12 +50,23 @@ PYTHON
 service_stage=$(mktemp -d "$out/.guest-service.XXXXXX")
 trap 'rm -rf -- "$service_stage"' EXIT
 service="$service_stage/libguest_service.so"
+dispatch=
+ffi_guest="$GW_CORE_PROJECT/build/ffi-linux/$GW_ABI"
+if [[ -n ${GW_BORROWED_PROVIDER:-} ]]; then
+  dispatch="$service_stage/libguest_dispatch.so"
+  runtime_args+=(--borrowed-provider "$GW_BORROWED_PROVIDER" --dispatch "$dispatch")
+  if [[ $GW_ABI == arm64-v8a ]]; then
+    ffi_guest="$GW_CORE_PROJECT/build/ffi-linux-borrowed/$GW_ABI"
+  fi
+fi
+
 GW_GUEST_OUT="$service" \
+  GW_GUEST_DISPATCH="$dispatch" \
   GW_CORE_INCLUDE="$GW_CORE_PREFIX/include/glibc-worker/core" \
   GW_DLOPEN_INCLUDE="$GW_DLOPEN_PREFIX/include/glibc-worker/bionic-dlopen" \
   GW_JNI_INCLUDE="$project/build/jni-include" \
   GW_JNI_GENERATED="$project/build/$GW_ABI/generated" \
-  GW_FFI_GUEST="$GW_CORE_PROJECT/build/ffi-linux/$GW_ABI" \
+  GW_FFI_GUEST="$ffi_guest" \
   GW_ABI_FLAGS_FILE="$out/generated/abi-flags.txt" "$project/build-guest.sh"
 
 python3 "$project/scripts/package-runtime.py" "$runtime" "$out" "$GW_ABI" "$GW_LOADER" \

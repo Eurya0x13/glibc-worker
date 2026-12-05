@@ -1,0 +1,209 @@
+"""Assemble the installed borrowed JNI SDK and an embedded HotSpot test APK."""
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+CORE = ROOT / "core"
+JRE_FIXTURE = CORE / "tests/arm64-carrier/embedded-hotspot"
+sys.path.insert(0, str(JRE_FIXTURE))
+sys.path.insert(0, str(CORE / "tests/embedded-jni"))
+from apk_build import create_header, package, run, stage_jre
+from jre import DEFAULT_JRE, profile_for
+
+
+def compile_java(java, tools, android, workspace, helpers):
+    launcher = workspace / "launcher"
+    methods = workspace / "methods"
+    art = workspace / "art"
+    dex = workspace / "dex"
+    for directory in (launcher, methods, art, dex):
+        directory.mkdir()
+
+    run(
+        java / "javac", "--release", "11", "-d", launcher, HERE / "Payload.java"
+    )
+    run(
+        java / "javac",
+        "--release",
+        "11",
+        "-d",
+        methods,
+        HERE / "NativeMethods.java",
+    )
+    for name, classes in [("launcher", launcher), ("methods", methods)]:
+        run(java / "jar", "cf", workspace / (name + ".jar"), "-C", classes, ".")
+    run(
+        java / "javac",
+        "--release",
+        "8",
+        "-cp",
+        f"{android}:{helpers}",
+        "-d",
+        art,
+        JRE_FIXTURE / "RuntimeFiles.java",
+        HERE / "Runner.java",
+    )
+    run(
+        tools / "d8",
+        "--min-api",
+        "29",
+        "--lib",
+        android,
+        "--output",
+        dex,
+        helpers,
+        *sorted(art.rglob("*.class")),
+    )
+
+
+def stage_native(args, workspace, lib, target, profile, ndk):
+    stage_jre(args.jre, lib, private_vm=True)
+    manifest = json.loads((args.sdk / "domain-runtime.json").read_text())
+    if (
+        manifest["runtime"]["abi"] != args.abi
+        or manifest["default_backend"] != "borrowed-carrier"
+    ):
+        raise ValueError("A matching borrowed-carrier SDK package is required")
+    for name, expected in manifest["sha256"].items():
+        if "/" in name:
+            continue
+        image = args.sdk / name
+        if hashlib.sha256(image.read_bytes()).hexdigest() != expected:
+            raise ValueError(f"SDK image hash mismatch: {image}")
+        shutil.copyfile(image, lib / name)
+    shutil.copyfile(args.sdk / "libglibc_bridge.so", lib / "libglibc_bridge.so")
+
+    triplet = target["ndk_triplet"]
+    compiler = (
+        ndk / f"toolchains/llvm/prebuilt/linux-x86_64/bin/{triplet}29-clang"
+    )
+    flag = ["-ffixed-x18"] if args.abi == "arm64-v8a" else []
+    guest = lib / "libborrowed_probe.so"
+    include = ndk / "toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include"
+    shutil.copyfile(include / "jni.h", workspace / "jni.h")
+    run(
+        target["guest_cc"],
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fPIC",
+        *flag,
+        "-I" + str(workspace),
+        "-shared",
+        "-Wl,-z,now,-z,defs",
+        HERE / "guest.c",
+        "-o",
+        guest,
+    )
+    (workspace / "images.tsv").write_text(
+        f"{hashlib.sha256(guest.read_bytes()).hexdigest()}\t{guest.stat().st_size}\t{guest.name}\n"
+    )
+
+    create_header(args.jre, profile, workspace / "jre-layout.h")
+    (workspace / "profile.h").write_text(
+        "static const struct gw_jvm_profile_v2 profile = {\n"
+        "  .abi_version = GW_JVM_PROFILE_ABI_V2, .struct_size = sizeof profile,\n"
+        f"  .family = {profile['family']}, .name = {json.dumps(profile['id'])},\n"
+        f"  .libjava_sha256 = {json.dumps(profile['libjava']['sha256'])},\n"
+        f"  .libjvm_sha256 = {json.dumps(profile['libjvm']['sha256'])},\n"
+        "};\n"
+    )
+    vm = ROOT / "jvm-jni/tests/same-thread"
+    run(
+        compiler,
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fPIC",
+        "-shared",
+        "-Wl,-z,defs",
+        "-I" + str(args.sdk / "include"),
+        "-I" + str(args.sdk / "include/internal"),
+        "-I" + str(workspace),
+        "-I" + str(vm),
+        "-I" + str(ROOT / "jvm-jni/tests/native/harness"),
+        HERE / "host.c",
+        vm / "vm-start.c",
+        "-L" + str(lib),
+        "-lglibc_bridge",
+        "-llog",
+        "-ldl",
+        "-o",
+        lib / "libborrowed_test.so",
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--abi", choices=DEFAULT_JRE, required=True)
+    parser.add_argument("--sdk", type=Path, required=True)
+    parser.add_argument("--jre", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    args.out.mkdir(exist_ok=True, parents=True)
+
+    java = Path(os.environ["JAVA_HOME"]) / "bin"
+    sdk = Path(os.environ["ANDROID_HOME"])
+    ndk = Path(os.environ["ANDROID_NDK_HOME"])
+    tools = sdk / "build-tools/36.0.0"
+    android = sdk / "platforms/android-36/android.jar"
+    target = json.loads((CORE / "config/targets.json").read_text())[args.abi]
+    profile = profile_for(DEFAULT_JRE[args.abi])
+    if (
+        hashlib.sha256(
+            (args.jre / profile["classes"]["path"]).read_bytes()
+        ).hexdigest()
+        != profile["classes"]["sha256"]
+    ):
+        raise ValueError(
+            "The BambooJDK class image does not match the selected profile"
+        )
+
+    with tempfile.TemporaryDirectory(dir=args.out) as directory:
+        work = Path(directory)
+        lib = work / "lib"
+        lib.mkdir()
+        helpers = args.sdk / "glibc-bridge-helpers.jar"
+        compile_java(java, tools, android, work, helpers)
+        stage_native(args, work, lib, target, profile, ndk)
+        assets = {
+            name: work / name
+            for name in ("launcher.jar", "methods.jar", "images.tsv")
+        }
+        assets["helpers.jar"] = helpers
+        assets["glibc-libs.tsv"] = args.sdk / "glibc-libs.tsv"
+        assets["private-jvm/libjvm.so"] = args.jre / profile["libjvm"]["path"]
+        # Signing state stays in the test output instead of the temporary workspace.
+        key = args.out / "local.jks"
+        if key.exists():
+            shutil.copyfile(key, work / key.name)
+        apk = args.out.resolve() / "borrowed-sdk.apk"
+        package(
+            work,
+            HERE / "AndroidManifest.xml",
+            apk,
+            args.jre,
+            lib,
+            android,
+            tools,
+            java,
+            assets,
+            abi=args.abi,
+        )
+        if not key.exists():
+            shutil.copyfile(work / key.name, key)
+    print(apk)
+
+
+if __name__ == "__main__":
+    main()

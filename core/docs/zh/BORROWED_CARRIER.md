@@ -17,7 +17,9 @@ AArch64 保留 `TPIDR_EL0`，x86_64 保留 `%fs` 基址。
 ## 接入已启动的 ART
 
 启动器负责 HotSpot 启动、JRE 布局和适配 profile。首次装载 Guest 原生库前，
-用 HotSpot 自己的 `JNIEnv` 安装 JVM adapter。受控 Guest 故障使用
+用 HotSpot 自己的 `JNIEnv` 安装 JVM adapter。自动装载原生库使用
+[借用载体 JNI SDK](../../../android-jni/docs/zh/RUNTIME.md#在已有-art-的进程中借用载体)。
+受控 Guest 故障使用
 [ART 启动后的同步故障接口](SIGNAL_BOOTSTRAP.md#art-启动后的-guest-同步故障)，
 等待恢复遵循 [Host 等待契约](SIGNAL_WAITING.md)。GNU 代码仍须经过 ABI 准入。
 
@@ -112,7 +114,6 @@ LZ4、Snappy、Zstd、SQLite 和 RocksDB。该测试使用真实 GNU owner，在
 ARM64 验证包运行了 Minecraft 1.20.1 Fabric、JRE 17 和原版 Snappy 1.1.10.12 DSO。
 覆盖自动 `System.load`、渲染线程借用载体上的原生地址 JNI、保存、正常退出，
 以及在新游戏 PID 中重开同一存档。Snappy 数组传输经 GNU owner 执行。
-借用载体装载后端目前作为测试夹具构建。
 
 [BambooLauncher 游戏夹具](../../../jvm-jni/tests/bamboo-game/README.md)在启动阶段和进入世界后检查渲染线程上的信号投递。
 Guest 在处理器内部调用 `siglongjmp` 和 `setcontext` 后能在原 Guest 栈继续执行。GNU libc 的掩码函数按逻辑 GNU TLS 基址查找状态。

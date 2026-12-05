@@ -419,6 +419,9 @@ static void context_destructor(void *ptr) {
  * Ordinary Java-created threads use the existing pthread-key destructor. */
 int gw_domain_release_context(void) {
   struct host_context *c = gw_host_current;
+  if (c && (c->depth || c->module || c->local_depth || c->emergency)) {
+    return EBUSY;
+  }
   int error = context_finish(c, 0);
   if (!error) {
     pthread_setspecific(context_key, NULL);

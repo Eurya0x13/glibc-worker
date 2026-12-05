@@ -22,7 +22,8 @@ under the bridge's ownership rules.
 
 The launcher owns HotSpot startup, the JRE layout and its adapter profile.
 Install the JVM adapter with a HotSpot-owned `JNIEnv` before the first Guest
-native load. Use the [post-ART synchronous fault API](SIGNAL_BOOTSTRAP.md#synchronous-guest-faults-after-art-startup)
+native load. Use the [borrowed JNI SDK](../../../android-jni/docs/en/RUNTIME.md#borrowed-carriers-in-an-existing-art-process)
+for automatic native loading. Use the [post-ART synchronous fault API](SIGNAL_BOOTSTRAP.md#synchronous-guest-faults-after-art-startup)
 for scoped Guest faults and the [Host waiting contract](SIGNAL_WAITING.md)
 for deadline recovery. Keep arbitrary GNU code subject to ABI admission.
 
@@ -144,7 +145,7 @@ The ARM64 validation package ran Minecraft 1.20.1 Fabric with JRE 17 and the
 unmodified Snappy 1.1.10.12 DSO. It verified automatic `System.load`, an
 address-based JNI call on the render-thread carrier, save, normal exit and
 reopening the same world in a new game PID. The Snappy array transfer uses the
-GNU owner. The borrowed-carrier loader is currently packaged as a test fixture.
+GNU owner.
 
 The [BambooLauncher game fixture](../../../jvm-jni/tests/bamboo-game/README.md)
 checks delivery on the render thread at startup and inside a loaded world.

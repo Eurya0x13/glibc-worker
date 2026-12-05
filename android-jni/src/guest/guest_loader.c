@@ -33,11 +33,147 @@ struct guest_module {
   uint64_t id;
   void *handle;
   struct link_map *map;
+  jint (*on_load)(JavaVM *, void *);
+  void (*on_unload)(JavaVM *, void *);
   int committed, unload_prepared;
 };
 static struct guest_module modules[FB_MODULES];
 static struct native_plan_cache native_plans;
 static pthread_mutex_t modules_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* Open the image on the GNU loader thread. JNI initialization runs separately
+ * because its Java calls must return through the calling carrier's context. */
+static void open_image(struct fb_call *cmd, struct guest_module *module) {
+  pthread_mutex_lock(&modules_lock);
+  if (module->id) {
+    pthread_mutex_unlock(&modules_lock);
+    cmd->error = 1;
+    return;
+  }
+  module->id = cmd->module;
+  pthread_mutex_unlock(&modules_lock);
+
+  const char *path = (const char *)cmd->args[0].l;
+  void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+  if (!handle) {
+    const char *diagnostic = dlerror();
+    if (!diagnostic) {
+      diagnostic = "Guest dlopen failed without a loader diagnostic";
+    }
+    if (snprintf(cmd->diagnostic, sizeof cmd->diagnostic, "%s", diagnostic) >=
+        (int)sizeof cmd->diagnostic) {
+      fprintf(stderr, "Guest dlopen: %s\n", diagnostic);
+    }
+    return;
+  }
+
+  struct link_map *map = NULL;
+  dlinfo(handle, RTLD_DI_LINKMAP, &map);
+  pthread_mutex_lock(&modules_lock);
+  module->handle = handle;
+  module->map = map;
+  pthread_mutex_unlock(&modules_lock);
+  module->on_load = dlsym(handle, "JNI_OnLoad");
+  module->on_unload = dlsym(handle, "JNI_OnUnload");
+
+  Dl_info libc = {0};
+  dladdr((void *)malloc, &libc);
+  atomic_fetch_add(&G->image_opens, 1);
+  dprintf(2,
+          "GUEST_IMAGE_EVENT phase=open handle=%llx pid=%d tid=%ld image=%s "
+          "libc=%s\n",
+          (unsigned long long)module->id, getpid(), syscall(SYS_gettid),
+          map ? map->l_name : path,
+          libc.dli_fname ? libc.dli_fname : "UNKNOWN");
+
+  void (*observe)(_Atomic int *) =
+      (void *)dlsym(handle, "conformance_observe_destructor");
+  if (observe) {
+    observe(&G->destructors);
+  }
+  void (*dep)(_Atomic int *, _Atomic int *) =
+      (void *)dlsym(handle, "conformance_observe_dependency");
+  if (dep) {
+    dep(&G->dependency_constructors, &G->dependency_destructors);
+  }
+  atomic_fetch_add(&G->constructors, 1);
+}
+
+static jint call_on_load(const struct guest_module *module) {
+  /* JNI_OnLoad may re-enter the bridge with a deeper call slot. */
+  gdepth++;
+  jint version =
+      module->on_load ? module->on_load(&fg_vm, NULL) : JNI_VERSION_1_1;
+  gdepth--;
+  return version;
+}
+
+static void call_on_unload(const struct guest_module *module) {
+  gdepth++;
+  if (module->on_unload) {
+    module->on_unload(&fg_vm, NULL);
+  }
+  gdepth--;
+}
+
+static void close_image(struct fb_call *cmd, struct guest_module *module) {
+  if (module->handle) {
+    int rc = dlclose(module->handle);
+    dprintf(2, "GUEST_IMAGE_EVENT phase=close handle=%llx rc=%d\n",
+            (unsigned long long)module->id, rc);
+    if (rc) {
+      cmd->error = 12;
+      snprintf(cmd->diagnostic, sizeof cmd->diagnostic, "%s", dlerror());
+      return; /* Mapping state is uncertain: Host retains the record. */
+    }
+    atomic_fetch_add(&G->image_closes, 1);
+  }
+
+  pthread_mutex_lock(&modules_lock);
+  memset(module, 0, sizeof *module);
+  pthread_mutex_unlock(&modules_lock);
+}
+
+static void find_owner(struct fb_call *cmd) {
+  /* The link_map identity covers hidden addresses and aliases. */
+  Dl_info info = {0};
+  struct link_map *map = NULL;
+  if (dladdr1((void *)cmd->function, &info, (void **)&map, RTLD_DL_LINKMAP)) {
+    pthread_mutex_lock(&modules_lock);
+    for (int i = 0; i < FB_MODULES; i++) {
+      if (modules[i].id && modules[i].map == map) {
+        cmd->result.j = (jlong)modules[i].id;
+        break;
+      }
+    }
+    pthread_mutex_unlock(&modules_lock);
+  }
+}
+
+/* Borrowed carriers dispatch JNI with the Host's TP installed. The real GNU
+ * owner runs the ELF operations, including any constructors and destructors. */
+void fg_elf_operation(struct fb_call *cmd) {
+  if (cmd->op == FB_OWNER) {
+    find_owner(cmd);
+    return;
+  }
+  int index = fb_module_index(cmd->module);
+  struct guest_module *module = &modules[index];
+  if (cmd->op == FB_LOAD) {
+    open_image(cmd, module);
+  } else if (cmd->op == FB_LOOKUP) {
+    cmd->result.j =
+        module->handle ? (jlong)(uintptr_t)dlsym(module->handle, cmd->sig) : 0;
+  } else {
+    close_image(cmd, module);
+  }
+}
+
+#ifdef GW_JNI_BORROWED_SERVICE
+#define run_elf_operation gw_borrowed_elf_operation
+#else
+#define run_elf_operation fg_elf_operation
+#endif
 
 #ifdef GW_DOMAIN_NONLOCAL
 /* The caller owns the prepared CIF and argument array across the landing. */
@@ -94,21 +230,7 @@ void fg_execute(struct fb_call *cmd) {
   struct guest_module *m = index < 0 ? NULL : &modules[index];
 
   if (cmd->op == FB_OWNER) {
-    /* Reverse lookup: map a guest code address back to its owning module by
-       link_map identity. The result stays zero when no live image claims
-       the address; that is an answer, not an error. */
-    Dl_info info = {0};
-    struct link_map *map = NULL;
-    if (dladdr1((void *)cmd->function, &info, (void **)&map, RTLD_DL_LINKMAP)) {
-      pthread_mutex_lock(&modules_lock);
-      for (int i = 0; i < FB_MODULES; i++) {
-        if (modules[i].id && modules[i].map == map) {
-          cmd->result.j = (jlong)modules[i].id;
-          break;
-        }
-      }
-      pthread_mutex_unlock(&modules_lock);
-    }
+    run_elf_operation(cmd);
     goto done;
   }
 
@@ -118,69 +240,11 @@ void fg_execute(struct fb_call *cmd) {
   }
 
   if (cmd->op == FB_LOAD) {
-    /* Two-phase load: dlopen plus JNI_OnLoad run here, but the image stays
-       provisional until the Host answers the returned version with
-       FB_COMMIT_LOAD or FB_ABORT_LOAD. RTLD_LOCAL keeps exports out of the
-       global search scope. Dependencies still share the Guest namespace. */
-    pthread_mutex_lock(&modules_lock);
-    if (m->id) {
-      pthread_mutex_unlock(&modules_lock);
-      cmd->error = 1;
-      goto done;
+    /* The image stays provisional until the Host commits or rolls it back. */
+    run_elf_operation(cmd);
+    if (!cmd->error) {
+      cmd->result.i = m->handle ? call_on_load(m) : JNI_ERR;
     }
-    m->id = cmd->module;
-    pthread_mutex_unlock(&modules_lock);
-
-    const char *path = (const char *)cmd->args[0].l;
-    void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (!handle) {
-      const char *diagnostic = dlerror();
-      if (!diagnostic) {
-        diagnostic = "Guest dlopen failed without a loader diagnostic";
-      }
-      if (snprintf(cmd->diagnostic, sizeof cmd->diagnostic, "%s", diagnostic) >=
-          (int)sizeof cmd->diagnostic) {
-        fprintf(stderr, "Guest dlopen: %s\n", diagnostic);
-      }
-      cmd->result.i = JNI_ERR;
-      goto done;
-    }
-
-    struct link_map *map = NULL;
-    dlinfo(handle, RTLD_DI_LINKMAP, &map);
-    pthread_mutex_lock(&modules_lock);
-    m->handle = handle;
-    m->map = map;
-    pthread_mutex_unlock(&modules_lock);
-
-    Dl_info libc = {0};
-    dladdr((void *)malloc, &libc);
-    atomic_fetch_add(&G->image_opens, 1);
-    dprintf(2,
-            "GUEST_IMAGE_EVENT phase=open handle=%llx pid=%d tid=%ld image=%s "
-            "libc=%s\n",
-            (unsigned long long)m->id, getpid(), syscall(SYS_gettid),
-            map ? map->l_name : path,
-            libc.dli_fname ? libc.dli_fname : "UNKNOWN");
-
-    void (*observe)(_Atomic int *) =
-        (void *)dlsym(handle, "conformance_observe_destructor");
-    if (observe) {
-      observe(&G->destructors);
-    }
-    void (*dep)(_Atomic int *, _Atomic int *) =
-        (void *)dlsym(handle, "conformance_observe_dependency");
-    if (dep) {
-      dep(&G->dependency_constructors, &G->dependency_destructors);
-    }
-    atomic_fetch_add(&G->constructors, 1);
-
-    jint (*load)(JavaVM *, void *) = (void *)dlsym(handle, "JNI_OnLoad");
-    /* OnLoad may call back into Java and re-cross the bridge; counting that
-       nesting in gdepth selects the matching stable frame on both sides. */
-    gdepth++;
-    cmd->result.i = load ? load(&fg_vm, NULL) : JNI_VERSION_1_1;
-    gdepth--;
   } else {
     if (m->id != cmd->module) {
       cmd->error = 8;
@@ -204,45 +268,19 @@ void fg_execute(struct fb_call *cmd) {
       /* Invoke OnUnload while the image stays mapped. Host unregisters VM
          entries before allowing the separate final dlclose command. */
       m->unload_prepared = 1;
-      void (*unload)(JavaVM *, void *) = (void *)dlsym(handle, "JNI_OnUnload");
-      gdepth++;
-      if (unload) {
-        unload(&fg_vm, NULL);
-      }
-      gdepth--;
+      call_on_unload(m);
     } else if (cmd->op == FB_ABORT_LOAD || cmd->op == FB_UNLOAD) {
       /* Abort never runs OnUnload. The new Host prepares unload separately;
          the inline path only supports the legacy command ordering. A failed
          dlclose retains this record and makes the Host quarantine the bridge.
        */
       if (cmd->op == FB_UNLOAD && handle && !m->unload_prepared) {
-        void (*unload)(JavaVM *, void *) =
-            (void *)dlsym(handle, "JNI_OnUnload");
-        gdepth++;
-        if (unload) {
-          unload(&fg_vm, NULL);
-        }
-        gdepth--;
+        call_on_unload(m);
       }
 
-      if (handle) {
-        int rc = dlclose(handle);
-        if (!rc) {
-          atomic_fetch_add(&G->image_closes, 1);
-        } else {
-          cmd->error = 12;
-          snprintf(cmd->diagnostic, sizeof cmd->diagnostic, "%s", dlerror());
-          goto done; /* Mapping state is uncertain: Host must quarantine. */
-        }
-        dprintf(2, "GUEST_IMAGE_EVENT phase=close handle=%llx rc=%d\n",
-                (unsigned long long)m->id, rc);
-      }
-
-      pthread_mutex_lock(&modules_lock);
-      memset(m, 0, sizeof *m);
-      pthread_mutex_unlock(&modules_lock);
+      run_elf_operation(cmd);
     } else if (cmd->op == FB_LOOKUP) {
-      cmd->result.j = handle ? (jlong)(uintptr_t)dlsym(handle, cmd->sig) : 0;
+      run_elf_operation(cmd);
 
     } else if (cmd->op == FB_NATIVE) {
       /* Call the guest function through libffi with the native-method

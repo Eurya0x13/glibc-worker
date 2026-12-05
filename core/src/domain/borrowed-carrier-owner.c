@@ -2,6 +2,8 @@
 #include "borrowed_carrier.h"
 #include <dlfcn.h>
 #include <errno.h>
+#include <link.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 
 int gw_borrowed_carrier_admit(struct gw_borrowed_carrier *carrier,
@@ -94,4 +96,56 @@ int gw_borrowed_carrier_release(struct gw_borrowed_carrier *carrier) {
   }
   *carrier = (struct gw_borrowed_carrier){0};
   return 0;
+}
+
+struct tls_ids {
+  size_t *ids;
+  size_t count, capacity;
+};
+
+static int collect_tls_id(struct dl_phdr_info *info, size_t size,
+                          void *opaque) {
+  (void)size;
+  if (!info->dlpi_tls_modid) {
+    return 0;
+  }
+
+  struct tls_ids *set = opaque;
+  if (set->count == set->capacity) {
+    if (set->capacity > SIZE_MAX / 2 / sizeof *set->ids) {
+      return ENOMEM;
+    }
+    size_t capacity = set->capacity ? set->capacity * 2 : 16;
+    size_t *ids = realloc(set->ids, capacity * sizeof *ids);
+    if (!ids) {
+      return ENOMEM;
+    }
+    set->ids = ids;
+    set->capacity = capacity;
+  }
+  set->ids[set->count++] = info->dlpi_tls_modid;
+  return 0;
+}
+
+int gw_borrowed_carrier_refresh(const struct gw_borrowed_carrier *carrier,
+                                uintptr_t physical) {
+  if (!carrier || !carrier->token || !carrier->ticket || !physical) {
+    return EINVAL;
+  }
+
+  int (*prepare)(uintptr_t, size_t) =
+      dlsym(RTLD_DEFAULT, "__gw_trial_tls_prepare");
+  if (!prepare) {
+    return ENOSYS;
+  }
+
+  /* dl_iterate_phdr holds the loader's map lock. Prepare blocks after
+   * returning from the iterator so the TLS lock is acquired separately. */
+  struct tls_ids modules = {0};
+  int error = dl_iterate_phdr(collect_tls_id, &modules);
+  for (size_t i = 0; !error && i < modules.count; ++i) {
+    error = prepare(physical, modules.ids[i]);
+  }
+  free(modules.ids);
+  return error;
 }

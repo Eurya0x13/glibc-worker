@@ -5,6 +5,7 @@
 #include "signal-execution.h"
 #include "protocol.h"
 #include "full_bridge.h"
+#include "borrowed_carrier.h"
 #include <stdatomic.h>
 #include <string.h>
 #include <linux/futex.h>
@@ -13,7 +14,7 @@
 #include <ucontext.h>
 
 #define GW_DOMAIN_TRANSPORT_MAGIC UINT64_C(0x4757444f4d41494e)
-#define GW_DOMAIN_TRANSPORT_VERSION 24u
+#define GW_DOMAIN_TRANSPORT_VERSION 25u
 #define GW_DOMAIN_NOTE_OWNER "GWC"
 #define GW_DOMAIN_NOTE_TYPE UINT32_C(0x47574401)
 #define GW_DOMAIN_LIBC_CAPABILITIES UINT64_C(0x4757440100000012)
@@ -22,6 +23,8 @@
 #define GW_DOMAIN_CAP_STOP_QUIESCENT UINT64_C(4)
 #define GW_DOMAIN_CAP_WORKER_ASYNC UINT64_C(8)
 #define GW_DOMAIN_CAP_ADOPTED_ASYNC UINT64_C(16)
+#define GW_DOMAIN_CAP_BORROWED UINT64_C(32)
+#define GW_DOMAIN_ELF_UNCERTAIN (-1000)
 #define GW_DOMAIN_OWNER_NAME "gw-guest-owner"
 #define GW_DOMAIN_STOP_MASK \
   (UINT64_MAX &             \
@@ -100,6 +103,9 @@ struct jni_domain_context {
   int resume_parked;
   struct jni_domain_signal *guest_signal;
   struct jni_domain_signal *live_signals;
+  struct gw_borrowed_carrier borrowed;
+  struct jni_domain_context *borrowed_next;
+  int borrowed_stop_error;
 };
 
 struct jni_domain_signal {

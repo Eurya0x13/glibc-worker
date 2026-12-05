@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.glibcworker.borrowed">
+  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="33" />
+  <application android:debuggable="true" android:extractNativeLibs="true"
+      android:allowBackup="false" android:label="Borrowed JNI SDK test">
+    <activity android:name=".Runner$Foreground" android:exported="true"
+        android:permission="android.permission.DUMP" />
+  </application>
+  <instrumentation android:name=".Runner" android:targetPackage="dev.glibcworker.borrowed" />
+</manifest>

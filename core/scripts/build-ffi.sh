@@ -33,7 +33,12 @@ if [[ ! -d work/libffi-3.4.6 ]]; then
   tar -xzf "$archive" -C work
 fi
 
-for target in android linux; do
+targets=(android linux)
+if [[ -n ${GW_BORROWED_PROVIDER:-} && $GW_ABI == arm64-v8a ]]; then
+  targets+=(linux-borrowed)
+fi
+
+for target in "${targets[@]}"; do
   prefix="$root/build/ffi-$target/$GW_ABI"
   mkdir -p "$prefix/share/licenses/libffi"
   cp "$root/work/libffi-3.4.6/LICENSE" "$prefix/share/licenses/libffi/"
@@ -51,9 +56,23 @@ for target in android linux; do
         --disable-shared --enable-static --with-pic --disable-docs
     )
   else
+    ffi_source="$root/work/libffi-3.4.6"
+    ffi_cflags=()
+    if [[ $target == linux-borrowed ]]; then
+      ffi_source="$root/work/libffi-3.4.6-borrowed"
+      if [[ ! -f $ffi_source/.carrier-patched ]]; then
+        mkdir -p "$ffi_source"
+        tar -xzf "$archive" --strip-components=1 -C "$ffi_source"
+        # libffi 3.4.6 uses x18 even in ffi_call when Go closures are enabled.
+        # https://github.com/libffi/libffi/blob/v3.4.6/src/aarch64/sysv.S#L119-L121
+        sed -i '/^#define FFI_GO_CLOSURES 1$/d' "$ffi_source/src/aarch64/ffitarget.h"
+        touch "$ffi_source/.carrier-patched"
+      fi
+      ffi_cflags=("CFLAGS=-O2 -g -ffixed-x18")
+    fi
     (
       cd "$obj"
-      CC="$GW_GUEST_CC" "$root/work/libffi-3.4.6/configure" \
+      env CC="$GW_GUEST_CC" "${ffi_cflags[@]}" "$ffi_source/configure" \
         --host="$GW_GNU_TRIPLET" --prefix="$prefix" --libdir="$prefix/lib" \
         --disable-shared --enable-static --with-pic --disable-docs
     )

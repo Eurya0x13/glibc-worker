@@ -34,9 +34,13 @@ extern DOMAIN_INTERNAL struct jni_domain_session session;
 extern DOMAIN_INTERNAL _Atomic int domains_created, domains_finished;
 extern DOMAIN_INTERNAL _Atomic int fail_next_context, expected_errors;
 DOMAIN_INTERNAL int gw_domain_host_active(void);
+DOMAIN_INTERNAL int gw_domain_borrowed(void);
+DOMAIN_INTERNAL int gw_domain_loader_begin(void);
+DOMAIN_INTERNAL void gw_domain_loader_end(void);
+DOMAIN_INTERNAL int gw_domain_release_context(void);
 DOMAIN_INTERNAL int owner_command(struct jni_domain_context *, int operation);
-DOMAIN_INTERNAL int domain_owner_start(const char *, const char *,
-                                       const char *);
+DOMAIN_INTERNAL int domain_owner_start(const char *, const char *, const char *,
+                                       int borrowed);
 
 #define REQUIRE(x)                                                        \
   do {                                                                    \

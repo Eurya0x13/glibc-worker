@@ -3,13 +3,15 @@
 #include <jni.h>
 #include "full_bridge.h"
 #pragma GCC visibility push(hidden)
-/* GNU thread-local state, never accessed on a bionic thread. */
+/* GNU thread-local state, resolved by the selected GNU TLS provider. */
 extern struct full_bridge *G;
 extern __thread int gid, gdepth;
 extern __thread uint64_t gmodule;
 extern __thread JNIEnv fg_env;
 extern JavaVM fg_vm;
 void fg_execute(struct fb_call *);
+void fg_elf_operation(struct fb_call *);
+void gw_borrowed_elf_operation(struct fb_call *);
 int fg_valid(JNIEnv *);
 jvalue fg_rpc(JNIEnv *, int, jvalue *);
 void fg_pump(void);

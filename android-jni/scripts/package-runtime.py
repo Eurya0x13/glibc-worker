@@ -85,7 +85,9 @@ def publish_gconv(stage, output):
         raise
 
 
-def package(runtime, output, abi, loader, unwind, stdcxx, service):
+def package(
+    runtime, output, abi, loader, unwind, stdcxx, service, borrowed, dispatch
+):
     base = json.loads((runtime / "manifest.json").read_text())
     if base.get("domain_abi") != 1 or base.get("abi") != abi:
         raise ValueError("Matching domain runtime manifest required")
@@ -102,6 +104,15 @@ def package(runtime, output, abi, loader, unwind, stdcxx, service):
     }
     if stdcxx:
         images[STDCXX_IMAGE] = (stdcxx, STDCXX_SONAME)
+
+    if borrowed:
+        if (
+            "#define CARRIER_COMPAT 1"
+            not in (borrowed / "probe-profile.h").read_text()
+        ):
+            raise ValueError("A carrier-compatible GNU provider is required")
+        images["libguest_loader.so"] = (borrowed / "obj/elf/ld.so", loader)
+        images["libguest_libc.so"] = (borrowed / "obj/libc.so", "libc.so.6")
 
     installed = base.get("libraries", {})
     packaged = {soname for _, soname in images.values()}
@@ -134,6 +145,15 @@ def package(runtime, output, abi, loader, unwind, stdcxx, service):
             raise ValueError(
                 f"Missing Guest dependencies for {image}: {sorted(missing)}"
             )
+    if dispatch:
+        missing = (
+            read_dependencies(dispatch, machine, "libguest_dispatch.so")
+            - aliases.keys()
+        )
+        if missing:
+            raise ValueError(
+                f"Missing Guest dispatcher dependencies: {sorted(missing)}"
+            )
 
     stale_image = output / STDCXX_IMAGE
     if not stdcxx and stale_image.is_dir() and not stale_image.is_symlink():
@@ -146,6 +166,8 @@ def package(runtime, output, abi, loader, unwind, stdcxx, service):
         stage = Path(directory)
         files = {image: source for image, (source, _) in images.items()}
         files["libguest_service.so"] = service
+        if dispatch:
+            files["libguest_dispatch.so"] = dispatch
         sha256 = {}
         for image, source in files.items():
             shutil.copy2(source, stage / image)
@@ -165,7 +187,9 @@ def package(runtime, output, abi, loader, unwind, stdcxx, service):
         manifest = {
             "version": 1,
             "domain_abi": 1,
-            "default_backend": "same-thread",
+            "default_backend": "borrowed-carrier"
+            if borrowed
+            else "same-thread",
             "runtime": base,
             "sha256": sha256,
             "glibc_aliases": aliases,
@@ -186,6 +210,8 @@ def package(runtime, output, abi, loader, unwind, stdcxx, service):
             (stage / image).replace(output / image)
         if not stdcxx:
             stale_image.unlink(missing_ok=True)
+        if not dispatch:
+            (output / "libguest_dispatch.so").unlink(missing_ok=True)
         if installed:
             publish_gconv(stage, output)
 
@@ -202,7 +228,11 @@ def main():
     parser.add_argument("--unwind", type=Path)
     parser.add_argument("--libstdcxx", type=Path)
     parser.add_argument("--service", type=Path)
+    parser.add_argument("--borrowed-provider", type=Path)
+    parser.add_argument("--dispatch", type=Path)
     args = parser.parse_args()
+    if bool(args.borrowed_provider) != bool(args.dispatch):
+        parser.error("--borrowed-provider and --dispatch must be used together")
     try:
         package(
             args.runtime,
@@ -212,6 +242,8 @@ def main():
             args.unwind or args.output / UNWIND_IMAGE,
             args.libstdcxx,
             args.service or args.output / "libguest_service.so",
+            args.borrowed_provider,
+            args.dispatch,
         )
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         raise SystemExit(str(error)) from error

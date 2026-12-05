@@ -51,6 +51,12 @@ int gw_borrowed_carrier_admit(struct gw_borrowed_carrier *, uintptr_t physical,
                               int tid, const size_t *modules, size_t count,
                               size_t stack_size);
 
+/* Refresh every loaded GNU TLS module on a quiescent carrier. The GNU owner
+ * must exclude loader mutation until this call returns, and the embedder
+ * must exclude Guest execution on the carrier for the same interval. */
+int gw_borrowed_carrier_refresh(const struct gw_borrowed_carrier *,
+                                uintptr_t physical);
+
 /* Run destructors and withdraw the logical TP on its live Host thread. First
  * drain JNI calls, retire signal dispatch and withdraw JNI registrations. Busy
  * calls yield EBUSY. EOWNERDEAD requires retaining the lease and its images.
