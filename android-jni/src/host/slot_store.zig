@@ -4,6 +4,10 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Alignment = std.mem.Alignment;
 const width = 64;
+comptime {
+    // The Host bridge reserves the last 32 low words for entry-local tokens.
+    std.debug.assert(std.math.maxInt(u32) / width * width < 0xffffffe0);
+}
 const Index = @import("slot_index.zig").Index;
 const Config = extern struct {
     object_size: usize,

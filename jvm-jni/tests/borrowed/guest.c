@@ -6,6 +6,97 @@
 
 static int report = -1;
 static _Thread_local int calls;
+static _Thread_local jobject outer_reference, saved_reference;
+
+JNIEXPORT jlong JNICALL Java_probe_borrowed_NativeMethods_captureEntryReference(
+    JNIEnv *env, jobject self) {
+  (void)env;
+  saved_reference = self;
+  return (jlong)(uintptr_t)self;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_probe_borrowed_NativeMethods_compareSavedReference(JNIEnv *env,
+                                                        jobject self) {
+  return (*env)->IsSameObject(env, saved_reference, self);
+}
+
+JNIEXPORT jint JNICALL Java_probe_borrowed_NativeMethods_reenterWithReference(
+    JNIEnv *env, jobject self, jint depth) {
+  jobject previous = outer_reference;
+  if (previous && !(*env)->IsSameObject(env, previous, self)) {
+    return -1;
+  }
+  if (!depth) {
+    saved_reference = self;
+    return 1;
+  }
+
+  jclass cls = (*env)->GetObjectClass(env, self);
+  if (!cls) {
+    return -2;
+  }
+
+  jmethodID callback =
+      (*env)->GetMethodID(env, cls, "referenceCallback", "(I)I");
+  (*env)->DeleteLocalRef(env, cls);
+  if (!callback) {
+    return -3;
+  }
+
+  outer_reference = self;
+  jvalue args[] = {{.i = depth - 1}};
+  jint result = (*env)->CallIntMethodA(env, self, callback, args);
+  outer_reference = previous;
+  if ((*env)->ExceptionCheck(env) || result != depth ||
+      !(*env)->IsSameObject(env, self, self)) {
+    return -4;
+  }
+
+  if (depth == 1) {
+    /* The deepest entry has returned. Its token must already be stale
+       while the parent entry is still active. */
+    (void)(*env)->IsSameObject(env, saved_reference, self);
+    if (!(*env)->ExceptionCheck(env)) {
+      return -5;
+    }
+    (*env)->ExceptionClear(env);
+    if (!(*env)->IsSameObject(env, self, self)) {
+      return -6;
+    }
+  }
+
+  return result + 1;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_probe_borrowed_NativeMethods_deleteEntryReference(JNIEnv *env,
+                                                       jobject self) {
+  saved_reference = self;
+  (*env)->DeleteLocalRef(env, self);
+  if ((*env)->ExceptionCheck(env)) {
+    return JNI_FALSE;
+  }
+
+  (void)(*env)->IsSameObject(env, saved_reference, NULL);
+  if (!(*env)->ExceptionCheck(env)) {
+    return JNI_FALSE;
+  }
+  (*env)->ExceptionClear(env);
+  return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_probe_borrowed_NativeMethods_retainThroughLocalFrame(JNIEnv *env,
+                                                          jobject self) {
+  if ((*env)->PushLocalFrame(env, 4) != JNI_OK) {
+    return JNI_FALSE;
+  }
+
+  jobject copy = (*env)->NewLocalRef(env, self);
+  jobject promoted = (*env)->PopLocalFrame(env, copy);
+  return promoted && (*env)->IsSameObject(env, promoted, self);
+}
 
 JNIEXPORT jlong JNICALL Java_probe_borrowed_NativeMethods_export(
     JNIEnv *env, jclass cls, jint base, jlong offset, jdouble weight, jlong tp,

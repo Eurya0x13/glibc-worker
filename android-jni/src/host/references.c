@@ -67,6 +67,92 @@ static int valid_local_owner(struct host_context *c) {
   return c && c->id >= 0 && c->id < fb_context_capacity(gw_host_bridge);
 }
 
+#if GW_ENTRY_LOCAL_REFERENCES
+/* The Zig store's last complete chunk ends at index+1 0xffffffc0. Use
+ * 32 of the remaining low words for entry-local tokens. Each Host thread
+ * reserves epochs in blocks. Epochs survive context recycling and never wrap.
+ */
+#define ENTRY_TAG UINT32_C(0xffffffe0)
+#define ENTRY_LIMIT (UINT64_C(1) << 37)
+#define ENTRY_LEASE UINT64_C(4096)
+_Static_assert(ENTRY_LIMIT % ENTRY_LEASE == 0, "Whole entry token leases");
+
+static _Atomic uint64_t entry_epoch;
+static _Thread_local uint64_t entry_next, entry_end;
+
+static inline int is_entry_ref(jobject token) {
+  return (uint32_t)(uintptr_t)token >= ENTRY_TAG;
+}
+
+static uint64_t entry_token(void) {
+  if (entry_next == entry_end) {
+    uint64_t first = atomic_load_explicit(&entry_epoch, memory_order_relaxed);
+    do {
+      if (first >= ENTRY_LIMIT) {
+        return 0;
+      }
+    } while (!atomic_compare_exchange_weak_explicit(
+        &entry_epoch, &first, first + ENTRY_LEASE, memory_order_relaxed,
+        memory_order_relaxed));
+    entry_next = first;
+    entry_end = first + ENTRY_LEASE;
+  }
+
+  uint64_t epoch = entry_next++;
+  return ((epoch >> 5) << 32) | (ENTRY_TAG | (uint32_t)(epoch & 31));
+}
+
+jobject fh_add_entry_ref(struct host_context *c, jobject value,
+                         struct entry_local_ref *slot) {
+  uint64_t token = entry_token();
+  if (!token) {
+    return fh_add_ref(c, value, H_LOCAL);
+  }
+
+  *slot = (struct entry_local_ref){.previous = c->entry_ref,
+                                   .token = (jobject)(uintptr_t)token,
+                                   .reference = value,
+                                   .level = c->local_depth};
+  c->entry_ref = slot;
+  adjust_count(H_LOCAL, 1);
+  return slot->token;
+}
+
+static struct entry_local_ref *find_entry_ref(struct host_context *c,
+                                              jobject token) {
+  if (!c || c != gw_host_current) {
+    return NULL;
+  }
+
+  for (struct entry_local_ref *slot = c->entry_ref; slot;
+       slot = slot->previous) {
+    if (slot->token == token) {
+      return slot;
+    }
+  }
+  return NULL;
+}
+
+static void retire_entry_ref(struct entry_local_ref *slot) {
+  if (slot->reference) {
+    slot->reference = NULL;
+    adjust_count(H_LOCAL, -1);
+  }
+}
+
+/* Only new locals returned by reverse JNI can extend an entry's ownership.
+ * Ordinary entry arguments already retire through their own call frame. */
+void fh_note_entry_local(struct host_context *c) {
+  struct entry_local_ref *slot = c->entry_ref;
+  while (slot && slot->level > c->local_depth) {
+    slot = slot->previous;
+  }
+  if (slot) {
+    slot->has_table_refs = 1;
+  }
+}
+#endif
+
 static jobject add_ref_locked(struct host_context *c, jobject value, int kind) {
   uint64_t token;
   struct handle *h =
@@ -259,6 +345,13 @@ jclass fh_declaring_class(struct host_context *c, jobject member) {
 /* Called with handles_lock held. A local belongs to one context; global and
    weak tokens can be used by any context. */
 static jobject resolve_ref_locked(struct host_context *c, jobject token) {
+#if GW_ENTRY_LOCAL_REFERENCES
+  if (is_entry_ref(token)) {
+    struct entry_local_ref *slot = find_entry_ref(c, token);
+    return slot ? slot->reference : NULL;
+  }
+#endif
+
   struct handle *h = get_handle(token);
   if (!h || h->kind > H_WEAK || (h->kind == H_LOCAL && h->owner != c->id)) {
     return NULL;
@@ -274,6 +367,18 @@ jobject fh_ref(struct host_context *c, jobject token) {
   if (!token) {
     return NULL;
   }
+
+#if GW_ENTRY_LOCAL_REFERENCES
+  if (is_entry_ref(token)) {
+    struct entry_local_ref *slot = find_entry_ref(c, token);
+    if (slot && slot->reference) {
+      return slot->reference;
+    }
+
+    invalid_reference(c);
+    return NULL;
+  }
+#endif
 
   pthread_mutex_lock(&handles_lock);
   jobject value = resolve_ref_locked(c, token);
@@ -310,6 +415,18 @@ void fh_drop_token(jobject token) {
   if (!token) {
     return;
   }
+#if GW_ENTRY_LOCAL_REFERENCES
+  if (is_entry_ref(token)) {
+    struct entry_local_ref *slot = find_entry_ref(gw_host_current, token);
+    if (slot && slot->reference) {
+      retire_entry_ref(slot);
+    } else {
+      handle_error(NULL, FB_FAILURE_STATE,
+                   "Stale or invalid JNI reference release");
+    }
+    return;
+  }
+#endif
 
   pthread_mutex_lock(&handles_lock);
   struct handle *h = get_handle(token);
@@ -325,6 +442,27 @@ void fh_drop_token(jobject token) {
 /* The store groups local tokens by owner and frame. Explicit deletion from
    an outer frame never moves an inner token into that frame. */
 void fh_drop_locals(struct host_context *c, int level) {
+#if GW_ENTRY_LOCAL_REFERENCES
+  struct entry_local_ref *slot = c->entry_ref;
+  if (slot && slot->level >= level) {
+    int table_refs = 0;
+    int lowest;
+    do {
+      table_refs |= slot->has_table_refs;
+      lowest = slot->level;
+      retire_entry_ref(slot);
+      slot = slot->previous;
+    } while (slot && slot->level >= level);
+    c->entry_ref = slot;
+
+    /* A complete entry with no reverse-JNI locals owns no table entries
+       at or above this level. Wider cleanup still visits the table. */
+    if (!table_refs && lowest == level) {
+      return;
+    }
+  }
+#endif
+
   pthread_mutex_lock(&handles_lock);
   uint64_t token;
   struct handle *h;

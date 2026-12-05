@@ -8,6 +8,13 @@
 #include "jni_capabilities.h"
 #pragma GCC visibility push(hidden)
 
+#if defined(__ANDROID__) && defined(__aarch64__) && defined(GW_DOMAIN_JNI) && \
+    !defined(GW_DOMAIN_NONLOCAL)
+#define GW_ENTRY_LOCAL_REFERENCES 1
+#else
+#define GW_ENTRY_LOCAL_REFERENCES 0
+#endif
+
 struct shared;
 struct gw_host_bridge_config;
 int full_host_start(struct shared *, JNIEnv *,
@@ -18,10 +25,20 @@ int full_host_shutdown(void);
 /* Internal Host-only state. Never included by the GNU Guest. */
 enum { H_LOCAL = 1, H_GLOBAL, H_WEAK, H_METHOD, H_FIELD };
 
+/* Stored in the native entry's Host frame and owned by its calling carrier. */
+struct entry_local_ref {
+  struct entry_local_ref *previous;
+  jobject token, reference;
+  int level, has_table_refs;
+};
+
 struct host_context {
   JNIEnv *env;
   int id, depth, local_depth, critical, command_error, marshal_error, emergency;
   uint64_t module;
+#if GW_ENTRY_LOCAL_REFERENCES
+  struct entry_local_ref *entry_ref;
+#endif
   char diagnostic[512];
 };
 
@@ -34,6 +51,9 @@ struct binding {
   uint64_t module;
   char sig[FB_SIG], types[FB_ARGS], ret;
   int nargs;
+#if GW_ENTRY_LOCAL_REFERENCES
+  int entry_local;
+#endif
   _Atomic int active;
 };
 extern struct full_bridge *gw_host_bridge;
@@ -43,6 +63,11 @@ extern __thread struct host_context *gw_host_current;
 extern jclass gw_host_helper_class;
 extern jmethodID gw_host_describe_method, gw_host_declaring_method;
 jobject fh_add_ref(struct host_context *, jobject, int);
+jobject fh_add_entry_ref(struct host_context *, jobject,
+                         struct entry_local_ref *);
+#if GW_ENTRY_LOCAL_REFERENCES
+void fh_note_entry_local(struct host_context *);
+#endif
 void fh_add_local_args(struct host_context *, jvalue *, const int *slots,
                        int count);
 jobject fh_add_id(struct host_context *, void *, int, const char *, jclass);
