@@ -7,6 +7,7 @@ apk=${3:?Set the SDK test APK}
 output=${4:?Set the report directory}
 package=dev.glibcworker.borrowed
 adb_command=("${ADB:-adb}" -s "$serial")
+limit=${GW_BORROWED_TEST_TIMEOUT:-120}
 
 mkdir -p "$output"
 [[ $("${adb_command[@]}" shell getprop ro.product.cpu.abi | tr -d '\r') == "$abi" ]]
@@ -25,7 +26,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-timeout 120 "${adb_command[@]}" shell am instrument -r -w "$package/.Runner" \
+timeout "$limit" "${adb_command[@]}" shell am instrument -r -w "$package/.Runner" \
   | tr -d '\r' | tee "$output/instrumentation.log"
 grep -q '^INSTRUMENTATION_RESULT: borrowed_sdk=PASS pid=' "$output/instrumentation.log"
 grep -q '^INSTRUMENTATION_CODE: -1$' "$output/instrumentation.log"

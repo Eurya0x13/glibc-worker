@@ -101,9 +101,9 @@ ART 启动后的故障用例验证 Guest 与 Host 分别按各自的故障 PC �
 [内嵌 JNI 套件](../../tests/embedded-jni/README.md)在 ARM64 和 x86_64 上以 BambooJDK
 8、17、21、25 运行原版 Snappy。套件检查三条装载路径、GD TLS、
 两条 TLSDESC 路径、私有等待、信号和借用载体上的托管恢复。
-同一套件也测试原版 Zstd JNI 1.5.7-6 和 LZ4 Java 1.8.0。各自的 JAR 装载器解包
-并自动装载 GNU 映像。同一 HotSpot VM 内的两个子类加载器各完成一轮 JNI 压缩往返，
-随后卸载 Guest 映像并回收载体租约。
+内嵌套件也测试 LZ4 Java 1.8.0。[借用载体 JNI SDK 回归](../../../jvm-jni/tests/borrowed/README.md)
+在 VM 调用线程上覆盖原版 Snappy 和 Zstd 的地址、缓冲区调用，并验证 JAR 自动解包和
+两轮 ClassLoader 生命周期。
 
 [原生库清单](../../tests/native-catalog/README.md)在两种 ABI 的原生 Host 进程中测试
 LZ4、Snappy、Zstd、SQLite 和 RocksDB。该测试使用真实 GNU owner，在 C 边界运行原版 ELF。
@@ -113,7 +113,7 @@ LZ4、Snappy、Zstd、SQLite 和 RocksDB。该测试使用真实 GNU owner，在
 
 ARM64 验证包运行了 Minecraft 1.20.1 Fabric、JRE 17 和原版 Snappy 1.1.10.12 DSO。
 覆盖自动 `System.load`、渲染线程借用载体上的原生地址 JNI、保存、正常退出，
-以及在新游戏 PID 中重开同一存档。Snappy 数组传输经 GNU owner 执行。
+以及在新游戏 PID 中重开同一存档。
 
 [BambooLauncher 游戏夹具](../../../jvm-jni/tests/bamboo-game/README.md)在启动阶段和进入世界后检查渲染线程上的信号投递。
 Guest 在处理器内部调用 `siglongjmp` 和 `setcontext` 后能在原 Guest 栈继续执行。GNU libc 的掩码函数按逻辑 GNU TLS 基址查找状态。

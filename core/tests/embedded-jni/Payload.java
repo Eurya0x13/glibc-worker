@@ -100,8 +100,6 @@ public final class Payload {
       } else if (owner.equals("org.xerial.snappy.SnappyLoader")
           && method.equals("loadNativeLibrary")) {
         snappy = true;
-      } else if (method.equals("load") && owner.equals("com.github.luben.zstd.util.Native")) {
-        codec = 3;
       } else if (method.equals("load") && owner.equals("net.jpountz.util.Native")) {
         codec = 4;
       }
@@ -114,7 +112,7 @@ public final class Payload {
 
   private static String invoke(URLClassLoader loader, String mode, String dso, URL originalJar)
       throws Exception {
-    boolean codec = mode.equals("lz4") || mode.equals("zstd");
+    boolean codec = mode.equals("lz4");
     Class<?> work = Class.forName(
         codec ? "probe.snappy.ReleaseCodecs" : "probe.snappy.Payload$Workload", true, loader);
     if (work.getClassLoader() != loader) {
@@ -140,7 +138,7 @@ public final class Payload {
     if (!jar.isAbsolute() || !jar.isFile()) {
       throw new IllegalArgumentException("Expected an absolute original JAR path");
     }
-    if (!"bundled".equals(mode) && !"lz4".equals(mode) && !"zstd".equals(mode)) {
+    if (!"bundled".equals(mode) && !"lz4".equals(mode)) {
       File module = new File(dso);
       if (!module.isAbsolute() || !module.isFile()) {
         throw new IllegalArgumentException("Expected the selected standalone DSO");
@@ -368,7 +366,10 @@ public final class Payload {
       }
       String extra = "";
       if (bundled) {
-        extra = " " + extractedSource(originalJar, temp, existing) + " " + Overloads.run();
+        extra = " " + extractedSource(originalJar, temp, existing);
+        if (!"1".equals(System.getenv("GW_EMBEDDED_ANDROID"))) {
+          extra += " " + Overloads.run();
+        }
       }
       return "mode=" + mode
           + " decoded=7 exception=java.io.IOException error=FAILED_TO_UNCOMPRESS(5) "

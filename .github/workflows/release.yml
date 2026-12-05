@@ -49,6 +49,11 @@ jobs:
             artifact="$RUNNER_TEMP/sdk-artifacts/$name"
             test "$(<"$artifact/source-commit.txt")" = "$SOURCE_COMMIT"
             (cd "$artifact" && sha256sum --check "$name.tar.gz.sha256")
+            tar -xOf "$artifact/$name.tar.gz" borrowed/domain-runtime.json \
+              | jq --exit-status --arg abi "$abi" \
+                '.runtime.abi == $abi and .default_backend == "borrowed-carrier"
+                 and (.sha256["libguest_dispatch.so"] | type == "string")
+                 and (.glibc_aliases["libstdc++.so.6"] == "libguest_stdcpp.so")'
             cp "$artifact/$name.tar.gz" "$artifact/$name.tar.gz.sha256" "$stage/"
           done
           printf '%s\n' "$SOURCE_COMMIT" >"$stage/source-commit.txt"
@@ -57,7 +62,8 @@ jobs:
           Android SDK and runtime bundles for arm64-v8a and x86_64.
 
           Each archive contains the relocated C/C++ SDKs under `prefixes/` and
-          the matching GNU runtime bundle under `compat/`. Verify the archive
+          matched GNU runtime bundles under `compat/` for same-thread startup
+          and `borrowed/` for an existing ART process. Verify the archive
           using its adjacent `.sha256` file before extracting it.
           NOTES
           gh release create "$GITHUB_REF_NAME" --verify-tag \

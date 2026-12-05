@@ -1,6 +1,6 @@
 # Embedded JNI validation
 
-This fixture exercises automatic HotSpot JNI loading of Snappy, Zstd and LZ4
+This fixture exercises automatic HotSpot JNI loading of Snappy and LZ4
 on a borrowed bionic carrier in a process that already hosts ART. The
 independent GNU DSO used by the recovery tests lives alongside the VM-side
 checks.
@@ -9,7 +9,7 @@ checks.
 | --- | --- |
 | `build.py`, `device.py` | Package the reviewed JRE and GNU images, then run a disposable Android app and verify per-run results. |
 | `run-suite.sh` | Run the same wait, signal, recovery and worker cases on either Android ABI. |
-| `ReleaseCodecs.java`, `release-codecs.c` | Execute Zstd and LZ4 JNI round trips and validate unload and reload in the same embedded JVM. |
+| `ReleaseCodecs.java`, `release-codecs.c` | Execute LZ4 JNI round trips and validate unload and reload in the same embedded JVM. |
 | `tls-cell.c` | Check GD and both static and dynamic TLSDESC on the borrowed carrier. |
 | `signals/` | Guest signal delivery, Host wait deadlines, and synchronous fault chaining. |
 | `recovery/` | JNI resource lifetime, native nonlocal transfers, and resumption of Guest stacks across live Java callbacks. |
@@ -31,14 +31,9 @@ Build the SDK modules for `GW_ABI=arm64-v8a` or `GW_ABI=x86_64`. Set `JAVA_HOME`
 `ANDROID_HOME` and `ANDROID_NDK_HOME`. Set `GW_CORE_SDK` to the installed core
 SDK for the selected ABI. For a relocated SDK archive, pass its `prefixes/`
 directory with `--sdk-prefixes` in place of `--core-sdk`. Supply the original
-JARs with `--snappy`, `--zstd` and `--lz4`, or place them under
+JARs with `--snappy` and `--lz4`, or place them under
 `jvm-jni/vendor/`. The builder verifies the JAR and GNU ELF hashes.
-[Snappy and LZ4 pins](../../../jvm-jni/tests/config/native-jars.json) ·
-[Zstd ELF pins](../../../jvm-jni/tests/config/targets.json)
-
-Zstd requires the Guest `libpthread.so.0` compatibility image. The builder
-defaults to `jvm-jni/build/<ABI>/compat/libguest_pthread.so`. For an extracted
-SDK archive, pass its `compat/libguest_pthread.so` with `--guest-pthread`.
+[Snappy and LZ4 pins](../../../jvm-jni/tests/config/native-jars.json)
 
 Set `JRE_HOME` to the unpacked runtime matching `--artifact`. Each profile
 pins `libjava.so`, `libjvm.so` and the boot classes (`rt.jar` or `modules`).
@@ -71,12 +66,12 @@ With `device.py`, use `--mode bundled --carrier-compat` to verify
 signal waits, signal descriptor readiness and restart policy on borrowed
 threads. Use `--mode all` to run the three automatic loading routes alone or
 `--mode workers` for GNU worker callback and retirement checks. The full
-suite runs the Snappy loading routes, the two release codec cases, and the
+suite runs the Snappy loading routes, the LZ4 case, and the
 signal and recovery cases. Each case uses a fresh application process and
 leaves the report in the requested local directory.
 
-Run `--mode zstd` or `--mode lz4` to validate a release codec independently.
-Each case uses two disposable Java class loaders within the same HotSpot VM
+Run `--mode lz4` to validate LZ4 independently. It uses two disposable
+Java class loaders within the same HotSpot VM
 and the same Host thread. In each cycle, the original JAR extracts its
 native resource and calls `System.load`. The fixture checks the extracted
 bytes against the pinned image, compresses and decompresses a 4 KiB buffer
@@ -85,10 +80,10 @@ The second cycle must acquire a new Guest handle and carrier ticket after
 the first image is gone from the GNU loader.
 
 LZ4 invokes its JNI initialization and direct-buffer methods on the
-borrowed carrier. Zstd invokes its size and error-string methods there. Its
-address-based compression and decompression run on the real GNU owner with
-Host-owned buffer copies. This lets the release image use its native
-register conventions and keeps the JVM buffers live only for the JNI call.
+borrowed carrier. The [borrowed JNI SDK test](../../../jvm-jni/tests/borrowed/README.md)
+covers the original Snappy array and direct-buffer methods and Zstd's raw
+address overloads. The [fixed-offset TLS test](../native-catalog/README.md)
+covers IE and LE on the GNU owner.
 
 On devices that freeze the test process before ART reports its start, pass
 `--resume-frozen-start` to bring the test activity forward when the runner

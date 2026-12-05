@@ -38,9 +38,10 @@ APK 通过 SDK 执行自动装载、JNI 调用分派、卸载和载体回收。�
 
 使用 [内嵌 Snappy 夹具](../../../core/tests/embedded-jni/README.md)
 在已运行 ART 的应用中启动固定的 BambooJDK 17，并装载原版 Snappy JAR。
-解包用例验证 ARM64 资源、Java 装载调用栈和解包文件身份，并覆盖原生地址、
-数组、直接缓冲区、回调与自动卸载。
+解包用例验证 ARM64 资源、Java 装载调用栈和解包文件身份，并覆盖原生地址解压、
+回调与自动卸载。
 
-原生地址入口在借用载体上运行。固定制品中使用 GNU x18 的压缩、解压入口通过
-暂存缓冲区交给同 PID 的 GNU owner 执行。owner 同时验证 initial-exec 和
-local-exec TLS。游戏部署与模组准入边界见[载体契约](../../../core/docs/zh/BORROWED_CARRIER.md)。
+[借用载体 JNI SDK 回归](../../tests/borrowed/README.md)在 VM 调用线程上覆盖 Snappy
+数组、直接缓冲区与 Zstd 原生地址重载。ARM64 上由信号入口保护 Host x18。
+[固定偏移 TLS 回归](../../../core/tests/native-catalog/README.md)在 GNU owner 上验证
+initial-exec 和 local-exec。游戏部署与模组准入边界见[载体契约](../../../core/docs/zh/BORROWED_CARRIER.md)。

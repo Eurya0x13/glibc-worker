@@ -1,18 +1,38 @@
 package probe.borrowed;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class Payload {
   private static native long hostTp();
   private static native int hostTid();
   private static native int reportDescriptor();
   private static native int unloaded();
-  private static native boolean mapped();
+  static native boolean mappedImage(String name);
+  static native long lastGuestHandle();
+  static native long bufferAddress(java.nio.ByteBuffer buffer);
+  static native boolean retiredGuestHandle(long handle);
+  static native int snappySignal(boolean start);
   private static native int retireCarrier();
+  private static final int EBUSY = 16;
   private static int initialized;
+  private static final ThreadLocal<ConcurrentUnload> suspended = new ThreadLocal<>();
+
+  private static final class ConcurrentUnload {
+    final CountDownLatch entered = new CountDownLatch(1);
+    final CountDownLatch resume = new CountDownLatch(1);
+    final CountDownLatch idle = new CountDownLatch(1);
+    final CountDownLatch retire = new CountDownLatch(1);
+    final AtomicReference<Throwable> failure = new AtomicReference<>();
+    Method registered;
+  }
 
   private Payload() {}
 
@@ -21,34 +41,77 @@ public final class Payload {
     return reportDescriptor();
   }
 
+  private static boolean mapped() {
+    return mappedImage("libborrowed_probe.so");
+  }
+
   public static long callback(long expectedTp, int expectedTid, long result) {
     if (hostTp() != expectedTp || hostTid() != expectedTid) {
       throw new AssertionError("JNI callback changed carrier");
     }
+
+    ConcurrentUnload test = suspended.get();
+    // Hold the final native call. Once it returns, only the unload thread
+    // should enter Guest code until the main test starts the capacity probe.
+    if (test != null && result == 1042) {
+      test.entered.countDown();
+      await(test.resume);
+    }
     return result;
+  }
+
+  private static void await(CountDownLatch latch) {
+    try {
+      if (!latch.await(15, TimeUnit.SECONDS)) {
+        throw new AssertionError("Timed out waiting for concurrent JNI test");
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError(e);
+    }
+  }
+
+  static void retireWhenIdle() throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+    int error;
+    do {
+      error = retireCarrier();
+      if (error == 0) {
+        return;
+      }
+      if (error != EBUSY) {
+        break;
+      }
+      Thread.sleep(20);
+    } while (System.nanoTime() < deadline);
+    throw new AssertionError("Cannot retire JNI carrier, errno=" + error);
+  }
+
+  private static Class<?> exercise(URLClassLoader loader, String image, boolean absolute)
+      throws Exception {
+    Class<?> methods = Class.forName("probe.borrowed.NativeMethods", true, loader);
+    long reply =
+        (Long) methods.getMethod("exercise", String.class, boolean.class, long.class, int.class)
+            .invoke(null, image, absolute, hostTp(), hostTid());
+    if (reply != 1042) {
+      throw new AssertionError("Guest dispatch result " + reply);
+    }
+    return methods;
   }
 
   private static WeakReference<ClassLoader> invoke(URL jar, String image, boolean absolute)
       throws Exception {
     try (URLClassLoader loader =
              new URLClassLoader(new URL[] {jar}, Payload.class.getClassLoader())) {
-      Class<?> methods = Class.forName("probe.borrowed.NativeMethods", true, loader);
-      long reply =
-          (Long) methods.getMethod("exercise", String.class, boolean.class, long.class, int.class)
-              .invoke(null, image, absolute, hostTp(), hostTid());
-      if (reply != 1042 || !mapped()) {
-        throw new AssertionError("Guest dispatch result " + reply);
+      exercise(loader, image, absolute);
+      if (!mapped()) {
+        throw new AssertionError("Guest image was not mapped");
       }
       return new WeakReference<>(loader);
     }
   }
 
-  private static void verifyCycle(URL jar, String image, int cycle) throws Exception {
-    WeakReference<ClassLoader> weak = invoke(jar, image, cycle == 1);
-    if (initialized != cycle) {
-      throw new AssertionError("JNI_OnLoad count " + initialized);
-    }
-
+  private static void waitForUnload(WeakReference<ClassLoader> weak, int cycle) throws Exception {
     long deadline = System.nanoTime() + 15_000_000_000L;
     while (weak.get() != null || unloaded() != cycle || mapped()) {
       if (System.nanoTime() >= deadline) {
@@ -60,16 +123,144 @@ public final class Payload {
     }
   }
 
+  private static void verifyCycle(URL jar, String image, int cycle) throws Exception {
+    WeakReference<ClassLoader> weak = invoke(jar, image, cycle == 1);
+    if (initialized != cycle) {
+      throw new AssertionError("JNI_OnLoad count " + initialized);
+    }
+    waitForUnload(weak, cycle);
+    retireWhenIdle();
+  }
+
+  private static Thread startHeldCarrier(URL jar, String image, ConcurrentUnload test) {
+    Thread thread = new Thread(() -> {
+      try (URLClassLoader loader =
+               new URLClassLoader(new URL[] {jar}, Payload.class.getClassLoader())) {
+        suspended.set(test);
+        test.registered = exercise(loader, image, true).getMethod("checkRegistered");
+        test.idle.countDown();
+        await(test.retire);
+        test.registered = null;
+        retireWhenIdle();
+      } catch (Throwable e) {
+        test.failure.set(e);
+        test.entered.countDown();
+        test.idle.countDown();
+      } finally {
+        suspended.remove();
+      }
+    }, "sdk-test-held-carrier");
+    thread.start();
+    return thread;
+  }
+
+  private static void checkThirdCarrier(Method registered, boolean full) throws Exception {
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread thread = new Thread(() -> {
+      try {
+        int value = (Integer) registered.invoke(null);
+        if (value != 4 || full) {
+          throw new AssertionError("Unexpected third carrier result " + value);
+        }
+        retireWhenIdle();
+      } catch (InvocationTargetException e) {
+        if (!full || !(e.getCause() instanceof OutOfMemoryError)) {
+          failure.set(e.getCause());
+        }
+      } catch (Throwable e) {
+        failure.set(e);
+      }
+    }, "sdk-test-third-carrier");
+    thread.start();
+    thread.join();
+    if (failure.get() != null) {
+      throw new AssertionError("Third carrier check failed", failure.get());
+    }
+  }
+
+  private static void waitForQueuedUnload(URL jar, String image, WeakReference<ClassLoader> weak)
+      throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
+    while (System.nanoTime() < deadline) {
+      System.gc();
+      if (weak.get() == null) {
+        try {
+          invoke(jar, image, true);
+          throw new AssertionError("Reloaded before the held callback returned");
+        } catch (InvocationTargetException e) {
+          Throwable cause = e.getCause();
+          if (cause instanceof UnsatisfiedLinkError
+              && cause.getMessage().contains("still unloading")) {
+            return;
+          }
+        }
+      }
+      Thread.sleep(20);
+    }
+    throw new AssertionError("Cleaner did not hand off Guest unload");
+  }
+
+  private static void verifyConcurrentUnload(URL jar, String original) throws Exception {
+    String held = Paths.get(original).resolveSibling("libborrowed_hold.so").toString();
+    ConcurrentUnload test = new ConcurrentUnload();
+    URLClassLoader loader = new URLClassLoader(new URL[] {jar}, Payload.class.getClassLoader());
+    Thread holder = null;
+    try {
+      exercise(loader, original, true);
+      holder = startHeldCarrier(jar, held, test);
+      await(test.entered);
+      if (test.failure.get() != null) {
+        throw new AssertionError("Cannot enter held JNI callback", test.failure.get());
+      }
+      WeakReference<ClassLoader> weak = new WeakReference<>(loader);
+      loader.close();
+      loader = null;
+
+      waitForQueuedUnload(jar, original, weak);
+      if (unloaded() != 2 || !mapped()) {
+        throw new AssertionError("Pending unload ran during the held JNI callback");
+      }
+
+      test.resume.countDown();
+      await(test.idle);
+      if (test.failure.get() != null) {
+        throw new AssertionError("Held JNI callback failed", test.failure.get());
+      }
+      waitForUnload(weak, 3);
+      checkThirdCarrier(test.registered, true);
+
+      // Release this regular lease, retry on another thread, then re-admit
+      // this thread by loading the original inode a second time.
+      retireWhenIdle();
+      checkThirdCarrier(test.registered, false);
+      WeakReference<ClassLoader> reload = invoke(jar, original, true);
+      waitForUnload(reload, 4);
+    } finally {
+      if (loader != null) {
+        loader.close();
+      }
+      test.resume.countDown();
+      test.retire.countDown();
+      if (holder != null) {
+        holder.join();
+      }
+    }
+    if (test.failure.get() != null) {
+      throw new AssertionError("Held JNI carrier failed", test.failure.get());
+    }
+    waitForUnload(new WeakReference<>(null), 5);
+  }
+
   public static void run(String jar, String image) throws Throwable {
     Throwable[] failure = {null};
     Thread carrier = new Thread(() -> {
       try {
-        URL url = Path.of(jar).toUri().toURL();
+        URL url = Paths.get(jar).toUri().toURL();
         verifyCycle(url, image, 1);
         verifyCycle(url, image, 2);
-        if (retireCarrier() != 0) {
-          throw new AssertionError("Cannot retire the JNI carrier");
-        }
+        verifyConcurrentUnload(url, image);
+        Codecs.run(Paths.get(jar).getParent());
+        retireWhenIdle();
       } catch (Throwable error) {
         failure[0] = error;
       }

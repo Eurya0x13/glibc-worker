@@ -17,10 +17,6 @@
 #include "owner-worker.h"
 #include "signals/carrier-signals.h"
 #include "signals/carrier-signal-io.h"
-int owner_setup(struct session *);
-int owner_transfer(struct snappy_transfer *);
-int owner_zstd_call(struct zstd_call *);
-int owner_verify_fixed_tls(struct session *);
 #endif
 
 /* Only this real GNU thread can use its dynamic loader and manage DTVs. */
@@ -43,14 +39,15 @@ static void *tls_images[TLS_MODELS];
 static int prepare_tls_images(struct session *p, size_t modules[TLS_MODELS]) {
   const char *const names[] = {"libtrial_tls_gd.so", "libtrial_tls_static.so",
                                "libtrial_tls_dynamic.so"};
-  const char *slash = strrchr(p->ie_image, '/');
+  const char *slash = strrchr(p->recovery_image, '/');
   if (!slash) {
     return EINVAL;
   }
   for (size_t i = 0; i < TLS_MODELS; ++i) {
     char path[PATH_MAX];
-    int length = snprintf(path, sizeof path, "%.*s/%s",
-                          (int)(slash - p->ie_image), p->ie_image, names[i]);
+    int length =
+        snprintf(path, sizeof path, "%.*s/%s", (int)(slash - p->recovery_image),
+                 p->recovery_image, names[i]);
     if (length < 0 || (size_t)length >= sizeof path) {
       return ENAMETOOLONG;
     }
@@ -214,9 +211,10 @@ int main(int argc, char **argv) {
   }
   struct session *p = (void *)(uintptr_t)strtoull(argv[1], NULL, 16);
 #ifdef GW_SNAPPY_OWNER
-  int ready = owner_setup(p);
-  if (ready) {
-    atomic_store(&p->ready, -ready);
+  /* Leave application signal handlers on the ART/bionic threads. */
+  sigset_t blocked;
+  if (sigfillset(&blocked) || sigprocmask(SIG_SETMASK, &blocked, NULL)) {
+    atomic_store(&p->ready, -errno);
     park_owner();
   }
 #endif
@@ -245,15 +243,6 @@ int main(int argc, char **argv) {
         err = closed ? 0 : EBUSY;
         break;
 #ifdef GW_SNAPPY_OWNER
-      case TRANSFER:
-        err = owner_transfer(&p->transfer);
-        break;
-      case ZSTD_CALL:
-        err = owner_zstd_call(&p->zstd_call);
-        break;
-      case CHECK_FIXED_TLS:
-        err = owner_verify_fixed_tls(p);
-        break;
       case CARRIER_SIGNAL_OPEN:
         err = embedded_carrier_signal_open(p);
         break;

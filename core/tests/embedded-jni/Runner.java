@@ -35,7 +35,7 @@ public class Runner extends Instrumentation {
     String mode = options.getString("mode");
     String nonce = options.getString("nonce");
     boolean bundled = "bundled".equals(mode);
-    boolean codec = "zstd".equals(mode) || "lz4".equals(mode);
+    boolean codec = "lz4".equals(mode);
     boolean nativeSignal = "true".equals(options.getString("carrier-signal"));
     boolean waitSignal = "true".equals(options.getString("carrier-wait"));
     boolean compatibility = "true".equals(options.getString("carrier-compat"));
@@ -100,9 +100,6 @@ public class Runner extends Instrumentation {
 
     Os.setenv("GW_EMBEDDED_LIBDIR", lib, true);
     String aliases = RuntimeFiles.guestAliases(context);
-    if ("zstd".equals(mode)) {
-      RuntimeFiles.link(aliases, "libpthread.so.0", lib + "/libtrial_pthread.so");
-    }
     File gcc = new File(lib, "libtrial_gcc.so");
     if (worker && gcc.isFile()) {
       RuntimeFiles.link(aliases, "libgcc_s.so.1", gcc.toString());
@@ -111,6 +108,7 @@ public class Runner extends Instrumentation {
     Os.setenv("GW_SNAPPY_LIBDIR", lookup, true);
     Os.setenv("GW_SNAPPY_IMAGE", lookup + "/libsnappyjava.so", true);
     Os.setenv("GW_SNAPPY_JAR", files + "/" + release + ".jar", true);
+    Os.setenv("GW_EMBEDDED_ANDROID", "1", true);
     Os.setenv("GW_DOMAIN_JAR",
         files + "/payload.jar:" + files + "/helpers.jar:" + files + "/android-helpers.jar", true);
     if (bundled && "true".equals(options.getString("linux-resource"))) {

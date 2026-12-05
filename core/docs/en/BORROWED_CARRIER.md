@@ -128,10 +128,9 @@ The [embedded JNI suite](../../tests/embedded-jni/README.md) exercises the
 original Snappy image with BambooJDK 8, 17, 21 and 25 on ARM64 and x86_64.
 It covers the three loading routes, general-dynamic TLS, both TLSDESC paths,
 private waits, signals and managed recovery on the borrowed carrier.
-The same suite tests unmodified Zstd JNI 1.5.7-6 and LZ4 Java 1.8.0. Each
-codec's packaged GNU image is extracted by its own JAR loader and loaded
-automatically. Two child class loaders in the same HotSpot VM each complete
-a JNI compression round trip and retire their Guest image and carrier lease.
+The embedded suite also tests LZ4 Java 1.8.0. The [borrowed JNI SDK test](../../../jvm-jni/tests/borrowed/README.md)
+tests the original Snappy and Zstd address and buffer calls on the calling VM
+thread, with automatic JAR extraction and two class-loader lifecycles.
 
 The [native library catalog](../../tests/native-catalog/README.md) tests LZ4,
 Snappy, Zstd, SQLite and RocksDB inside a native Host process on both ABIs.
@@ -144,8 +143,7 @@ thread-key callbacks, concurrent close rejection, image unload and stale tickets
 The ARM64 validation package ran Minecraft 1.20.1 Fabric with JRE 17 and the
 unmodified Snappy 1.1.10.12 DSO. It verified automatic `System.load`, an
 address-based JNI call on the render-thread carrier, save, normal exit and
-reopening the same world in a new game PID. The Snappy array transfer uses the
-GNU owner.
+reopening the same world in a new game PID.
 
 The [BambooLauncher game fixture](../../../jvm-jni/tests/bamboo-game/README.md)
 checks delivery on the render thread at startup and inside a loaded world.

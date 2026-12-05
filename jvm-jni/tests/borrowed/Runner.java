@@ -8,14 +8,35 @@ import android.os.Bundle;
 import android.os.Process;
 import android.system.Os;
 import android.util.Log;
+import android.view.WindowManager;
+import android.widget.TextView;
 import dev.glibc.worker.GuestLibraries;
 import dev.glibcworker.dualvm.RuntimeFiles;
 import java.io.File;
+import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 public final class Runner extends Instrumentation {
-  public static final class Foreground extends Activity {}
-
+  private static final CountDownLatch visible = new CountDownLatch(1);
   private static native void runHotSpot(String nativeDirectory, String aliases, String files);
+
+  public static final class Foreground extends Activity {
+    @Override
+    protected void onCreate(Bundle state) {
+      super.onCreate(state);
+      getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+      TextView status = new TextView(this);
+      status.setText("Running the borrowed JNI regression");
+      setContentView(status);
+    }
+
+    @Override
+    protected void onResume() {
+      super.onResume();
+      visible.countDown();
+    }
+  }
 
   @Override
   public void onCreate(Bundle args) {
@@ -30,11 +51,25 @@ public final class Runner extends Instrumentation {
 
     int pid = Process.myPid();
     int tid = Process.myTid();
+    String[] assets = context.getAssets().list("");
+    if (Arrays.asList(assets).contains("snappy.jar")
+        || Arrays.asList(assets).contains("zstd.jar")) {
+      context.startActivity(
+          new Intent(context, Foreground.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      if (!visible.await(5, TimeUnit.SECONDS)) {
+        throw new IllegalStateException("Codec test could not come to the foreground");
+      }
+    }
     String nativeDirectory = context.getApplicationInfo().nativeLibraryDir;
     File files = context.getFilesDir();
     RuntimeFiles.prepareJre(context);
     for (String asset : new String[] {"launcher.jar", "methods.jar", "helpers.jar", "images.tsv"}) {
       RuntimeFiles.extract(context, asset);
+    }
+    for (String asset : assets) {
+      if ("snappy.jar".equals(asset) || "lz4.jar".equals(asset) || "zstd.jar".equals(asset)) {
+        RuntimeFiles.extract(context, asset);
+      }
     }
 
     File aliases = GuestLibraries.prepare(
@@ -52,20 +87,12 @@ public final class Runner extends Instrumentation {
   public void onStart() {
     Bundle result = new Bundle();
     int status = Activity.RESULT_CANCELED;
-    Activity foreground = null;
     try {
-      Intent intent = new Intent(getTargetContext(), Foreground.class);
-      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-      foreground = startActivitySync(intent);
       exercise(getTargetContext());
       result.putString("borrowed_sdk", "PASS pid=" + Process.myPid());
       status = Activity.RESULT_OK;
     } catch (Throwable error) {
       result.putString("borrowed_sdk_error", Log.getStackTraceString(error));
-    } finally {
-      if (foreground != null) {
-        runOnMainSync(foreground::finish);
-      }
     }
     finish(status, result);
   }

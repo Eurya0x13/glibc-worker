@@ -2,6 +2,7 @@
 #include "carrier-lifecycle.h"
 #include <dlfcn.h>
 #include <jni.h>
+#include <link.h>
 #include <linux/futex.h>
 #include <stdatomic.h>
 #include <stddef.h>
@@ -13,6 +14,38 @@
 #include <unistd.h>
 
 int gw_rocks_walk(const char *library, const char *directory);
+
+/* The owner is a GNU executable, so its local-exec offset is fixed at link
+ * time. */
+static _Thread_local volatile int local_cell
+    __attribute__((tls_model("local-exec"))) = 31;
+
+static int run_fixed_tls(void *image) {
+  struct tls_index {
+    size_t module, offset;
+  } index = {0};
+
+  extern void *__tls_get_addr(struct tls_index *);
+  void *(*initial_cell)(void) = dlsym(image, "initial_exec_address");
+  if (!initial_cell || dlinfo(image, RTLD_DI_TLS_MODID, &index.module) ||
+      !index.module) {
+    return 0;
+  }
+
+  int *initial = initial_cell();
+  if (!initial || initial != __tls_get_addr(&index) || initial == &local_cell ||
+      *initial != 0 || local_cell != 31) {
+    return 0;
+  }
+
+  *initial = 73;
+  local_cell = 91;
+  if (*(int *)initial_cell() != 73 || local_cell != 91) {
+    return 0;
+  }
+  printf("FIXED_TLS owner_tid=%d ie=73 le=91\n", gettid());
+  return 1;
+}
 
 static int run_sqlite(void *image) {
   /* The shipped SQLite native artifact exposes JNI, not the C SQL API. */
@@ -168,6 +201,8 @@ static int exercise(const char *name) {
     ok = run_zstd(image);
   } else if (!strcmp(name, "snappy")) {
     ok = run_snappy(image) && run_snappy_compression(image);
+  } else if (!strcmp(name, "fixed-tls")) {
+    ok = run_fixed_tls(image);
   }
   return dlclose(image) == 0 && ok;
 }

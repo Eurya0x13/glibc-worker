@@ -27,6 +27,7 @@ CASES = {
     "rocksdb": "native C database create, put, get and close",
 }
 CARRIER_CASE = "carrier-lifecycle"
+FIXED_TLS_CASE = "fixed-tls"
 
 
 def sha(path):
@@ -79,34 +80,44 @@ def build(args, output):
     if args.abi == "arm64-v8a":
         flags.append("-ffixed-x18")
 
-    stage_elfs(args, output)
-    for name, source in {
-        "libc.so.6": args.variant / "obj/libc.so",
-        target["loader"]: args.variant / "obj/elf/ld.so",
-        "libm.so.6": args.variant / "libm.so.6",
-        **{
-            name: args.baseline / name
-            for name in ("libpthread.so.0", "libdl.so.2", "librt.so.1")
-        },
-    }.items():
-        command(
-            strip,
-            "--strip-debug",
-            source,
-            "-o",
-            output / name,
+    if args.fixed_tls_sdk:
+        manifest = json.loads(
+            (args.fixed_tls_sdk / "domain-runtime.json").read_text()
         )
-    for name in ("libstdc++.so.6", "libgcc_s.so.1"):
-        path = subprocess.check_output(
-            [cxx, f"-print-file-name={name}"], text=True
-        )
-        command(
-            strip,
-            "--strip-debug",
-            path.strip(),
-            "-o",
-            output / name,
-        )
+        if (
+            manifest["runtime"]["abi"] != args.abi
+            or manifest["default_backend"] != "borrowed-carrier"
+        ):
+            raise ValueError("A matching borrowed-carrier SDK is required")
+        for name in (target["loader"], "libc.so.6"):
+            library = args.fixed_tls_sdk / "glibc-libs" / name
+            if sha(library) != manifest["sha256"][library.resolve().name]:
+                raise ValueError(f"SDK image hash mismatch: {library}")
+            shutil.copyfile(library, output / name)
+    else:
+        stage_elfs(args, output)
+        stage_runtime(args, output, target, cxx, strip)
+
+    command(
+        cc,
+        *flags,
+        "-fPIC",
+        "-shared",
+        "-Wl,-z,now",
+        HERE.parent / "arm64-carrier/ie-control.c",
+        "-o",
+        output / "fixed-tls.so",
+    )
+    relocations = subprocess.check_output(
+        [cc.removesuffix("gcc") + "readelf", "-rW", output / "fixed-tls.so"],
+        text=True,
+    )
+    relocation = {
+        "arm64-v8a": "R_AARCH64_TLS_TPREL",
+        "x86_64": "R_X86_64_TPOFF64",
+    }[args.abi]
+    if relocation not in relocations:
+        raise ValueError(f"Missing initial-exec TLS relocation: {relocation}")
 
     command(
         cc,
@@ -153,6 +164,36 @@ def build(args, output):
     return {path.name: sha(path) for path in sorted(output.iterdir())}
 
 
+def stage_runtime(args, output, target, cxx, strip):
+    for name, source in {
+        "libc.so.6": args.variant / "obj/libc.so",
+        target["loader"]: args.variant / "obj/elf/ld.so",
+        "libm.so.6": args.variant / "libm.so.6",
+        **{
+            name: args.baseline / name
+            for name in ("libpthread.so.0", "libdl.so.2", "librt.so.1")
+        },
+    }.items():
+        command(
+            strip,
+            "--strip-debug",
+            source,
+            "-o",
+            output / name,
+        )
+    for name in ("libstdc++.so.6", "libgcc_s.so.1"):
+        path = subprocess.check_output(
+            [cxx, f"-print-file-name={name}"], text=True
+        )
+        command(
+            strip,
+            "--strip-debug",
+            path.strip(),
+            "-o",
+            output / name,
+        )
+
+
 def run_case(cmd, folder):
     try:
         proc = subprocess.run(
@@ -190,7 +231,10 @@ def exercise(args, stage, platform, report):
     try:
         if remote:
             command(*adb, "push", str(stage) + "/.", remote)
-        cases = dict(CASES)
+        cases = {} if args.fixed_tls_sdk else dict(CASES)
+        cases[FIXED_TLS_CASE] = (
+            "GNU owner initial-exec module and local-exec executable"
+        )
         if args.carrier_lifecycle:
             cases[CARRIER_CASE] = (
                 "LZ4 and Zstd admission, TLS destructor, concurrent close and readmission"
@@ -229,6 +273,14 @@ def exercise(args, stage, platform, report):
                     "CARRIER_RESTART libraries=lz4,zstd cycles=4 destructors=4 "
                     "concurrent_close_busy=4" in log
                 )
+            if case == FIXED_TLS_CASE:
+                ok = ok and bool(
+                    re.search(
+                        r"^FIXED_TLS owner_tid=[1-9][0-9]* ie=73 le=91$",
+                        log,
+                        re.M,
+                    )
+                )
             report["cases"].append(
                 {
                     "platform": platform,
@@ -248,10 +300,15 @@ def exercise(args, stage, platform, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--abi", choices=TARGETS, default="arm64-v8a")
-    for name in ("variant", "baseline", "sqlite", "zstd", "out"):
-        parser.add_argument(
-            "--" + name, type=lambda value: Path(value).resolve(), required=True
-        )
+    for name in (
+        "variant",
+        "baseline",
+        "sqlite",
+        "zstd",
+        "fixed-tls-sdk",
+        "out",
+    ):
+        parser.add_argument("--" + name, type=Path, required=name == "out")
     parser.add_argument("--vendor", type=Path, default=ROOT / "jvm-jni/vendor")
     parser.add_argument(
         "--carrier-lifecycle",
@@ -262,6 +319,15 @@ def main():
         "--serial", help="also run the cases on this Android device"
     )
     args = parser.parse_args()
+    catalog_inputs = (args.variant, args.baseline, args.sqlite, args.zstd)
+    if args.fixed_tls_sdk:
+        if any(catalog_inputs) or args.carrier_lifecycle:
+            parser.error("--fixed-tls-sdk runs the fixed TLS case on its own")
+    elif not all(catalog_inputs):
+        parser.error(
+            "supply --variant, --baseline, --sqlite and --zstd, or --fixed-tls-sdk"
+        )
+    args.out = args.out.resolve()
     if args.serial:
         abi = subprocess.check_output(
             [

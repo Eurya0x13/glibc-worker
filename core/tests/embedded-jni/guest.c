@@ -4,7 +4,6 @@
 #include "signals/host-carrier-fault.h"
 #include "signals/host-carrier-signal.h"
 #include "signals/carrier-signal-io.h"
-#include "host-transfer.h"
 #include "release-codecs.h"
 #include "session.h"
 #include "dlopen_backend.h"
@@ -34,7 +33,6 @@ static _Atomic int found, calls[SNAPPY_METHOD_COUNT], exceptions, tls_checks,
 static _Thread_local int call_depth;
 static uint64_t signal_pin;
 static int carrier_command(enum request op);
-static _Atomic int owner_calls, owner_tid, owner_x18;
 static jclass payload_class;
 static jmethodID current_load_entry;
 static int expected_entry;
@@ -181,11 +179,8 @@ int guest_watch_load(JNIEnv *env, jclass payload, const char *mode) {
     expected_entry = 1;
   } else if (!strcmp(mode, "logical")) {
     expected_entry = 2;
-  } else if (!strcmp(mode, "zstd")) {
-    session.codec = CODEC_ZSTD;
-    expected_entry = 3;
   } else if (!strcmp(mode, "lz4")) {
-    session.codec = CODEC_LZ4;
+    session.codec = 1;
     expected_entry = 4;
   } else {
     return EINVAL;
@@ -265,8 +260,7 @@ static jint load(JNIEnv *env, uint64_t id, const char *path,
   } else {
     session.tid = gettid();
     session.physical = (uintptr_t)__builtin_thread_pointer();
-    if (command(OPEN, error) == GW_OK &&
-        (session.codec || command(CHECK_FIXED_TLS, error) == GW_OK)) {
+    if (command(OPEN, error) == GW_OK) {
       int tls = session.codec ? 0 : verify_tls_models();
       if (tls) {
         __android_log_print(ANDROID_LOG_ERROR, "GWSnappyVM",
@@ -390,176 +384,14 @@ static jboolean JNICALL valid(JNIEnv *env, jobject codec, jlong src,
   return result;
 }
 
-static int submit(struct snappy_transfer *job) {
-  pthread_mutex_lock(&owner_lock);
-  session.transfer = *job;
-  struct gw_loader_error error = {0};
-
-  /* Check only the transfer. The surrounding JNI staging and exception
-   * delivery may execute Java code on this thread. */
-  uintptr_t platform = platform_state();
-  int ok = command(TRANSFER, &error) == GW_OK;
-  if (ok) {
-    *job = session.transfer;
-    if (platform_state() != platform || job->tid == session.tid ||
-        (atomic_load(&owner_tid) && atomic_load(&owner_tid) != job->tid)) {
-      __android_log_print(ANDROID_LOG_ERROR, "GWSnappyVM",
-                          "GNU transfer changed Host register or owner TID");
-      gw_dlopen_quarantine();
-      atomic_fetch_add(&counters.errors, 1);
-      ok = 0;
-    } else {
-      atomic_store(&owner_tid, job->tid);
-      atomic_fetch_add(&owner_x18, job->x18_changed);
-      atomic_fetch_add(&owner_calls, 1);
-    }
-  }
-  pthread_mutex_unlock(&owner_lock);
-  return ok;
-}
-
-static jint transfer(enum snappy_method method, JNIEnv *env, jobject codec,
-                     jobject src, jint offset, jint bytes, jobject dst,
-                     jint position) {
-  void *entry = guest_native_enter(env, method);
-  if (!entry) {
-    return 0;
-  }
-
-  int array = method == SNAPPY_ARRAY_COMPRESS || method == SNAPPY_ARRAY_DECODE;
-  int compress =
-      method == SNAPPY_ARRAY_COMPRESS || method == SNAPPY_BUFFER_COMPRESS;
-  jint result = host_transfer(env, codec, src, offset, bytes, dst, position,
-                              array, compress, entry, submit);
-  guest_native_leave(env);
-  return result;
-}
-
-static jint source_size(enum snappy_method method, JNIEnv *env, jobject codec,
-                        jobject src, jint offset, jint bytes) {
-  jint(JNICALL * fn)(JNIEnv *, jobject, jobject, jint, jint) =
-      guest_native_enter(env, method);
-  if (!fn) {
-    return 0;
-  }
-  jint result = fn(env, codec, src, offset, bytes);
-  guest_native_leave(env);
-  return result;
-}
-
-static jboolean source_valid(enum snappy_method method, JNIEnv *env,
-                             jobject codec, jobject src, jint offset,
-                             jint bytes) {
-  jboolean(JNICALL * fn)(JNIEnv *, jobject, jobject, jint, jint) =
-      guest_native_enter(env, method);
-  if (!fn) {
-    return JNI_FALSE;
-  }
-  jboolean result = fn(env, codec, src, offset, bytes);
-  guest_native_leave(env);
-  return result;
-}
-
-static jint JNICALL array_compress(JNIEnv *env, jobject codec, jobject src,
-                                   jint offset, jint bytes, jobject dst,
-                                   jint position) {
-  return transfer(SNAPPY_ARRAY_COMPRESS, env, codec, src, offset, bytes, dst,
-                  position);
-}
-
-static jint JNICALL array_decode(JNIEnv *env, jobject codec, jobject src,
-                                 jint offset, jint bytes, jobject dst,
-                                 jint position) {
-  return transfer(SNAPPY_ARRAY_DECODE, env, codec, src, offset, bytes, dst,
-                  position);
-}
-
-static jint JNICALL array_size(JNIEnv *env, jobject codec, jobject src,
-                               jint offset, jint bytes) {
-  return source_size(SNAPPY_ARRAY_SIZE, env, codec, src, offset, bytes);
-}
-
-static jboolean JNICALL array_valid(JNIEnv *env, jobject codec, jobject src,
-                                    jint offset, jint bytes) {
-  return source_valid(SNAPPY_ARRAY_VALID, env, codec, src, offset, bytes);
-}
-
-static jint JNICALL buffer_compress(JNIEnv *env, jobject codec, jobject src,
-                                    jint offset, jint bytes, jobject dst,
-                                    jint position) {
-  return transfer(SNAPPY_BUFFER_COMPRESS, env, codec, src, offset, bytes, dst,
-                  position);
-}
-
-static jint JNICALL buffer_decode(JNIEnv *env, jobject codec, jobject src,
-                                  jint offset, jint bytes, jobject dst,
-                                  jint position) {
-  return transfer(SNAPPY_BUFFER_DECODE, env, codec, src, offset, bytes, dst,
-                  position);
-}
-
-static jint JNICALL buffer_size(JNIEnv *env, jobject codec, jobject src,
-                                jint offset, jint bytes) {
-  return source_size(SNAPPY_BUFFER_SIZE, env, codec, src, offset, bytes);
-}
-
-static jboolean JNICALL buffer_valid(JNIEnv *env, jobject codec, jobject src,
-                                     jint offset, jint bytes) {
-  return source_valid(SNAPPY_BUFFER_VALID, env, codec, src, offset, bytes);
-}
-
-static jint JNICALL max_length(JNIEnv *env, jobject codec, jint bytes) {
-  jint(JNICALL * fn)(JNIEnv *, jobject, jint) =
-      guest_native_enter(env, SNAPPY_MAX_LENGTH);
-  if (!fn) {
-    return 0;
-  }
-  jint result = fn(env, codec, bytes);
-  guest_native_leave(env);
-  return result;
-}
-
 #define SNAPPY_JNI "Java_org_xerial_snappy_SnappyNative_"
-#define OBJECT_JNI "Ljava_lang_Object_2"
-#define BUFFER_JNI "Ljava_nio_ByteBuffer_2"
-#define OBJECT_SIG "Ljava/lang/Object;"
-#define BUFFER_SIG "Ljava/nio/ByteBuffer;"
-
-static const struct native_binding methods[SNAPPY_METHOD_COUNT] = {
+static const struct native_binding methods[] = {
     [SNAPPY_ADDRESS_DECODE] = {SNAPPY_JNI "rawUncompress__JJJ", "(JJJ)J",
                                decode},
     [SNAPPY_ADDRESS_SIZE] = {SNAPPY_JNI "uncompressedLength__JJ", "(JJ)J",
                              size},
     [SNAPPY_ADDRESS_VALID] = {SNAPPY_JNI "isValidCompressedBuffer__JJJ",
                               "(JJJ)Z", valid},
-    [SNAPPY_ARRAY_COMPRESS] = {SNAPPY_JNI "rawCompress__" OBJECT_JNI
-                                          "II" OBJECT_JNI "I",
-                               "(" OBJECT_SIG "II" OBJECT_SIG "I)I",
-                               array_compress},
-    [SNAPPY_ARRAY_DECODE] = {SNAPPY_JNI "rawUncompress__" OBJECT_JNI
-                                        "II" OBJECT_JNI "I",
-                             "(" OBJECT_SIG "II" OBJECT_SIG "I)I",
-                             array_decode},
-    [SNAPPY_ARRAY_SIZE] = {SNAPPY_JNI "uncompressedLength__" OBJECT_JNI "II",
-                           "(" OBJECT_SIG "II)I", array_size},
-    [SNAPPY_ARRAY_VALID] = {SNAPPY_JNI "isValidCompressedBuffer__" OBJECT_JNI
-                                       "II",
-                            "(" OBJECT_SIG "II)Z", array_valid},
-    [SNAPPY_BUFFER_COMPRESS] = {SNAPPY_JNI "rawCompress__" BUFFER_JNI
-                                           "II" BUFFER_JNI "I",
-                                "(" BUFFER_SIG "II" BUFFER_SIG "I)I",
-                                buffer_compress},
-    [SNAPPY_BUFFER_DECODE] = {SNAPPY_JNI "rawUncompress__" BUFFER_JNI
-                                         "II" BUFFER_JNI "I",
-                              "(" BUFFER_SIG "II" BUFFER_SIG "I)I",
-                              buffer_decode},
-    [SNAPPY_BUFFER_SIZE] = {SNAPPY_JNI "uncompressedLength__" BUFFER_JNI "II",
-                            "(" BUFFER_SIG "II)I", buffer_size},
-    [SNAPPY_BUFFER_VALID] = {SNAPPY_JNI "isValidCompressedBuffer__" BUFFER_JNI
-                                        "II",
-                             "(" BUFFER_SIG "II)Z", buffer_valid},
-    [SNAPPY_MAX_LENGTH] = {SNAPPY_JNI "maxCompressedLength", "(I)I",
-                           max_length},
 };
 
 static int find(JNIEnv *env, uint64_t id, const char *symbol,
@@ -570,9 +402,9 @@ static int find(JNIEnv *env, uint64_t id, const char *symbol,
     return gw_loader_fail(error, GW_E_HANDLE, "Unexpected Snappy handle");
   }
   *entry = NULL;
-  size_t count = SNAPPY_METHOD_COUNT;
+  size_t count = sizeof methods / sizeof methods[0];
   const struct native_binding *bindings =
-      session.codec ? codec_bindings(session.codec, &count) : methods;
+      session.codec ? lz4_bindings(&count) : methods;
   for (size_t i = 0; i < count; ++i) {
     if (strcmp(symbol, bindings[i].symbol) ||
         strcmp(signature, bindings[i].signature)) {
@@ -933,12 +765,8 @@ static uint64_t current_module(JNIEnv *env) {
 }
 
 int guest_prepare(const char *loader, const char *aliases, const char *owner,
-                  const char *module, const char *ie_image,
-                  const char *recovery_image) {
-  if (!ie_image ||
-      snprintf(session.ie_image, sizeof session.ie_image, "%s", ie_image) >=
-          (int)sizeof session.ie_image ||
-      !recovery_image ||
+                  const char *module, const char *recovery_image) {
+  if (!recovery_image ||
       snprintf(session.recovery_image, sizeof session.recovery_image, "%s",
                recovery_image) >= (int)sizeof session.recovery_image ||
       !loader || !aliases || !owner || !module || !*module || api ||
@@ -996,15 +824,10 @@ void guest_evidence(struct guest_evidence *out) {
   if (out->stale) {
     out->resident = session.resident;
   }
-  for (int i = 0; i < SNAPPY_METHOD_COUNT; ++i) {
+  for (size_t i = 0; i < sizeof calls / sizeof calls[0]; ++i) {
     out->calls[i] = atomic_load(&calls[i]);
   }
-  out->owner_calls = atomic_load(&owner_calls);
-  out->owner_tid = atomic_load(&owner_tid);
-  out->owner_x18 = atomic_load(&owner_x18);
   out->dynamic_tls_verified = session.dynamic_tls_verified;
-  out->ie_verified = session.ie_verified;
-  out->le_verified = session.le_verified;
 }
 
 int guest_stop(void) {
@@ -1018,59 +841,9 @@ int guest_stop(void) {
   return gw_loader_stop(&error) == GW_OK ? 0 : EPROTO;
 }
 
-int64_t guest_zstd_call(JNIEnv *env, struct zstd_call *job) {
-  if (!job->src || !job->dst || job->src_size <= 0 || job->dst_size <= 0) {
-    fail_call(env);
-    return -1;
-  }
-  void *input = malloc((size_t)job->src_size);
-  void *output = malloc((size_t)job->dst_size);
-  if (!input || !output) {
-    free(input);
-    free(output);
-    fail_call(env);
-    return -1;
-  }
-  memcpy(input, (const void *)(uintptr_t)job->src, (size_t)job->src_size);
-
-  pthread_mutex_lock(&owner_lock);
-  session.zstd_call = *job;
-  session.zstd_call.src = (intptr_t)input;
-  session.zstd_call.dst = (intptr_t)output;
-  int error = command(ZSTD_CALL, NULL);
-  if (error == GW_OK) {
-    job->result = session.zstd_call.result;
-    job->tid = session.zstd_call.tid;
-  }
-  pthread_mutex_unlock(&owner_lock);
-
-  if (error != GW_OK) {
-    /* The owner may still be using the copies after a timeout. Keep them
-     * alive through process disposal without retaining any JVM memory. */
-    fail_call(env);
-    return -1;
-  }
-  if (job->result > 0 && job->result <= job->dst_size) {
-    memcpy((void *)(uintptr_t)job->dst, output, (size_t)job->result);
-  }
-  free(output);
-  free(input);
-
-  int earlier_tid = atomic_load(&owner_tid);
-  if (job->result > job->dst_size || job->tid <= 0 || job->tid == gettid() ||
-      (earlier_tid && earlier_tid != job->tid)) {
-    fail_call(env);
-    return -1;
-  }
-  atomic_store(&owner_tid, job->tid);
-  atomic_fetch_add(&owner_calls, 1);
-  return job->result;
-}
-
 int guest_codec_cycle(unsigned round, int reload) {
-  const int zstd = session.codec == CODEC_ZSTD;
   uint64_t id = atomic_load(&handle);
-  const int count = zstd ? 4 : 3;
+  const int count = SNAPPY_METHOD_COUNT;
   int total = 0;
   for (int i = 0; i < count; ++i) {
     int invoked = atomic_load(&calls[i]);
@@ -1087,18 +860,16 @@ int guest_codec_cycle(unsigned round, int reload) {
        api->module_state(previous_handle) != GW_MODULE_STALE) ||
       atomic_load(&counters.loads) != (int)round ||
       atomic_load(&counters.active_modules) || atomic_load(&counters.errors) ||
-      atomic_load(&found) != (1 << count) - 1 || total != (zstd ? 5 : 3) ||
-      atomic_load(&owner_calls) != (zstd ? 2 : 0)) {
+      atomic_load(&found) != (1 << count) - 1 || total != count) {
     return EPROTO;
   }
 
   __android_log_print(
       ANDROID_LOG_INFO, "GWEmbedded",
       "CODEC_RETIRED pid=%d tid=%d mode=%s round=%u handle=%llu ticket=%llu "
-      "closer=%d calls=%d owner_calls=%d owner_tid=%d resident=0 stale=1",
-      getpid(), gettid(), zstd ? "zstd" : "lz4", round, (unsigned long long)id,
-      (unsigned long long)admitted_ticket, codec_closer_tid, total,
-      atomic_load(&owner_calls), atomic_load(&owner_tid));
+      "closer=%d calls=%d resident=0 stale=1",
+      getpid(), gettid(), "lz4", round, (unsigned long long)id,
+      (unsigned long long)admitted_ticket, codec_closer_tid, total);
   if (reload) {
     previous_ticket = admitted_ticket;
     previous_handle = id;
@@ -1108,8 +879,6 @@ int guest_codec_cycle(unsigned round, int reload) {
       atomic_store(&calls[i], 0);
     }
     atomic_store(&found, 0);
-    atomic_store(&owner_calls, 0);
-    atomic_store(&owner_tid, 0);
     atomic_store(&handle, 0);
     atomic_store(&finished, 0);
   }

@@ -7,15 +7,6 @@ enum snappy_method {
   SNAPPY_ADDRESS_DECODE,
   SNAPPY_ADDRESS_SIZE,
   SNAPPY_ADDRESS_VALID,
-  SNAPPY_ARRAY_COMPRESS,
-  SNAPPY_ARRAY_DECODE,
-  SNAPPY_ARRAY_SIZE,
-  SNAPPY_ARRAY_VALID,
-  SNAPPY_BUFFER_COMPRESS,
-  SNAPPY_BUFFER_DECODE,
-  SNAPPY_BUFFER_SIZE,
-  SNAPPY_BUFFER_VALID,
-  SNAPPY_MAX_LENGTH,
   SNAPPY_METHOD_COUNT
 };
 
@@ -23,14 +14,12 @@ struct guest_evidence {
   int loads, finds, calls[SNAPPY_METHOD_COUNT], exceptions, tls_checks,
       finished;
   int unloads, active, peak, resident, stale, errors, load_entry;
-  int owner_calls, owner_tid, owner_x18, ie_verified, le_verified;
   int dynamic_tls_verified;
 };
 
 /* One fresh process, a single workload carrier, one pinned release DSO. */
 int guest_prepare(const char *loader, const char *aliases, const char *owner,
-                  const char *module, const char *ie_image,
-                  const char *recovery_image);
+                  const char *module, const char *recovery_image);
 /* Borrow the coordinator's global class reference through loader shutdown. */
 int guest_watch_load(JNIEnv *env, jclass payload, const char *mode);
 struct worker_sample;

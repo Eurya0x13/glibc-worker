@@ -82,11 +82,10 @@ static int prepare_guest(const struct trial *t) {
     return EINVAL;
   }
   const char *names[] = {"libtrial_loader.so", "libtrial_service.so",
-                         t->worker_mode             ? "libtrial_worker.so"
-                         : !strcmp(t->mode, "zstd") ? "libtrial_zstd.so"
-                         : !strcmp(t->mode, "lz4")  ? "libtrial_lz4.so"
-                                                    : "libtrial_snappy.so",
-                         "libtrial_ie.so", "libtrial_recovery.so"};
+                         t->worker_mode            ? "libtrial_worker.so"
+                         : !strcmp(t->mode, "lz4") ? "libtrial_lz4.so"
+                                                   : "libtrial_snappy.so",
+                         "libtrial_recovery.so"};
   char paths[sizeof names / sizeof *names][PATH_MAX];
   for (size_t i = 0; i < sizeof paths / sizeof paths[0]; ++i) {
     if (snprintf(paths[i], sizeof paths[i], "%s/%s", lib, names[i]) >=
@@ -95,7 +94,7 @@ static int prepare_guest(const struct trial *t) {
     }
   }
   return guest_prepare(paths[0], getenv("GW_GUEST_ALIASES"), paths[1], paths[2],
-                       paths[3], paths[4]);
+                       paths[3]);
 }
 
 static int run_workload(struct trial *t, JNIEnv *env) {
@@ -393,11 +392,10 @@ static int on_thread(struct trial *t, void *(*fn)(void *)) {
   return *t->failure ? -1 : 0;
 }
 
-static int format_calls(const struct guest_evidence *e, int bundled, char *out,
+static int format_calls(const struct guest_evidence *e, char *out,
                         size_t capacity) {
   size_t used = 0;
-  int count = bundled ? SNAPPY_METHOD_COUNT : 3;
-  for (int i = 0; i < count; ++i) {
+  for (int i = 0; i < SNAPPY_METHOD_COUNT; ++i) {
     int n = snprintf(out + used, capacity - used, "%s%d", i ? "/" : "",
                      e->calls[i]);
     if (n < 0 || (size_t)n >= capacity - used) {
@@ -421,7 +419,7 @@ JNIEXPORT jstring JNICALL Java_dev_glibcworker_embeddedload_Runner_exercise(
     return NULL;
   }
   t.worker_mode = !strncmp(t.mode, "worker-", 7);
-  t.codec = !strcmp(t.mode, "zstd") || !strcmp(t.mode, "lz4");
+  t.codec = !strcmp(t.mode, "lz4");
   t.pinned = t.worker_mode && strcmp(t.mode, "worker-unpinned");
   t.pthread_exit_path = !strcmp(t.mode, "worker-pthread-exit");
   t.async_signal = !strcmp(t.mode, "worker-async");
@@ -440,13 +438,12 @@ JNIEXPORT jstring JNICALL Java_dev_glibcworker_embeddedload_Runner_exercise(
       on_thread(&t, cleanup_main);
     }
   }
-  int bundled = !strcmp(t.mode, "bundled");
   (*env)->ReleaseStringUTFChars(env, mode, t.mode);
 
   struct guest_evidence e;
   guest_evidence(&e);
   char calls[SNAPPY_METHOD_COUNT * 12] = {0};
-  if (format_calls(&e, bundled, calls, sizeof calls)) {
+  if (format_calls(&e, calls, sizeof calls)) {
     fail(&t, "format native call counters", EOVERFLOW);
   }
   char result[1024];
@@ -455,12 +452,10 @@ JNIEXPORT jstring JNICALL Java_dev_glibcworker_embeddedload_Runner_exercise(
       "%s carrier_tid=%d cleanup_tid=%d distinct_vms=%d loads=%d finds=%d "
       "calls=%s exceptions=%d tls_checks=%d finished=%d unloads=%d "
       "active=%d peak=%d resident=%d stale=%d errors=%d "
-      "owner_calls=%d owner_tid=%d owner_x18=%d ie=%d le=%d dynamic_tls=%d",
+      "dynamic_tls=%d",
       t.result, t.carrier, t.cleanup, t.hotspot && t.hotspot != t.art, e.loads,
       e.finds, calls, e.exceptions, e.tls_checks, e.finished, e.unloads,
-      e.active, e.peak, e.resident, e.stale, e.errors, e.owner_calls,
-      e.owner_tid, e.owner_x18, e.ie_verified, e.le_verified,
-      e.dynamic_tls_verified);
+      e.active, e.peak, e.resident, e.stale, e.errors, e.dynamic_tls_verified);
   if (n < 0 || (size_t)n >= sizeof result) {
     fail(&t, "format result", EOVERFLOW);
   }

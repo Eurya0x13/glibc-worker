@@ -9,10 +9,15 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "dlopen_backend.h"
+#include "loader_backend.h"
 #include "runtime_bridge.h"
 #include "jvm_adapter.h"
 #include "profile.h"
 #include "vm-start.h"
+#ifdef GW_TEST_SNAPPY_SIGNAL
+#include "snappy-signal.h"
+#endif
 
 struct trial {
   JavaVM *art;
@@ -45,25 +50,39 @@ static jint JNICALL unloads(JNIEnv *env, jclass cls) {
   (void)env;
   (void)cls;
   struct stat info;
-  return fstat(report, &info) ? -1 : (jint)info.st_size;
+  if (fstat(report, &info)) {
+    return -1;
+  }
+  if (info.st_size) {
+    char result;
+    if (pread(report, &result, 1, info.st_size - 1) != 1 || result != 'u') {
+      return -1;
+    }
+  }
+  return (jint)info.st_size;
 }
 
-static jboolean JNICALL mapped(JNIEnv *env, jclass cls) {
-  (void)env;
+static jboolean JNICALL mapped(JNIEnv *env, jclass cls, jstring name) {
   (void)cls;
   FILE *maps = fopen("/proc/self/maps", "re");
   if (!maps) {
     return JNI_TRUE;
   }
+  const char *image = (*env)->GetStringUTFChars(env, name, NULL);
+  if (!image) {
+    fclose(maps);
+    return JNI_TRUE;
+  }
   char line[4096];
   jboolean found = JNI_FALSE;
   while (fgets(line, sizeof line, maps)) {
-    if (strstr(line, "/libborrowed_probe.so")) {
+    if (strstr(line, image)) {
       found = JNI_TRUE;
       break;
     }
   }
   fclose(maps);
+  (*env)->ReleaseStringUTFChars(env, name, image);
   return found;
 }
 
@@ -73,14 +92,41 @@ static jint JNICALL retire(JNIEnv *env, jclass cls) {
   return gw_host_runtime_release_thread();
 }
 
+static jlong JNICALL last_guest_handle(JNIEnv *env, jclass cls) {
+  (void)env;
+  (void)cls;
+  return (jlong)gw_dlopen_last_handle();
+}
+
+static jlong JNICALL buffer_address(JNIEnv *env, jclass cls, jobject buffer) {
+  (void)cls;
+  return (jlong)(uintptr_t)(*env)->GetDirectBufferAddress(env, buffer);
+}
+
+static jboolean JNICALL retired_guest_handle(JNIEnv *env, jclass cls,
+                                             jlong handle) {
+  (void)env;
+  (void)cls;
+  const struct gw_loader_api_v1 *api =
+      gw_loader_query(GW_LOADER_ABI_V1, sizeof *api);
+  return api && api->owns_handle((uint64_t)handle) &&
+         api->module_state((uint64_t)handle) == GW_MODULE_STALE;
+}
+
 static int run_payload(JNIEnv *env, const char *jar, const char *image) {
   static const JNINativeMethod methods[] = {
       {"hostTp", "()J", host_tp},
       {"hostTid", "()I", host_tid},
       {"reportDescriptor", "()I", report_descriptor},
       {"unloaded", "()I", unloads},
-      {"mapped", "()Z", mapped},
+      {"mappedImage", "(Ljava/lang/String;)Z", mapped},
       {"retireCarrier", "()I", retire},
+      {"lastGuestHandle", "()J", last_guest_handle},
+      {"retiredGuestHandle", "(J)Z", retired_guest_handle},
+      {"bufferAddress", "(Ljava/nio/ByteBuffer;)J", buffer_address},
+#ifdef GW_TEST_SNAPPY_SIGNAL
+      {"snappySignal", "(Z)I", snappy_signal},
+#endif
   };
   jclass cls = (*env)->FindClass(env, "probe/borrowed/Payload");
   if (!cls ||
@@ -102,6 +148,25 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
   return (*env)->ExceptionCheck(env) ? EPROTO : 0;
 }
 
+#ifdef GW_TEST_BORROWED_X18
+static int prepare_vm_signals(JNIEnv *env, const char *readable_file) {
+  jclass cls = (*env)->FindClass(env, "dev/glibc/worker/JvmAdapter");
+  jmethodID prepare =
+      cls ? (*env)->GetStaticMethodID(env, cls, "prepareSignalRegistrations",
+                                      "(Ljava/lang/String;)V")
+          : NULL;
+  jstring file = prepare ? (*env)->NewStringUTF(env, readable_file) : NULL;
+  if (!file) {
+    return EPROTO;
+  }
+
+  (*env)->CallStaticVoidMethod(env, cls, prepare, file);
+  (*env)->DeleteLocalRef(env, file);
+  (*env)->DeleteLocalRef(env, cls);
+  return (*env)->ExceptionCheck(env) ? EPROTO : 0;
+}
+#endif
+
 static int runtime_start(const struct trial *t, JNIEnv *env,
                          struct gw_loader_error *error) {
   char libraries[8192], loader[4096], service[4096], catalog[4096];
@@ -117,7 +182,12 @@ static int runtime_start(const struct trial *t, JNIEnv *env,
       .image_catalog = catalog,
   };
   struct gw_host_runtime_config runtime = {
+#ifdef GW_TEST_BORROWED_X18
+      .version = GW_HOST_RUNTIME_CONFIG_V3,
+      .borrowed_options = GW_HOST_BORROWED_X18,
+#else
       .version = GW_HOST_RUNTIME_CONFIG_V2,
+#endif
       .size = sizeof runtime,
       .backend = GW_EXECUTION_BORROWED_CARRIER,
       .loader_path = loader,
@@ -150,11 +220,27 @@ static void *run(void *opaque) {
       vm == t->art || !env) {
     return NULL;
   }
-
   char unload_path[4096], jar[4096], image[4096];
   snprintf(unload_path, sizeof unload_path, "%s/unloads", t->files);
   snprintf(jar, sizeof jar, "%s/methods.jar", t->files);
   snprintf(image, sizeof image, "%s/libborrowed_probe.so", t->native);
+
+#ifdef GW_TEST_BORROWED_X18
+  t->failed = "initialize HotSpot external signal registrations";
+  t->error = prepare_vm_signals(env, jar);
+  if (t->error) {
+    (*env)->ExceptionDescribe(env);
+    return NULL;
+  }
+#endif
+#ifdef GW_TEST_SNAPPY_SIGNAL
+  t->failed = "register Snappy test action behind ART";
+  t->error = snappy_signal_prepare();
+  if (t->error) {
+    return NULL;
+  }
+#endif
+
   report = open(unload_path, O_RDWR | O_CLOEXEC | O_CREAT | O_TRUNC, 0600);
   if (report < 0) {
     t->failed = "open unload report";
@@ -165,6 +251,12 @@ static void *run(void *opaque) {
   struct gw_loader_error error = {0};
   t->failed = "start SDK runtime";
   t->error = runtime_start(t, env, &error);
+#ifdef GW_TEST_SNAPPY_SIGNAL
+  if (!t->error) {
+    t->failed = "verify SDK entry before ART";
+    t->error = snappy_signal_sdk(true);
+  }
+#endif
   if (!t->error) {
     t->failed = "invoke and retire Guest library";
     t->error = run_payload(env, jar, image);
@@ -173,6 +265,12 @@ static void *run(void *opaque) {
     t->failed = "shutdown SDK runtime";
     t->error = gw_host_runtime_shutdown();
   }
+#ifdef GW_TEST_SNAPPY_SIGNAL
+  if (!t->error) {
+    t->failed = "verify restored ART kernel entry";
+    t->error = snappy_signal_sdk(false);
+  }
+#endif
   if (t->error) {
     __android_log_print(ANDROID_LOG_ERROR, "GWBorrowedSDK", "%s (%d) %s",
                         t->failed, t->error, error.message);
@@ -182,7 +280,7 @@ static void *run(void *opaque) {
   } else {
     t->failed = NULL;
     __android_log_print(ANDROID_LOG_INFO, "GWBorrowedSDK",
-                        "PASS pid=%d different_vms=1 closed=2", getpid());
+                        "PASS pid=%d different_vms=1 closed=5", getpid());
     close(report);
   }
   fflush(stdout);

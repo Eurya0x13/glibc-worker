@@ -48,11 +48,12 @@ Use the [embedded Snappy fixture](../../../core/tests/embedded-jni/README.md)
 to start a pinned BambooJDK 17 inside a running ART application and load
 the original Snappy JAR. The bundled case verifies the ARM64 resource,
 the Java load stack and the extracted file's identity. It exercises
-address-based calls, arrays, direct buffers, callbacks and automatic unload.
+address-based decode, callbacks and automatic unload.
 
-Address-based entrypoints run on the borrowed carrier. For the pinned
-compression and decompression entries that use GNU x18, the fixture stages
-buffers and dispatches the calculation to the GNU owner in the same PID.
-The owner also exercises initial-exec and local-exec TLS. The
+The [borrowed JNI SDK test](../../tests/borrowed/README.md) exercises Snappy
+arrays and direct buffers and the Zstd address overloads on the calling VM
+thread. On ARM64 the signal gateway preserves the Host x18. The
+[fixed-offset TLS test](../../../core/tests/native-catalog/README.md) exercises
+initial-exec and local-exec TLS on the GNU owner. The
 [carrier contract](../../../core/docs/en/BORROWED_CARRIER.md) describes the
 tested game deployment and module admission boundary.

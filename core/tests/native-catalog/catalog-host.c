@@ -17,6 +17,7 @@ int main(int argc, char **arguments) {
   }
 
   int lifecycle = !strcmp(arguments[1], "carrier-lifecycle");
+  int fixed_tls = !strcmp(arguments[1], "fixed-tls");
   char shared[32];
   snprintf(shared, sizeof shared, "%lx",
            (unsigned long)(lifecycle ? (void *)&trial : (void *)&result));
@@ -41,7 +42,7 @@ int main(int argc, char **arguments) {
     return 2;
   }
 
-  config.program_path = "./lz4.so";
+  config.program_path = fixed_tls ? "./fixed-tls.so" : "./lz4.so";
   if (gw_borrowed_owner_start(&config, &owner) != ENOEXEC || owner) {
     return 2;
   }

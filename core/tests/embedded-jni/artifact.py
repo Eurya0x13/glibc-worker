@@ -94,6 +94,8 @@ def stage_codecs(lz4, zstd, abi, lib):
     }
     machine = 183 if abi == "arm64-v8a" else 62
     for name, (jar, sha, target) in pins.items():
+        if jar is None:
+            continue
         if hashlib.sha256(jar.read_bytes()).hexdigest() != sha:
             raise ValueError(f"Unexpected release JAR: {jar}")
         with zipfile.ZipFile(jar) as archive:

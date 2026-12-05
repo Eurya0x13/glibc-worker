@@ -36,7 +36,7 @@ WORKER_MODES = (
     "worker-unpinned",
     "worker-async",
 )
-CODEC_MODES = ("zstd", "lz4")
+CODEC_MODES = ("lz4",)
 ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
 WORK = (
     "decoded=7 exception=java.io.IOException error=FAILED_TO_UNCOMPRESS(5) "
@@ -130,17 +130,9 @@ def verify_result(row, raw, logs):
 
     work, counters = WORK, COUNTERS
     if mode == "bundled":
-        work += (
-            f" resource=Linux/{arch} extracted_sha256="
-            + NATIVES[arch][1]
-            + " heap=7/7 direct=7/7 overload_exceptions=2 roundtrips=257/1048576"
-        )
+        work += f" resource=Linux/{arch} extracted_sha256=" + NATIVES[arch][1]
         if row["linux_resource"]:
             work += f" selected={arch}"
-        counters = (
-            "distinct_vms=1 loads=1 finds=4095 calls=3/2/3/3/5/4/2/3/5/4/2/2 "
-            "exceptions=3 tls_checks=76 finished=1 unloads=1 active=0 peak=1"
-        )
         if (
             row.get("carrier_java")
             or row.get("carrier_wait")
@@ -148,8 +140,8 @@ def verify_result(row, raw, logs):
             or row.get("carrier_recovery")
         ):
             counters = (
-                "distinct_vms=1 loads=1 finds=4095 calls=4/2/3/3/5/4/2/3/5/4/2/2 "
-                "exceptions=4 tls_checks=78 finished=1 unloads=1 active=0 peak=1"
+                "distinct_vms=1 loads=1 finds=7 calls=4/2/3 exceptions=2 tls_checks=18 "
+                "finished=1 unloads=1 active=0 peak=1"
             )
     pattern = (
         re.escape(prefix)
@@ -157,27 +149,14 @@ def verify_result(row, raw, logs):
         + re.escape(f"mode={mode} {work} carrier_tid=")
         + r"([1-9][0-9]*) cleanup_tid=([1-9][0-9]*) "
         + re.escape(counters)
-        + r" resident=([01]) stale=1 errors=0"
-        + (
-            r" owner_calls=16 owner_tid=([1-9][0-9]*) owner_x18=([0-9]+)"
-            if mode == "bundled"
-            else r" owner_calls=0 owner_tid=(0) owner_x18=(0)"
-        )
-        + r" ie=1 le=1 dynamic_tls=3"
+        + r" resident=([01]) stale=1 errors=0 dynamic_tls=3"
     )
     result = re.fullmatch(pattern, lines[0]) if len(lines) == 1 else None
     if not result:
         raise ValueError(
             "Unexpected nonce, mode, Snappy result or Guest lifecycle counters"
         )
-    art_tid, carrier, cleanup, resident, owner_tid, x18 = map(
-        int, result.groups()
-    )
-    if mode == "bundled" and (
-        owner_tid in {art_tid, carrier, cleanup}
-        or (not 2 <= x18 <= 16 if abi == "arm64-v8a" else x18 != 0)
-    ):
-        raise ValueError("Missing GNU owner execution or x18 clobber evidence")
+    art_tid, carrier, cleanup, resident = map(int, result.groups())
     if len({art_tid, carrier, cleanup}) != 3:
         raise ValueError(
             "Expected independent ART, workload and cleanup threads"
@@ -420,10 +399,7 @@ def verify_result(row, raw, logs):
         "tagged_host_allocation": heap_tag == "1",
         "load_entry": entry,
         "resident": resident,
-        "owner_tid": owner_tid,
-        "owner_x18_changes": x18,
         "borrowed_tls_models": BORROWED_TLS_MODELS,
-        "fixed_tls": {"ie": True, "le": True},
         "result": lines[0][len("INSTRUMENTATION_RESULT: embedded=") :],
     }
 
@@ -461,7 +437,7 @@ def verify_codec(row, lines, logs, prefix):
         raise ValueError("Unexpected codec carrier identity or compressed size")
 
     art_vm, hotspot, heap_tag = vm_identity(row, logs, carrier)
-    entry = 3 if mode == "zstd" else 4
+    entry = 4
     route = f"LOAD_ENTRY pid={pid} tid={carrier} entry={entry} expected={entry}"
     if logs.count(route) != 2:
         raise ValueError("Missing automatic System.load from the original JAR")
@@ -470,23 +446,20 @@ def verify_codec(row, lines, logs, prefix):
         r"extracted_dev=\d+ extracted_ino=\d+ installed_dev=\d+ installed_ino=\d+",
         logs,
     )
-    filename = (
-        r"libzstd-jni-1\.5\.7-6[0-9]+\.so"
-        if mode == "zstd"
-        else r"liblz4-java-[0-9]+\.so"
-    )
     if (
         len(set(images)) != 2
         or len(images) != 2
-        or not all(re.fullmatch(filename, name) for name in images)
+        or not all(
+            re.fullmatch(r"liblz4-java-[0-9]+\.so", name) for name in images
+        )
     ):
         raise ValueError("Expected two distinct JAR-extracted release images")
 
-    calls, owner_calls = (5, 2) if mode == "zstd" else (3, 0)
+    calls = 3
     retired = re.findall(
         rf"CODEC_RETIRED pid={pid} tid={carrier} mode={mode} round=([12]) "
         rf"handle=(\d+) ticket=(\d+) closer=(\d+) calls={calls} "
-        rf"owner_calls={owner_calls} owner_tid=(\d+) resident=0 stale=1$",
+        r"resident=0 stale=1$",
         logs,
         re.MULTILINE,
     )
@@ -501,11 +474,6 @@ def verify_codec(row, lines, logs, prefix):
         raise ValueError(
             "Expected a fresh module and carrier ticket after unload"
         )
-    if (
-        mode == "zstd"
-        and (first[4] != second[4] or first[4] in (0, carrier, art_tid))
-    ) or (mode == "lz4" and (first[4] or second[4])):
-        raise ValueError("Unexpected native GNU owner use")
 
     return {
         "art_tid": art_tid,
@@ -519,7 +487,6 @@ def verify_codec(row, lines, logs, prefix):
         "compressed_bytes": compressed,
         "roundtrip_bytes": 4096,
         "jni_calls_per_cycle": calls,
-        "owner_tid": first[4],
         "result": lines[0][len("INSTRUMENTATION_RESULT: embedded=") :],
     }
 
@@ -540,7 +507,7 @@ def verify_worker(row, lines, logs, prefix):
         + r"carrier_tid=([1-9][0-9]*) cleanup_tid=([1-9][0-9]*) "
         + "distinct_vms=1 loads=1 finds=0 calls=0/0/0 exceptions=0 tls_checks=0 "
         + f"finished=1 unloads=1 active=0 peak=1 resident={int(not pinned)} "
-        + "stale=1 errors=0 owner_calls=0 owner_tid=0 owner_x18=0 ie=1 le=1 dynamic_tls=3"
+        + "stale=1 errors=0 dynamic_tls=3"
     )
     result = re.fullmatch(pattern, lines[0]) if len(lines) == 1 else None
     if not result:

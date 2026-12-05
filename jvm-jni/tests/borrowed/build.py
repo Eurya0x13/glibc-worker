@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -16,7 +17,8 @@ JRE_FIXTURE = CORE / "tests/arm64-carrier/embedded-hotspot"
 sys.path.insert(0, str(JRE_FIXTURE))
 sys.path.insert(0, str(CORE / "tests/embedded-jni"))
 from apk_build import create_header, package, run, stage_jre
-from jre import DEFAULT_JRE, profile_for
+from artifact import JAR_SHA, NATIVES, stage_codecs
+from jre import BAMBOO_JRES, DEFAULT_JRE, profile_for
 
 
 def compile_java(java, tools, android, workspace, helpers):
@@ -28,12 +30,18 @@ def compile_java(java, tools, android, workspace, helpers):
         directory.mkdir()
 
     run(
-        java / "javac", "--release", "11", "-d", launcher, HERE / "Payload.java"
+        java / "javac",
+        "--release",
+        "8",
+        "-d",
+        launcher,
+        HERE / "Payload.java",
+        HERE / "Codecs.java",
     )
     run(
         java / "javac",
         "--release",
-        "11",
+        "8",
         "-d",
         methods,
         HERE / "NativeMethods.java",
@@ -65,7 +73,12 @@ def compile_java(java, tools, android, workspace, helpers):
 
 
 def stage_native(args, workspace, lib, target, profile, ndk):
-    stage_jre(args.jre, lib, private_vm=True)
+    stage_jre(
+        args.jre,
+        lib,
+        private_vm=True,
+        boot_dir=Path(profile["libjava"]["path"]).parent,
+    )
     manifest = json.loads((args.sdk / "domain-runtime.json").read_text())
     if (
         manifest["runtime"]["abi"] != args.abi
@@ -85,7 +98,11 @@ def stage_native(args, workspace, lib, target, profile, ndk):
     compiler = (
         ndk / f"toolchains/llvm/prebuilt/linux-x86_64/bin/{triplet}29-clang"
     )
-    flag = ["-ffixed-x18"] if args.abi == "arm64-v8a" else []
+    flags = (
+        ["-ffixed-x18", "-mtls-dialect=desc"]
+        if args.abi == "arm64-v8a"
+        else ["-mtls-dialect=gnu2"]
+    )
     guest = lib / "libborrowed_probe.so"
     include = ndk / "toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include"
     shutil.copyfile(include / "jni.h", workspace / "jni.h")
@@ -96,16 +113,43 @@ def stage_native(args, workspace, lib, target, profile, ndk):
         "-Wextra",
         "-Werror",
         "-fPIC",
-        *flag,
+        *flags,
         "-I" + str(workspace),
         "-shared",
         "-Wl,-z,now,-z,defs",
         HERE / "guest.c",
+        "-lm",
         "-o",
         guest,
     )
+    held = lib / "libborrowed_hold.so"
+    shutil.copyfile(guest, held)
+    images = [guest, held]
+    snappy = args.snappy or (
+        args.codecs / "snappy.jar" if args.codecs else None
+    )
+    if snappy:
+        if hashlib.sha256(snappy.read_bytes()).hexdigest() != JAR_SHA:
+            raise ValueError("Unexpected Snappy JAR")
+        arch = "aarch64" if args.abi == "arm64-v8a" else "x86_64"
+        with zipfile.ZipFile(snappy) as jar:
+            elf = jar.read(
+                f"org/xerial/snappy/native/Linux/{arch}/libsnappyjava.so"
+            )
+        if hashlib.sha256(elf).hexdigest() != NATIVES[arch][1]:
+            raise ValueError(f"Unexpected Snappy {arch} ELF")
+        (lib / "libtrial_snappy.so").write_bytes(elf)
+    lz4 = args.codecs / "lz4.jar" if args.codecs else None
+    zstd = args.codecs / "zstd.jar" if args.codecs else args.zstd
+    if lz4 or zstd:
+        stage_codecs(lz4, zstd, args.abi, lib)
+    images.extend(sorted(lib.glob("libtrial_*.so")))
+
     (workspace / "images.tsv").write_text(
-        f"{hashlib.sha256(guest.read_bytes()).hexdigest()}\t{guest.stat().st_size}\t{guest.name}\n"
+        "".join(
+            f"{hashlib.sha256(image.read_bytes()).hexdigest()}\t{image.stat().st_size}\t{image.name}\n"
+            for image in images
+        )
     )
 
     create_header(args.jre, profile, workspace / "jre-layout.h")
@@ -133,6 +177,16 @@ def stage_native(args, workspace, lib, target, profile, ndk):
         "-I" + str(vm),
         "-I" + str(ROOT / "jvm-jni/tests/native/harness"),
         HERE / "host.c",
+        *(
+            ["-DGW_TEST_BORROWED_X18"]
+            if (snappy or zstd) and args.abi == "arm64-v8a"
+            else []
+        ),
+        *(
+            ["-DGW_TEST_SNAPPY_SIGNAL", HERE / "snappy-signal.c"]
+            if snappy and args.abi == "arm64-v8a"
+            else []
+        ),
         vm / "vm-start.c",
         "-L" + str(lib),
         "-lglibc_bridge",
@@ -146,8 +200,18 @@ def stage_native(args, workspace, lib, target, profile, ndk):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--abi", choices=DEFAULT_JRE, required=True)
+    parser.add_argument("--artifact", choices=BAMBOO_JRES)
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--jre", type=Path, required=True)
+    parser.add_argument(
+        "--snappy", type=Path, help="pinned original Snappy JAR"
+    )
+    parser.add_argument("--zstd", type=Path, help="pinned original Zstd JAR")
+    parser.add_argument(
+        "--codecs",
+        type=Path,
+        help="directory of pinned original x86_64 codec JARs",
+    )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     args.out.mkdir(exist_ok=True, parents=True)
@@ -158,7 +222,13 @@ def main():
     tools = sdk / "build-tools/36.0.0"
     android = sdk / "platforms/android-36/android.jar"
     target = json.loads((CORE / "config/targets.json").read_text())[args.abi]
-    profile = profile_for(DEFAULT_JRE[args.abi])
+    profile = profile_for(args.artifact or DEFAULT_JRE[args.abi])
+    if profile["abi"] != args.abi:
+        parser.error("JRE artifact must match the SDK ABI")
+    if args.codecs and args.abi != "x86_64":
+        parser.error("Original ARM64 codec images use Android's reserved x18")
+    if args.codecs and (args.snappy or args.zstd):
+        parser.error("--codecs already selects the Snappy and Zstd JARs")
     if (
         hashlib.sha256(
             (args.jre / profile["classes"]["path"]).read_bytes()
@@ -183,6 +253,15 @@ def main():
         assets["helpers.jar"] = helpers
         assets["glibc-libs.tsv"] = args.sdk / "glibc-libs.tsv"
         assets["private-jvm/libjvm.so"] = args.jre / profile["libjvm"]["path"]
+        if args.codecs:
+            assets.update(
+                (name, args.codecs / name)
+                for name in ("snappy.jar", "lz4.jar", "zstd.jar")
+            )
+        if args.snappy:
+            assets["snappy.jar"] = args.snappy
+        if args.zstd:
+            assets["zstd.jar"] = args.zstd
         # Signing state stays in the test output instead of the temporary workspace.
         key = args.out / "local.jks"
         if key.exists():

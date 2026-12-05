@@ -1,8 +1,8 @@
 # Borrowed JNI SDK test
 
 Build the ordinary core runtime for the selected `GW_ABI`. Set `JAVA_HOME`,
-`ANDROID_HOME`, and `ANDROID_NDK_HOME`. Use an ARM64 Android device or an
-x86_64 Android emulator and the matching BambooJDK 17 archive from
+`ANDROID_HOME`, and `ANDROID_NDK_HOME`. Use an Android device or emulator
+with the matching ABI and the BambooJDK 17 archive from
 [BambooJDK v0.1.0](https://github.com/Eurya0x13/BambooJDK/releases/tag/v0.1.0).
 Set `JRE_HOME` to that archive's unpacked directory.
 
@@ -10,8 +10,12 @@ Set `JRE_HOME` to that archive's unpacked directory.
 out="$PWD/core/build/borrowed-sdk-test/$GW_ABI"
 export GW_DOMAIN_RUNTIME
 GW_DOMAIN_RUNTIME=$(python3 core/scripts/build-domain-runtime.py --abi "$GW_ABI")
+options=()
+if [[ "$GW_ABI" == arm64-v8a ]]; then
+  options+=(--sdk-runtime)
+fi
 python3 core/scripts/build-borrowed-runtime.py --abi "$GW_ABI" --carrier-compat \
-  "$GW_DOMAIN_RUNTIME" "$out/provider"
+  "${options[@]}" "$GW_DOMAIN_RUNTIME" "$out/provider"
 GW_BORROWED_PROVIDER="$out/provider" GW_RUNTIME_OUT="$out/sdk" \
   scripts/build-runtime.sh --module jvm-jni
 python3 jvm-jni/tests/borrowed/build.py --abi "$GW_ABI" --sdk "$out/sdk" \
@@ -25,8 +29,37 @@ two fresh ClassLoaders in a single embedded HotSpot. The first uses
 `System.load` and the second uses `System.loadLibrary`. Both require
 `JNI_OnLoad`, a registered native, an exported native with mixed arguments,
 logical Guest TLS, and a Java callback on the original bionic carrier.
-The fixture checks `JNI_OnUnload` and requires the GNU image to leave the
-process mappings before reloading or shutting down.
+The fixture checks `JNI_OnUnload` and requires removal from process mappings
+before reloading or shutting down. It holds a Guest-to-Java callback while
+HotSpot collects a different module's class loader, checks that the image
+stays mapped until the callback returns, then checks unload and re-admission
+with both ordinary carriers occupied.
+
+Use `--artifact` to select BambooJDK 8, 17, 21 or 25. The x86_64 CI matrix also
+passes `--codecs` with the pinned Snappy, LZ4 and Zstd JARs. Each original JAR
+extracts its own library and completes a compression round-trip across two
+class loaders using the package from the release workflow.
+
+Use `--zstd PATH` to include the pinned Zstd JNI 1.5.7-6 JAR on either ABI.
+The test calls its raw-address compression and decompression methods with
+live direct buffers and checks the JNI error string. ARM64 enables the
+SDK's x18 guard for this image.
+
+For ARM64, pass `--snappy PATH` pointing to the pinned Snappy Java 1.1.10.12
+JAR. The APK enables `GW_HOST_BORROWED_X18` on the installed SDK and records
+ART's actual kernel entry before runtime startup and after shutdown. Tagged
+signals must reach a test observer behind ART while the original DSO's
+compression loop has a live GNU value in x18. The observer verifies the
+restored Host value and the test compares compressed bytes and decoded data
+through the normal array and direct-buffer JNI paths. Both ClassLoaders must
+retire their Guest handles. The original ARM64 image stays mapped after
+`dlclose` because it binds a GNU-unique symbol, so reload must obtain a fresh
+bridge handle for the resident image. Other tested codec images must unmap.
 
 The runner collects instrumentation, native and crash logs, then uninstalls
-its test package.
+its test package. Set `GW_BORROWED_TEST_TIMEOUT` to allow more than the default
+120 seconds for instrumentation on a software-emulated target.
+
+The [fixed-offset TLS test](../../../core/tests/native-catalog/README.md)
+uses the matching SDK's GNU loader and libc to exercise initial-exec TLS
+in a DSO and local-exec TLS in the GNU owner executable.

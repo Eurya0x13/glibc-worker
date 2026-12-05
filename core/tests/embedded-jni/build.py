@@ -162,16 +162,6 @@ def compile_native(work, lib, cc, jdk, profile, jit_stress, core_sdk):
         ROOT / "android-jni/src/common",
     ]
 
-    run(
-        guest_cc,
-        *flags,
-        "-fPIC",
-        "-shared",
-        "-Wl,-z,now",
-        HERE.parent / "arm64-carrier/ie-control.c",
-        "-o",
-        lib / "libtrial_ie.so",
-    )
     traditional, descriptor = (
         ("gnu", "gnu2") if abi == "x86_64" else ("trad", "desc")
     )
@@ -239,7 +229,6 @@ def compile_native(work, lib, cc, jdk, profile, jit_stress, core_sdk):
         "-fPIE",
         "-pie",
         HERE / "owner.c",
-        HERE / "owner-transfer.c",
         HERE / "owner-worker.c",
         HERE / "recovery" / "owner-recovery.c",
         HERE / "signals" / "carrier-signals.c",
@@ -292,7 +281,6 @@ def compile_native(work, lib, cc, jdk, profile, jit_stress, core_sdk):
         HERE / "vm.c",
         HERE / "guest.c",
         HERE / "release-codecs.c",
-        HERE / "host-transfer.c",
         HOT / "vm-start.c",
         HARNESS / "jre_layout_spike.c",
         f"-L{lib}",
@@ -316,8 +304,6 @@ def build(
     guest_libs,
     snappy,
     lz4,
-    zstd,
-    guest_pthread,
     jre,
     profile,
     jit_stress,
@@ -377,8 +363,7 @@ def build(
         shutil.copyfile(
             work / native_arch / "libsnappyjava.so", lib / "libtrial_snappy.so"
         )
-        artifact.stage_codecs(lz4, zstd, abi, lib)
-        shutil.copyfile(guest_pthread, lib / "libtrial_pthread.so")
+        artifact.stage_codecs(lz4, None, abi, lib)
         for project, (_, name) in SDK_LIBRARIES.items():
             shutil.copyfile(prefixes[project] / "lib" / name, lib / name)
         compile_native(
@@ -417,7 +402,6 @@ def build(
             "payload.jar": payload,
             "snappy.jar": snappy,
             "lz4.jar": lz4,
-            "zstd.jar": zstd,
             "helpers.jar": helpers,
             "android-helpers.jar": prefixes["android-jni"]
             / "share/glibc-worker/android-jni/android-jni-helpers.jar",
@@ -499,10 +483,6 @@ if __name__ == "__main__":
         "--lz4", type=Path, default=JVM / "vendor/lz4-java-1.8.0.jar"
     )
     parser.add_argument(
-        "--zstd", type=Path, default=JVM / "vendor/zstd-jni-1.5.7-6.jar"
-    )
-    parser.add_argument("--guest-pthread", type=Path)
-    parser.add_argument(
         "--artifact",
         choices=JRE_NAMES,
         help="Reviewed JRE artifact matching the requested ABI",
@@ -531,11 +511,6 @@ if __name__ == "__main__":
         args.guest_libs.resolve(),
         args.snappy.resolve(),
         args.lz4.resolve(),
-        args.zstd.resolve(),
-        (
-            args.guest_pthread
-            or JVM / "build" / args.abi / "compat/libguest_pthread.so"
-        ).resolve(),
         home.resolve(),
         profile,
         args.jit_stress,

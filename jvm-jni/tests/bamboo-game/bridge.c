@@ -26,9 +26,8 @@ static const struct gw_jvm_profile_v2 profile = {
 static int start(JNIEnv *env, jclass bridge, const char *lib, const char *java,
                  const char *aliases, const char *temp) {
   const char *names[] = {"libtrial_loader.so", "libtrial_service.so",
-                         "libtrial_snappy.so", "libtrial_ie.so",
-                         "libtrial_recovery.so"};
-  char paths[5][PATH_MAX];
+                         "libtrial_snappy.so", "libtrial_recovery.so"};
+  char paths[sizeof names / sizeof *names][PATH_MAX];
   for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
     int len = snprintf(paths[i], sizeof paths[i], "%s/%s", lib, names[i]);
     if (len < 0 || len >= PATH_MAX) {
@@ -50,7 +49,7 @@ static int start(JNIEnv *env, jclass bridge, const char *lib, const char *java,
     return EPROTO;
   }
 
-  rc = guest_prepare(paths[0], aliases, paths[1], paths[2], paths[3], paths[4]);
+  rc = guest_prepare(paths[0], aliases, paths[1], paths[2], paths[3]);
   if (rc) {
     return rc;
   }
@@ -94,9 +93,9 @@ Java_dev_bamboo_game_GlibcWorker_evidence(JNIEnv *env, jclass bridge) {
   snprintf(
       out, sizeof out,
       "pid=%d tid=%d load_entry=%d loads=%d tls_checks=%d address_decode=%d "
-      "owner_calls=%d errors=%d",
+      "errors=%d",
       getpid(), gettid(), e.load_entry, e.loads, e.tls_checks,
-      e.calls[SNAPPY_ADDRESS_DECODE], e.owner_calls, e.errors);
+      e.calls[SNAPPY_ADDRESS_DECODE], e.errors);
   LOG("%s", out);
   return (*env)->NewStringUTF(env, out);
 }

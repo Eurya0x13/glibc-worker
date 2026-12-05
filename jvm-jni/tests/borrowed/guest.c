@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <jni.h>
+#include <math.h>
 #include <stdint.h>
 #include <unistd.h>
 
@@ -21,6 +22,11 @@ JNIEXPORT jlong JNICALL Java_probe_borrowed_NativeMethods_export(
               : NULL;
   if (!callback) {
     return -2;
+  }
+
+  volatile long double radicand = 81;
+  if (sqrtl(radicand) != 9) {
+    return -3;
   }
 
   jvalue args[] = {
@@ -63,7 +69,7 @@ JNIEXPORT void JNICALL JNI_OnUnload(JavaVM *vm, void *reserved) {
   (void)vm;
   (void)reserved;
   if (report >= 0) {
-    ssize_t written = write(report, "u", 1);
+    ssize_t written = write(report, calls == 0 ? "u" : "e", 1);
     (void)written;
   }
 }

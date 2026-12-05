@@ -38,3 +38,15 @@ published [borrowed-carrier API](../../include/borrowed_carrier.h). A live Host
 thread calls LZ4 `XXH64` and Zstd `compressBound` in alternate leases. The test
 requires four GNU thread-key destructor callbacks, four rejected concurrent
 releases, an unmapped DSO after each release and rejection of each stale ticket.
+
+To run the fixed-offset TLS regression alone, use the installed borrowed SDK.
+The runner verifies the packaged GNU loader and libc hashes, checks for an
+initial-exec relocation in the probe DSO, and verifies that the native GNU
+owner can read and write both the DSO's IE cell and its own executable's LE
+cell. The Host verifies its original TLS value and thread pointer.
+
+```sh
+python3 core/tests/native-catalog/catalog.py --abi "$GW_ABI" \
+  --fixed-tls-sdk "$GW_BORROWED_SDK" --out "core/build/fixed-tls/$GW_ABI" \
+  --serial "$ANDROID_SERIAL"
+```

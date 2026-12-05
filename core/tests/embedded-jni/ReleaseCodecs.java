@@ -22,35 +22,6 @@ public final class ReleaseCodecs {
     return type;
   }
 
-  private static int zstd(URL jar, ByteBuffer input, ByteBuffer packed, ByteBuffer output)
-      throws Exception {
-    Class<?> type = releaseClass("com.github.luben.zstd.Zstd", jar);
-    long bound = (Long) type.getMethod("compressBound", long.class).invoke(null, (long) SIZE);
-    if (bound <= SIZE || bound > packed.capacity()) {
-      throw new AssertionError("Unexpected Zstd compression bound");
-    }
-
-    Method compress = type.getMethod(
-        "compressUnsafe", long.class, long.class, long.class, long.class, int.class, boolean.class);
-    Method decompress =
-        type.getMethod("decompressUnsafe", long.class, long.class, long.class, long.class);
-    long size = (Long) compress.invoke(
-        null, Payload.address(packed), bound, Payload.address(input), (long) SIZE, 3, true);
-    if (size <= 0 || size >= SIZE
-        || (Long) decompress.invoke(
-               null, Payload.address(output), (long) SIZE, Payload.address(packed), size)
-            != SIZE) {
-      throw new AssertionError("Zstd round trip failed");
-    }
-
-    Method error = type.getMethod("getErrorName", long.class);
-    String name = (String) error.invoke(null, -1L);
-    if (name.isEmpty() || name.equals(error.invoke(null, 0L))) {
-      throw new AssertionError("Zstd JNI error callback returned an invalid name");
-    }
-    return (int) size;
-  }
-
   private static Object instance(Class<?> type) throws Exception {
     Field instance = type.getDeclaredField("INSTANCE");
     instance.setAccessible(true);
@@ -88,8 +59,7 @@ public final class ReleaseCodecs {
 
     int compressed;
     try {
-      compressed =
-          mode.equals("zstd") ? zstd(jar, input, packed, output) : lz4(jar, input, packed, output);
+      compressed = lz4(jar, input, packed, output);
       if (!input.equals(output)) {
         throw new AssertionError("Decoded bytes differ from input");
       }

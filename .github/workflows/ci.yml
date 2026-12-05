@@ -148,7 +148,8 @@ jobs:
         run: |
           packages=(bison gawk texinfo)
           if [[ "$GW_ABI" == arm64-v8a ]]; then
-            packages+=(gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user)
+            packages+=(gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+              libgmp-dev libmpfr-dev libmpc-dev)
           else
             packages+=(clang libclang-rt-dev libffi-dev pkg-config)
           fi
@@ -170,6 +171,35 @@ jobs:
         env:
           GW_PACKAGE_LIBSTDCXX: '1'
         run: scripts/build-runtime.sh --module jvm-jni
+      - name: Select the built GNU runtime
+        id: linux-runtime
+        if: ${{ !cancelled() && steps.runtime-build.outcome == 'success' }}
+        run: |
+          manifest="jvm-jni/build/$GW_ABI/compat/domain-runtime.json"
+          key=$(python3 - "$manifest" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as manifest:
+              print(json.load(manifest)["runtime"]["key"])
+          PY
+          )
+          echo "GW_TEST_DOMAIN_RUNTIME=$PWD/core/build/domain-runtime/$GW_ABI/$key" >> "$GITHUB_ENV"
+      - name: Build the borrowed-carrier Android SDK and provider
+        id: embedded-provider
+        env:
+          GW_PACKAGE_LIBSTDCXX: '1'
+        run: |
+          provider="$PWD/core/build/ci-borrowed-carrier"
+          options=()
+          if [[ "$GW_ABI" == arm64-v8a ]]; then
+            options+=(--sdk-runtime)
+          fi
+          python3 core/scripts/build-borrowed-runtime.py --abi "$GW_ABI" --carrier-compat \
+            --jobs "$GLIBC_BUILD_JOBS" "${options[@]}" "$GW_TEST_DOMAIN_RUNTIME" "$provider"
+          GW_BORROWED_PROVIDER="$provider" GW_DOMAIN_RUNTIME="$GW_TEST_DOMAIN_RUNTIME" \
+            GW_RUNTIME_OUT="$PWD/jvm-jni/build/$GW_ABI/borrowed" \
+            scripts/build-runtime.sh --module jvm-jni
       - name: Check relocated SDK and package outputs
         run: |
           jvm_build="$PWD/jvm-jni/build/$GW_ABI"
@@ -187,11 +217,15 @@ jobs:
           python3 android-jni/tests/runtime-aliases.py --package "$package" \
             --helpers "$package/glibc-bridge-helpers.jar" --release-package "${runner[@]}"
 
+          (cd "$jvm_build/borrowed" && sha256sum --check SHA256SUMS)
+          python3 android-jni/tests/runtime-aliases.py --package "$jvm_build/borrowed" \
+            --helpers "$package/glibc-bridge-helpers.jar" --release-package "${runner[@]}"
+
           stage="$RUNNER_TEMP/glibc-worker-$GW_ABI"
           archive="glibc-worker-android-$GW_ABI.tar.gz"
           mkdir -p "$stage"
-          tar --exclude=compat/classes -czf "$stage/$archive" \
-            -C "$jvm_build/ci-sdk" prefixes -C "$jvm_build" compat
+          tar --exclude=compat/classes --exclude=borrowed/classes -czf "$stage/$archive" \
+            -C "$jvm_build/ci-sdk" prefixes -C "$jvm_build" compat borrowed
           (cd "$stage" && sha256sum "$archive" > "$archive.sha256")
           git rev-parse HEAD > "$stage/source-commit.txt"
       - name: Upload SDK and runtime
@@ -202,28 +236,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-      - name: Select the built GNU runtime for Linux tests
-        id: linux-runtime
-        if: ${{ !cancelled() && matrix.abi == 'x86_64' && steps.runtime-build.outcome == 'success' }}
-        run: |
-          manifest="jvm-jni/build/$GW_ABI/compat/domain-runtime.json"
-          key=$(python3 - "$manifest" <<'PY'
-          import json
-          import sys
-
-          with open(sys.argv[1], encoding="utf-8") as manifest:
-              print(json.load(manifest)["runtime"]["key"])
-          PY
-          )
-          echo "GW_TEST_DOMAIN_RUNTIME=$PWD/core/build/domain-runtime/$GW_ABI/$key" >> "$GITHUB_ENV"
-      - name: Build the embedded JNI GNU provider
-        id: embedded-provider
-        if: ${{ steps.linux-runtime.outcome == 'success' }}
-        run: |
-          python3 core/scripts/build-borrowed-runtime.py --abi "$GW_ABI" --carrier-compat \
-            --jobs "$GLIBC_BUILD_JOBS" "$GW_TEST_DOMAIN_RUNTIME" core/build/ci-borrowed-carrier
       - name: Upload the embedded JNI GNU provider
-        if: ${{ steps.embedded-provider.outcome == 'success' }}
+        if: ${{ matrix.abi == 'x86_64' && steps.embedded-provider.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: embedded-jni-gnu-x86_64
@@ -242,7 +256,7 @@ jobs:
           done
           exit "$failed"
       - name: Test GNU runtime on Linux
-        if: ${{ !cancelled() && steps.linux-runtime.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.abi == 'x86_64' && steps.linux-runtime.outcome == 'success' }}
         run: |
           failed=0
           python3 core/tests/guest_async.py --runtime "$GW_TEST_DOMAIN_RUNTIME" \
@@ -251,14 +265,14 @@ jobs:
             --runtime "$GW_TEST_DOMAIN_RUNTIME" || failed=1
           exit "$failed"
       - name: Test same-thread JNI on Linux
-        if: ${{ !cancelled() && steps.linux-runtime.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.abi == 'x86_64' && steps.linux-runtime.outcome == 'success' }}
         run: |
           python3 android-jni/tests/same-thread/build.py --abi "$GW_ABI" \
             --ndk "$ANDROID_NDK_HOME" --jdk "$JAVA_HOME" --runtime "$GW_TEST_DOMAIN_RUNTIME"
           python3 android-jni/tests/same-thread/run.py \
             --build "android-jni/build/tests/same-thread/$GW_ABI" --jdk "$JAVA_HOME"
       - name: Test System.load with dual libc on Linux
-        if: ${{ !cancelled() && steps.linux-runtime.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.abi == 'x86_64' && steps.linux-runtime.outcome == 'success' }}
         run: |
           python3 android-jni/tests/same-thread/build.py --abi "$GW_ABI" \
             --ndk "$ANDROID_NDK_HOME" --jdk "$JAVA_HOME" --runtime "$GW_TEST_DOMAIN_RUNTIME" \
@@ -266,7 +280,7 @@ jobs:
           python3 jvm-jni/tests/same-thread/system-load.py \
             --build "jvm-jni/build/tests/system-load/$GW_ABI" --jdk "$JAVA_HOME"
       - name: Upload JNI test results
-        if: ${{ !cancelled() && steps.linux-runtime.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.abi == 'x86_64' && steps.linux-runtime.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-jni-test-results
@@ -414,7 +428,7 @@ jobs:
           (cd "$sdk_artifact" && sha256sum --check "$sdk_archive.sha256")
           mkdir -p "$RUNNER_TEMP/worker-sdk" "$RUNNER_TEMP/bamboo" "$RESULTS"
           tar -xzf "$sdk_artifact/$sdk_archive" -C "$RUNNER_TEMP/worker-sdk" \
-            prefixes compat/libguest_pthread.so
+            prefixes borrowed
 
           jre="$RUNNER_TEMP/$GW_JRE_ARCHIVE"
           curl --fail --silent --show-error --location --retry 3 --proto '=https' \
@@ -428,15 +442,27 @@ jobs:
             --artifact "$GW_JRE_ARTIFACT" --jre "$RUNNER_TEMP/bamboo" \
             --borrowed-runtime "$RUNNER_TEMP/embedded-jni-gnu" \
             --sdk-prefixes "$RUNNER_TEMP/worker-sdk/prefixes" \
-            --snappy "$jars/snappy.jar" --lz4 "$jars/lz4.jar" --zstd "$jars/zstd.jar" \
-            --guest-pthread "$RUNNER_TEMP/worker-sdk/compat/libguest_pthread.so" \
+            --snappy "$jars/snappy.jar" --lz4 "$jars/lz4.jar" \
             --out "$RUNNER_TEMP/embedded-jni-app" 2>&1 | tee "$RESULTS/build.log"
           cp "$RUNNER_TEMP/embedded-jni-app/inputs.json" "$RESULTS/"
-      - name: Run the embedded JNI suite in an emulator
+      - name: Build the formal borrowed JNI SDK app
         run: |
-          scripts/ci/run-android-emulator.sh "$RESULTS" core/tests/embedded-jni/run-suite.sh \
-            "$GW_ABI" emulator-5554 "$RUNNER_TEMP/embedded-jni-app/embeddedload.apk" "$RESULTS/runs" \
+          python3 jvm-jni/tests/borrowed/build.py --abi "$GW_ABI" \
+            --artifact "$GW_JRE_ARTIFACT" --jre "$RUNNER_TEMP/bamboo" \
+            --sdk "$RUNNER_TEMP/worker-sdk/borrowed" --out "$RUNNER_TEMP/borrowed-app" \
+            --codecs "$RUNNER_TEMP/embedded-jni-jars"
+      - name: Run the SDK and embedded JNI suites in an emulator
+        run: |
+          scripts/ci/run-android-emulator.sh "$RESULTS" bash -euo pipefail -s <<'BASH'
+          python3 core/tests/native-catalog/catalog.py --abi "$GW_ABI" \
+            --fixed-tls-sdk "$RUNNER_TEMP/worker-sdk/borrowed" \
+            --out "$RESULTS/fixed-tls" --serial "$ANDROID_SERIAL"
+          jvm-jni/tests/borrowed/run.sh "$GW_ABI" "$ANDROID_SERIAL" \
+            "$RUNNER_TEMP/borrowed-app/borrowed-sdk.apk" "$RESULTS/sdk"
+          core/tests/embedded-jni/run-suite.sh "$GW_ABI" "$ANDROID_SERIAL" \
+            "$RUNNER_TEMP/embedded-jni-app/embeddedload.apk" "$RESULTS/runs" \
             --artifact "$GW_JRE_ARTIFACT"
+          BASH
       - name: Upload embedded JNI reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
