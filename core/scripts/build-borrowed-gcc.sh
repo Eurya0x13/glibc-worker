@@ -30,7 +30,20 @@ fi
 cd "$root/build"
 if [[ ! -f Makefile ]]; then
   sysroot=$("$triplet-gcc" -print-sysroot)
-  "$src/configure" --target="$triplet" --with-sysroot="${sysroot:-/}" \
+  sysroot=${sysroot:-/}
+  layout=()
+  if [[ $sysroot == / ]]; then
+    # Ubuntu keeps target headers and startup objects under /usr/<triplet>.
+    # GCC otherwise searches the Host headers and /usr/local/<triplet>/lib.
+    target_headers="/usr/$triplet/include"
+    if [[ ! -f $target_headers/bits/libc-header-start.h ]]; then
+      printf 'Missing GNU target headers in %s\n' "$target_headers" >&2
+      exit 2
+    fi
+    layout=(--prefix=/usr --with-native-system-header-dir="$target_headers")
+  fi
+
+  "$src/configure" --target="$triplet" --with-sysroot="$sysroot" "${layout[@]}" \
     --disable-bootstrap --enable-languages=c,c++ --disable-multilib \
     --disable-nls --disable-libsanitizer --disable-libgomp --disable-libssp \
     --disable-libquadmath --disable-libatomic --disable-libvtv --disable-libstdcxx-pch \
