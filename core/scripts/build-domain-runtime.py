@@ -4,13 +4,12 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from context_mask import patch_context_masks
+from install_runtime import install_shared_libraries
 from wait_mask import patch_wait_masks
 from signal_send import patch_signal_sends
 from private_signals import patch_private_signals
@@ -35,6 +34,7 @@ base_source = Path(root_file.read_text().strip()) / "src"
 target = json.loads((core / "config/targets.json").read_text())[args.abi]
 inputs = [
     Path(__file__),
+    source / "install_runtime.py",
     dependency_patch,
     loader_auxv,
     fragments / "adopt-nptl.inc",
@@ -79,57 +79,6 @@ def replace(path, old, new):
     if text.count(old) != 1:
         raise SystemExit(f"Patch context mismatch: {path}")
     path.write_text(text.replace(old, new))
-
-
-def install_shared_libraries(log):
-    # Use glibc's install rules to select ABI libraries and their real names.
-    # Build directories also contain internal link objects and test images.
-    with tempfile.TemporaryDirectory(dir=runtime) as directory:
-        install_root = Path(directory)
-        subprocess.run(
-            [
-                "make",
-                "-C",
-                str(obj),
-                f"-j{args.jobs}",
-                "install",
-                f"install_root={install_root}",
-            ],
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            check=True,
-        )
-
-        libdir = install_root / guest_prefix.lstrip("/") / "lib"
-        libraries = {}
-        for image in sorted(libdir.glob("*.so*")):
-            if image.is_symlink() or not image.is_file():
-                continue
-            with image.open("rb") as stream:
-                if stream.read(4) != b"\x7fELF":
-                    continue  # Development linker script.
-            dynamic = subprocess.check_output(
-                ["readelf", "-Wd", image],
-                text=True,
-                env={**os.environ, "LC_ALL": "C"},
-            )
-            match = re.search(r"\(SONAME\).*?\[([^\]]+)\]", dynamic)
-            if not match:
-                raise SystemExit(
-                    f"Installed glibc DSO without DT_SONAME: {image}"
-                )
-            name = match[1]
-            if not re.fullmatch(
-                r"(lib|ld-linux)[A-Za-z0-9_.+-]+\.so(\.[0-9]+)*", name
-            ):
-                raise SystemExit(f"Unexpected glibc SONAME: {name}")
-            if name in libraries:
-                raise SystemExit(f"Duplicate glibc SONAME: {name}")
-            libraries[name] = hashlib.sha256(image.read_bytes()).hexdigest()
-            shutil.copyfile(image, runtime / name)
-
-        shutil.copytree(libdir / "gconv", runtime / "gconv", dirs_exist_ok=True)
-        return libraries
 
 
 patch_command = [
@@ -417,7 +366,9 @@ with (runtime / "build.log").open("w") as log:
         check=True,
     )
 with (runtime / "install.log").open("w") as log:
-    libraries = install_shared_libraries(log)
+    libraries = install_shared_libraries(
+        obj, runtime, guest_prefix, args.jobs, log
+    )
 
 required = {
     target["loader"],

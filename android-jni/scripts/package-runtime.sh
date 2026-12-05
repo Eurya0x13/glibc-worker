@@ -8,7 +8,19 @@ out=$1
 : "${GW_DLOPEN_PREFIX:?Set the installed C loader prefix}"
 : "${GW_GUEST_CC:?Set the matched GNU compiler}"
 
+borrowed_runtime=
+if [[ $GW_ABI == arm64-v8a && -n ${GW_BORROWED_PROVIDER:-} ]]; then
+  borrowed_runtime="$GW_BORROWED_PROVIDER/sdk-runtime"
+  [[ -f $borrowed_runtime/manifest.json ]] || {
+    echo 'An ARM64 borrowed SDK requires a provider built with --sdk-runtime' >&2
+    exit 2
+  }
+fi
+
 unwind=$("$GW_GUEST_CC" -print-file-name=libgcc_s.so.1)
+if [[ -n $borrowed_runtime ]]; then
+  unwind="$borrowed_runtime/libgcc_s.so.1"
+fi
 [[ -f $unwind ]] || {
   echo "Matched GNU unwind library missing: $unwind" >&2
   exit 2
@@ -18,6 +30,9 @@ case "${GW_PACKAGE_LIBSTDCXX:-0}" in
   0) ;;
   1)
     stdcxx=$("$GW_GUEST_CC" -print-file-name=libstdc++.so.6)
+    if [[ -n $borrowed_runtime ]]; then
+      stdcxx="$borrowed_runtime/libstdc++.so.6"
+    fi
     [[ -f $stdcxx ]] || {
       echo "Matched GNU C++ library missing: $stdcxx" >&2
       exit 2
@@ -30,7 +45,7 @@ case "${GW_PACKAGE_LIBSTDCXX:-0}" in
     ;;
 esac
 
-runtime=${GW_DOMAIN_RUNTIME:-}
+runtime=${borrowed_runtime:-${GW_DOMAIN_RUNTIME:-}}
 if [[ -z $runtime ]]; then
   runtime=$(python3 "$GW_CORE_PROJECT/scripts/build-domain-runtime.py" \
     --abi "$GW_ABI" --jobs "${GW_BUILD_JOBS:-4}")

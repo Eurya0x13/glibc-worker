@@ -1,8 +1,9 @@
 /* Included by the restricted libc build, before the local pthread_self macro. */
 #include <limits.h>
+#include <gw-carrier-slots.h>
 #include <sysdep.h>
 
-enum { LIFE_SLOTS = 2, LIFE_DRAIN = UINT_MAX - 2, LIFE_KEYS = UINT_MAX - 1, LIFE_FINISHED = UINT_MAX };
+enum { LIFE_DRAIN = UINT_MAX - 2, LIFE_KEYS = UINT_MAX - 1, LIFE_FINISHED = UINT_MAX };
 
 struct trial_lifetime {
   struct pthread *pd;
@@ -11,7 +12,7 @@ struct trial_lifetime {
   bool bad_dtor;
 };
 
-static struct trial_lifetime life[LIFE_SLOTS];
+static struct trial_lifetime life[GW_TRIAL_CARRIER_SLOTS];
 extern int __gw_trial_tls_owner(void);
 static uint64_t last_ticket;
 
@@ -26,7 +27,7 @@ struct pthread *__gw_trial_pd(void) attribute_hidden;
 
 int __gw_trial_self_slot(void) {
   uintptr_t physical = (uintptr_t)__builtin_thread_pointer();
-  for (int i = 0; i < LIFE_SLOTS; i++) {
+  for (int i = 0; i < GW_TRIAL_CARRIER_SLOTS; i++) {
     if (__atomic_load_n(&__gw_trial_slots[i].physical, __ATOMIC_ACQUIRE) ==
         physical) {
       return i;
@@ -40,7 +41,12 @@ bool __gw_trial_is_owner(void) {
 }
 
 bool __gw_trial_has_slots(void) {
-  return life[0].pd != NULL || life[1].pd != NULL;
+  for (int i = 0; i < GW_TRIAL_CARRIER_SLOTS; i++) {
+    if (life[i].pd) {
+      return true;
+    }
+  }
+  return false;
 }
 
 struct pthread *__gw_trial_pd(void) {
@@ -69,12 +75,35 @@ uint64_t __gw_trial_ticket(void *token) {
   if (!__gw_trial_is_owner() || !token) {
     return 0;
   }
-  for (int i = 0; i < LIFE_SLOTS; i++) {
+  for (int i = 0; i < GW_TRIAL_CARRIER_SLOTS; i++) {
     if (life[i].pd == token) {
       return life[i].ticket;
     }
   }
   return 0;
+}
+
+/* Registration failure leaves the descriptor unpublished and it has never
+ * executed on a carrier. Only the owner can discard it. */
+int __gw_trial_discard(void *token);
+int __gw_trial_discard(void *token) {
+  if (!__gw_trial_is_owner()) {
+    return EPERM;
+  }
+
+  struct pthread *pd = token;
+  if (!pd || pd == THREAD_SELF || !(pd->flags & ATTR_FLAG_GW_DOMAIN) ||
+      pd->tid || pd->exiting) {
+    return EINVAL;
+  }
+  for (int i = 0; i < GW_TRIAL_CARRIER_SLOTS; i++) {
+    if (life[i].pd == pd) {
+      return EBUSY;
+    }
+  }
+
+  pd->exiting = true;
+  return __gw_domain_free(pd);
 }
 
 static struct trial_lifetime *current_lifetime(void *token, uint64_t ticket) {
@@ -135,7 +164,7 @@ int __gw_trial_reap(void *token, uint64_t ticket) {
   if (!__gw_trial_is_owner()) return EPERM;
   if (!ticket || !token) return ESRCH;
 
-  for (int i = 0; i < LIFE_SLOTS; i++) {
+  for (int i = 0; i < GW_TRIAL_CARRIER_SLOTS; i++) {
     struct trial_lifetime *slot = &life[i];
     if (slot->pd != token || slot->ticket != ticket) continue;
     if (__atomic_load_n(&slot->users, __ATOMIC_ACQUIRE) != LIFE_FINISHED) {

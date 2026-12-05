@@ -18,6 +18,10 @@ add_library(domains STATIC src/domain/switch.S src/domain/start.S
   src/domain/signal-deferred.c src/domain/signal-relay.c
   src/domain/signal-inbox.c src/domain/signal-targets.c
   src/domain/signal-actions.c src/domain/signal-execution.c)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+  target_sources(domains PRIVATE src/domain/borrowed-platform.c
+    src/domain/borrowed-platform-entry.S)
+endif()
 add_library(glibc_worker::domains ALIAS domains)
 target_compile_definitions(domains PRIVATE GW_DOMAIN_CHAIN)
 target_include_directories(domains PUBLIC
@@ -148,6 +152,21 @@ if(BUILD_TESTING)
   target_compile_options(signal_restore_test PRIVATE -UNDEBUG)
   add_test(NAME signal_restore COMMAND signal_restore_test)
   set_tests_properties(signal_restore PROPERTIES TIMEOUT 20)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    add_executable(arm64_platform_signal_test tests/arm64-carrier/platform-signal.c
+      tests/arm64-carrier/platform-signal.S)
+    target_link_libraries(arm64_platform_signal_test PRIVATE
+      signal_interpose nonlocal_interpose)
+    target_compile_options(arm64_platform_signal_test PRIVATE -UNDEBUG -ffixed-x18)
+    add_test(NAME arm64_platform_signal COMMAND arm64_platform_signal_test)
+    set_tests_properties(arm64_platform_signal PROPERTIES TIMEOUT 15)
+    add_executable(borrowed_platform_test tests/arm64-carrier/borrowed-platform.c
+      tests/arm64-carrier/platform-signal.S)
+    target_link_libraries(borrowed_platform_test PRIVATE domains)
+    target_compile_options(borrowed_platform_test PRIVATE -UNDEBUG -ffixed-x18)
+    add_test(NAME borrowed_platform COMMAND borrowed_platform_test)
+    set_tests_properties(borrowed_platform PROPERTIES TIMEOUT 15)
+  endif()
   add_executable(signal_pending_test tests/signal_pending.c)
   target_link_libraries(signal_pending_test PRIVATE domains)
   target_compile_options(signal_pending_test PRIVATE -UNDEBUG)

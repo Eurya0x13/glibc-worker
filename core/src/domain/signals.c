@@ -129,6 +129,10 @@ int signal_guest_select_host(int unused, void *from, void *to) {
     gw_signal_wait_select(next->wait);
   }
   host_anchor = next;
+#if defined(__aarch64__)
+  atomic_store_explicit(&next->slot->host_resume, next->suspended,
+                        memory_order_relaxed);
+#endif
   routed_guest = next->guest_route;
   return 0;
 }
@@ -255,6 +259,13 @@ int signal_guest_execute(struct gw_signal_execution *execution,
     host_anchor = &anchor;
   }
 
+#if defined(__aarch64__)
+  const struct domain *previous_resume =
+      atomic_load_explicit(&slot->host_resume, memory_order_relaxed);
+  atomic_store_explicit(&slot->host_resume, &execution->host,
+                        memory_order_relaxed);
+#endif
+
   if (!sigsetjmp(scope.landing, 0)) {
     execution->swap(&execution->host, &execution->guest);
     restore_execution_stack(&original_stack);
@@ -276,6 +287,10 @@ int signal_guest_execute(struct gw_signal_execution *execution,
     execution->host_view = NULL;
     host_anchor = anchor.previous;
   }
+#if defined(__aarch64__)
+  atomic_store_explicit(&slot->host_resume, previous_resume,
+                        memory_order_relaxed);
+#endif
   int result = execution->phase == GW_SIGNAL_EXECUTION_DONE ? execution->result
                                                             : ECANCELED;
   if (execution->release_host) {
@@ -306,7 +321,6 @@ static void restore_anchored_control(struct signal_slot *slot) {
 #else
   __asm__ volatile("msr fpcr, %0" : : "r"(control[0]));
   __asm__ volatile("msr fpsr, %0" : : "r"(control[1]));
-  __asm__ volatile("mov x18, %0" : : "r"(control[2]));
 #endif
 }
 
@@ -1299,9 +1313,11 @@ static int signal_try_register(struct signal_slot *slot, struct exchange *e) {
   }
 #else
   __asm__ volatile("mrs %0, tpidr_el0" : "=r"(slot->host_tp));
-  __asm__ volatile("mov %0, x18" : "=r"(slot->host_x18));
 #endif
   slot->exchange = e;
+#if defined(__aarch64__)
+  atomic_store_explicit(&slot->host_resume, &e->host, memory_order_relaxed);
+#endif
   slot->signal_stack = mmap(NULL, 65536, PROT_READ | PROT_WRITE,
                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (slot->signal_stack == MAP_FAILED) {

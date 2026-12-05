@@ -31,7 +31,8 @@ def install_tls(replace, fragments):
     replace(
         static,
         "\t.text\n",
-        """#ifdef SHARED
+        """#include <gw-carrier-slots.h>
+#ifdef SHARED
 \t.pushsection .bss
 \t.p2align 4
 \t.globl __gw_trial_slots
@@ -41,7 +42,7 @@ def install_tls(replace, fragments):
 \t.type __gw_trial_local_slots,@object
 __gw_trial_slots:
 __gw_trial_local_slots:
-\t.zero 32
+\t.zero 16 * GW_TRIAL_CARRIER_SLOTS
 \t.size __gw_trial_slots,.-__gw_trial_slots
 \t.size __gw_trial_local_slots,.-__gw_trial_local_slots
 \t.popsection
@@ -64,12 +65,16 @@ __gw_trial_local_slots:
     replace(
         "sysdeps/x86_64/tls_get_addr.S",
         entry,
-        entry
+        """#include <gw-carrier-slots.h>
+"""
+        + entry
         + """\tmovq\t%fs:0, %rax
-\tcmpq\t__gw_trial_local_slots(%rip), %rax
+\t.set .Lgw_gd_offset, 0
+.rept GW_TRIAL_CARRIER_SLOTS
+\tcmpq\t__gw_trial_local_slots+.Lgw_gd_offset(%rip), %rax
 \tje\t1f
-\tcmpq\t__gw_trial_local_slots+16(%rip), %rax
-\tje\t1f
+\t.set .Lgw_gd_offset, .Lgw_gd_offset+16
+.endr
 """,
     )
     entry = "__tls_get_addr_slow (tls_index *ti)\n{\n"
@@ -91,10 +96,12 @@ __gw_trial_local_slots:
         """\tmovq\t%rdi, -8(%rsp)
 \tmovq\tTLSDESC_ARG(%rax), %rdi
 \tmovq\t%fs:0, %rsi
-\tcmpq\t__gw_trial_local_slots(%rip), %rsi
+\t.set .Lgw_dyn_offset, 0
+.rept GW_TRIAL_CARRIER_SLOTS
+\tcmpq\t__gw_trial_local_slots+.Lgw_dyn_offset(%rip), %rsi
 \tje\t2f
-\tcmpq\t__gw_trial_local_slots+16(%rip), %rsi
-\tje\t2f
+\t.set .Lgw_dyn_offset, .Lgw_dyn_offset+16
+.endr
 \tmov\t%fs:DTV_OFFSET, %RSI_LP
 """,
     )

@@ -27,6 +27,7 @@ int gw_borrowed_carrier_admit(struct gw_borrowed_carrier *carrier,
       dlsym(RTLD_DEFAULT, "__gw_domain_alloc");
   int (*bind)(uintptr_t, void *, int) =
       dlsym(RTLD_DEFAULT, "__gw_trial_register");
+  int (*discard)(void *) = dlsym(RTLD_DEFAULT, "__gw_trial_discard");
   uint64_t (*ticket)(void *) = dlsym(RTLD_DEFAULT, "__gw_trial_ticket");
   int (*prepare)(uintptr_t, size_t) =
       dlsym(RTLD_DEFAULT, "__gw_trial_tls_prepare");
@@ -39,8 +40,9 @@ int gw_borrowed_carrier_admit(struct gw_borrowed_carrier *carrier,
       .self = dlsym(RTLD_DEFAULT, "pthread_self"),
       .errno_slot = dlsym(RTLD_DEFAULT, "__errno_location"),
   };
-  if (!alloc || !bind || !ticket || !prepare || !result.reap || !result.enter ||
-      !result.leave || !result.finish || !result.self || !result.errno_slot) {
+  if (!alloc || !bind || !discard || !ticket || !prepare || !result.reap ||
+      !result.enter || !result.leave || !result.finish || !result.self ||
+      !result.errno_slot) {
     return ENOSYS;
   }
 
@@ -54,7 +56,16 @@ int gw_borrowed_carrier_admit(struct gw_borrowed_carrier *carrier,
   result.size = stack_size;
   void *tp, *top;
   int error = alloc(result.storage, stack_size, &result.token, &tp, &top);
+  if (!error) {
+    result.tp = (uintptr_t)tp;
+    error = bind(physical, result.token, tid);
+    if (error && discard(result.token)) {
+      *carrier = result;
+      return EOWNERDEAD;
+    }
+  }
   if (error) {
+    result.token = NULL;
     if (munmap(result.storage, stack_size)) {
       *carrier = result;
       return EOWNERDEAD;
@@ -62,13 +73,9 @@ int gw_borrowed_carrier_admit(struct gw_borrowed_carrier *carrier,
     return error;
   }
 
-  result.tp = (uintptr_t)tp;
-  error = bind(physical, result.token, tid);
-  if (!error) {
-    result.ticket = ticket(result.token);
-    for (size_t i = 0; i < count && !error; ++i) {
-      error = prepare(physical, modules[i]);
-    }
+  result.ticket = ticket(result.token);
+  for (size_t i = 0; i < count && !error; ++i) {
+    error = prepare(physical, modules[i]);
   }
   *carrier = result;
   return error || !result.ticket || result.tp == physical ? EOWNERDEAD : 0;

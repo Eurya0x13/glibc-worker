@@ -235,7 +235,7 @@ domain_signal_masked:
 #endif
     mov x19, x0
 #ifdef GW_DOMAIN_CHAIN
-    cbz x0, .Ldispatch_signal
+    cbz x0, .Larm64_live_host
 #else
     cbz x0, .Lbad_signal
 #endif
@@ -249,15 +249,21 @@ domain_signal_masked:
     cbnz x0, .Ltail_guest
 .Lhost_tp:
 #endif
-    ldp x9, x18, [x19]
+    ldr x9, [x19]
     msr tpidr_el0, x9
     ldr x10, [sp, #16]
     cmp x9, x10
-    b.eq .Ldispatch_signal
-    ldr x9, [x19, #16]
+    b.eq .Larm64_live_host
+    /* Host SCS advances on nested calls. Keep the live pointer on Host
+     * entry and use the suspended Host pointer on a Guest interruption. */
+    ldr x9, [x19, #8]
+    ldr x18, [x9, #120]
     ldp x10, x11, [x9, #192]
     msr fpcr, x10
     msr fpsr, x11
+    b .Ldispatch_signal
+.Larm64_live_host:
+    ldr x18, [sp, #24]
 .Ldispatch_signal:
     ldp x0, x1, [sp, #32]
     ldr x2, [sp, #48]
@@ -285,6 +291,7 @@ domain_signal_masked:
     mov x16, x0
     ldp x0, x1, [sp, #32]
     ldr x2, [sp, #48]
+    ldr x18, [sp, #24]
     ldp x19, x30, [sp]
     add sp, sp, #80
     br x16

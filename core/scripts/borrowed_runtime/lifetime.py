@@ -5,7 +5,8 @@ def apply(src, replace, fragments, *, dynamic_keys, arm64):
     replace(
         "nptl/Versions",
         "__gw_trial_register;",
-        "__gw_trial_register; __gw_trial_ticket; __gw_trial_enter; "
+        "__gw_trial_register; __gw_trial_ticket; __gw_trial_discard; "
+        "__gw_trial_enter; "
         "__gw_trial_leave; __gw_trial_finish; __gw_trial_reap; "
         "__gw_trial_prepare_dso; __gw_trial_release_dso;",
     )
@@ -28,7 +29,8 @@ def apply(src, replace, fragments, *, dynamic_keys, arm64):
     )
     with (src / "nptl/gw-adopt.inc").open("a") as file:
         file.write("""
-extern struct { uintptr_t physical; uintptr_t logical; } __gw_trial_slots[2];
+#include <gw-carrier-slots.h>
+extern struct { uintptr_t physical; uintptr_t logical; } __gw_trial_slots[GW_TRIAL_CARRIER_SLOTS];
 extern void *__gw_trial_tp(void) attribute_hidden;
 """)
         registry = (fragments / "carrier-registry.inc").read_text()

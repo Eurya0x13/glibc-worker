@@ -15,6 +15,31 @@ UNWIND_IMAGE = "libguest_unwind.so"
 STDCXX_IMAGE = "libguest_stdcpp.so"
 STDCXX_SONAME = "libstdc++.so.6"
 SONAME = re.compile(r"(lib|ld-linux)[A-Za-z0-9_.+-]+\.so(\.[0-9]+)*")
+REGISTER_X18 = re.compile(r"\b(?:x18|w18)\b")
+INSTRUCTION = re.compile(r"^\s*[\da-f]+:\s+[\da-f]{8}\s+(.*)")
+FUNCTION = re.compile(r"^[\da-f]+ <([^>]+)>:$")
+
+
+def check_arm64_register(image, soname):
+    # Context primitives intentionally save/restore x18. The rtld descriptor
+    # resolver preserves it across its slow call, like its other GPRs.
+    explicit_context = {
+        "libc.so.6": {"getcontext", "setcontext", "swapcontext"},
+        "ld-linux-aarch64.so.1": {"_dl_tlsdesc_dynamic"},
+    }.get(soname, set())
+    assembly = subprocess.check_output(
+        ["aarch64-linux-gnu-objdump", "-d", image], text=True
+    )
+    function = ""
+    for line in assembly.splitlines():
+        if header := FUNCTION.match(line):
+            function = header[1]
+        if (
+            (instruction := INSTRUCTION.match(line))
+            and REGISTER_X18.search(instruction[1].split("//", 1)[0])
+            and function not in explicit_context
+        ):
+            raise ValueError(f"Android x18 used by {image.name}:{function}")
 
 
 def read_dependencies(image, machine, soname):
@@ -135,6 +160,8 @@ def package(
     dependencies = {}
     for image, (source, soname) in images.items():
         dependencies[image] = read_dependencies(source, machine, soname)
+        if borrowed and machine == 183:
+            check_arm64_register(source, soname)
         if soname in aliases:
             raise ValueError(f"Conflicting Guest SONAME: {soname}")
         aliases[soname] = image
@@ -154,6 +181,8 @@ def package(
             raise ValueError(
                 f"Missing Guest dispatcher dependencies: {sorted(missing)}"
             )
+        if machine == 183:
+            check_arm64_register(dispatch, "libguest_dispatch.so")
 
     stale_image = output / STDCXX_IMAGE
     if not stdcxx and stale_image.is_dir() and not stale_image.is_symlink():
@@ -180,6 +209,8 @@ def package(
             shutil.copytree(gconv, stage / "gconv")
             for path in sorted((stage / "gconv").rglob("*")):
                 if path.is_file():
+                    if borrowed and machine == 183 and path.suffix == ".so":
+                        check_arm64_register(path, path.name)
                     sha256[str(path.relative_to(stage))] = hashlib.sha256(
                         path.read_bytes()
                     ).hexdigest()

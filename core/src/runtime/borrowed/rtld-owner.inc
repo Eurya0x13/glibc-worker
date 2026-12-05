@@ -1,15 +1,17 @@
 /* Frozen-load phase: one GNU owner holds a live handle and excludes *all*
    carrier entries, signal callbacks and other dlopen/dlclose operations.
    Published phase: no loader or registry writers until all readers retire. */
+#include <gw-carrier-slots.h>
+
 extern struct {
   uintptr_t physical, logical;
-} __gw_trial_local_slots[2] attribute_hidden;
+} __gw_trial_local_slots[GW_TRIAL_CARRIER_SLOTS] attribute_hidden;
 
 static void *
 trial_logical_tp (uintptr_t physical)
 {
   if (physical != 0)
-    for (size_t i = 0; i < 2; i++)
+    for (size_t i = 0; i < GW_TRIAL_CARRIER_SLOTS; i++)
       if (atomic_load_acquire (&__gw_trial_local_slots[i].physical) == physical)
         return (void *) __gw_trial_local_slots[i].logical;
   return NULL;

@@ -50,6 +50,15 @@ Host code must register managed signals through the executable's exported
 entrypoints. Raw registration syscalls and function pointers obtained directly
 from a libc handle bypass this route.
 
+On ARM64, the first router entry restores the platform register `x18` before
+dispatch into Host code. When a signal interrupts Host, the router uses the
+interrupted register. When it interrupts Guest, the router uses the live Host
+continuation saved by the domain switch. Nested Guest signal executions select
+their own continuation, including its shadow call stack position. The kernel
+signal frame keeps the interrupted register for the return to Guest.
+The `arm64_platform_signal` CTest exercises the real router, including a
+Host handler that re-enters Guest and receives another Host signal.
+
 ## Synchronous Guest faults after ART startup
 
 For an Android app that has already started ART, link
@@ -80,6 +89,25 @@ predecessor while it starts. It needs no ROM profile or private ART offsets.
 This interface covers scoped synchronous faults and normal callback return.
 Guest asynchronous delivery, wait restart and cross-domain context transfer
 use separate paths.
+
+### ARM64 borrowed carriers that use x18
+
+For an already running ART process, the JNI SDK's `GW_HOST_BORROWED_X18`
+option installs an ARM64 kernel signal entry before the live ART and Host
+actions. The entry takes its predecessors from the current kernel actions.
+It restores the suspended Host `x18` before entering them and keeps the
+original `ucontext_t` for kernel return. The prefix masks delivery while
+selecting the Host continuation, then applies the predecessor's action mask
+and `SA_NODEFER` rule. A nested Host handler uses the live Host register.
+
+The launcher starts the guarded runtime after ART and HotSpot register
+their kernel actions and keeps those actions stable through shutdown. Updates
+to user handlers behind an unchanged ART action still use ART's registration
+interface. Code that directly re-registers kernel actions, or asks ART to
+reclaim the kernel entry with `EnsureFrontOfChain`, must wait until the
+guarded runtime has shut down. Linux exposes one process-wide disposition
+per signal. The SDK verifies its installed entries at startup, carrier
+admission and shutdown. See the [JNI SDK contract](../../../android-jni/docs/en/RUNTIME.md#arm64-guest-code-that-uses-x18).
 
 ## Launcher-owned JVM integration
 

@@ -42,6 +42,12 @@ target_link_libraries(native_host PRIVATE
 须通过主程序导出的入口注册受管信号。裸系统调用和从 libc 句柄直接取得的函数
 指针会绕过该路由。
 
+在 ARM64 上，路由器在进入 Host 处理代码前恢复平台寄存器 `x18`。信号打断 Host
+时使用当时的寄存器值，打断 Guest 时使用域切换保存的活动 Host 上下文。嵌套的
+Guest 信号执行会选择自己的 Host 上下文，包括影子调用栈的位置。内核信号帧
+保留被打断的寄存器值，供返回 Guest 时恢复。`arm64_platform_signal` CTest
+运行正式路由器，覆盖 Host 处理器重入 Guest 后再次收到 Host 信号的情况。
+
 ## ART 启动后的 Guest 同步故障
 
 Android 应用在 ART 启动后可链接 `glibc_worker::core`，通过
@@ -65,6 +71,20 @@ Android 应用在 ART 启动后可链接 `glibc_worker::core`，通过
 
 该接口覆盖指定作用域的同步故障和正常回调返回。Guest 异步投递、等待重启
 和跨域上下文切换使用各自的路径。
+
+### 使用 x18 的 ARM64 借用载体
+
+ART 已启动时，JNI SDK 的 `GW_HOST_BORROWED_X18` 选项会在当前 ART 和 Host
+处理器前安装 ARM64 内核信号入口。前序入口来自进程的实际内核处置。汇编在进入
+前序处理器之前恢复挂起时保存的 Host `x18`，并把原始 `ucontext_t` 留给内核返回。
+入口选择 Host 上下文时屏蔽投递，随后应用前序处理器的掩码和 `SA_NODEFER` 规则。
+Host 处理器发生嵌套投递时使用当时的 Host 寄存器值。
+
+启动器须在 ART 和 HotSpot 完成内核处置注册后启动该模式，并保持处置稳定到
+SDK 关闭。ART 外层入口保持不变时，仍可通过 ART 注册其内部用户处理器。直接更新
+内核处置，或调用 `EnsureFrontOfChain` 让 ART 重新认领内核入口，须等 SDK 关闭后再做。
+Linux 每个信号只有一份进程级处置。SDK 在启动、载体准入和关闭时核对其已安装的入口。
+参见 [JNI SDK 接入契约](../../../android-jni/docs/zh/RUNTIME.md#arm64-guest-使用-x18)。
 
 ## JVM 接入由启动器维护
 

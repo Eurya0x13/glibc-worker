@@ -46,7 +46,8 @@ int gw_borrowed_owner_start(const struct gw_borrowed_owner_config *,
 
 /* GNU-owner entrypoint. Compile the SDK's internal/borrowed-carrier-owner.c
  * with the GNU toolchain. Supply nonzero loader TLS module IDs and keep their
- * images mapped. EOWNERDEAD retains storage if publication cannot be undone. */
+ * images mapped. Capacity exhaustion returns ENOSPC with an empty lease.
+ * EOWNERDEAD retains storage when reclamation is uncertain. */
 int gw_borrowed_carrier_admit(struct gw_borrowed_carrier *, uintptr_t physical,
                               int tid, const size_t *modules, size_t count,
                               size_t stack_size);

@@ -1,5 +1,5 @@
-/* Cooperative call boundary only. No unwinding, signal delivery or migration
- * through this window is supported. Each suspended stack retains its frames.
+/* Cooperative call boundary. Each suspended stack retains its frames.
+ * The ARM64 borrowed-carrier signal entry uses the switch labels below.
  * TLS accesses and stack protectors must never be emitted in this routine. */
 #if defined(__x86_64__)
 .text
@@ -78,6 +78,9 @@ domain_swap:
     ldp x9, x10, [x1]
     msr tpidr_el0, x10
     mov sp, x9
+.global gw_domain_arm64_stack_moved
+.hidden gw_domain_arm64_stack_moved
+gw_domain_arm64_stack_moved:
     ldp x19, x20, [x1, #24]
     ldp x21, x22, [x1, #40]
     ldp x23, x24, [x1, #56]
@@ -92,6 +95,9 @@ domain_swap:
     ldp x9, x10, [x1, #192]
     msr fpcr, x9
     msr fpsr, x10
+.global gw_domain_arm64_platform_loaded
+.hidden gw_domain_arm64_platform_loaded
+gw_domain_arm64_platform_loaded:
     ldr x9, [x1, #16]
     br x9
 .Lresume:

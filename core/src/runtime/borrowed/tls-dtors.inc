@@ -2,6 +2,7 @@
  * The owner pins one known C++ DSO. Carrier metadata uses direct anonymous
  * mappings: GNU calloc/free and their untargeted IE TLS never run on bionic. */
 #include <errno.h>
+#include <gw-carrier-slots.h>
 #include <sys/mman.h>
 #include <sysdep.h>
 
@@ -12,7 +13,7 @@ extern void __gw_trial_poison(int) attribute_hidden;
 extern bool __gw_trial_dtor_allowed(int) attribute_hidden;
 static struct link_map *trial_dso;
 static void *trial_dso_symbol;
-static struct dtor_list *trial_dtors[2];
+static struct dtor_list *trial_dtors[GW_TRIAL_CARRIER_SLOTS];
 
 int __gw_trial_prepare_dso(void *symbol);
 int __gw_trial_prepare_dso(void *symbol) {

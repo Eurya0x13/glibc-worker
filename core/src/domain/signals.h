@@ -14,7 +14,10 @@ enum { DOMAIN_FIXTURE_CARRIERS = 8 };
 /* Published before Guest entry, kept until the signal sender has stopped.
  * Fixed fixture capacity, not a proposed production registry design. */
 struct signal_slot {
-  uintptr_t host_tp, host_x18;
+  uintptr_t host_tp;
+  /* Published by the carrier while delivery is masked. The pointer names
+   * either the command's Host continuation or the selected signal view. */
+  _Atomic(const struct domain *) host_resume;
   struct exchange *exchange;
   _Atomic long tid;
   _Atomic int signals, faults, failures;
@@ -30,7 +33,16 @@ struct signal_slot {
   uintptr_t host_stack_low, host_stack_high;
 };
 
-_Static_assert(offsetof(struct signal_slot, tid) == 24, "signal assembly ABI");
+_Static_assert(offsetof(struct signal_slot, host_tp) == 0,
+               "signal assembly ABI");
+_Static_assert(offsetof(struct signal_slot, host_resume) == 8,
+               "signal assembly ABI");
+_Static_assert(offsetof(struct signal_slot, exchange) == 16,
+               "signal assembly ABI");
+_Static_assert(offsetof(struct exchange, host) == 0, "signal assembly ABI");
+#if defined(__aarch64__)
+_Static_assert(offsetof(struct domain, saved[12]) == 120, "ARM64 saved x18");
+#endif
 
 extern struct signal_slot signal_slots[DOMAIN_FIXTURE_CARRIERS];
 void signal_install(void);

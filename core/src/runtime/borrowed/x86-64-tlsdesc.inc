@@ -2,16 +2,16 @@
 	pushq	%rcx
 	cfi_adjust_cfa_offset(8)
 	movq	%fs:0, %rcx
-	cmpq	__gw_trial_local_slots(%rip), %rcx
-	je	.Lgw_static_slot0
-	cmpq	__gw_trial_local_slots+16(%rip), %rcx
-	jne	.Lgw_static_done
-	addq	__gw_trial_local_slots+24(%rip), %rax
-	jmp	.Lgw_static_adjust
-.Lgw_static_slot0:
-	addq	__gw_trial_local_slots+8(%rip), %rax
-.Lgw_static_adjust:
+	.set .Lgw_static_offset, 0
+.rept GW_TRIAL_CARRIER_SLOTS
+	cmpq	__gw_trial_local_slots+.Lgw_static_offset(%rip), %rcx
+	jne	1f
+	addq	__gw_trial_local_slots+.Lgw_static_offset+8(%rip), %rax
 	subq	%rcx, %rax
+	jmp	.Lgw_static_done
+1:
+	.set .Lgw_static_offset, .Lgw_static_offset+16
+.endr
 .Lgw_static_done:
 	popq	%rcx
 	cfi_adjust_cfa_offset(-8)

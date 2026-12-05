@@ -1,0 +1,222 @@
+#define _GNU_SOURCE
+#include "borrowed-platform.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <sys/syscall.h>
+#include <ucontext.h>
+#include <unistd.h>
+
+#define HIDDEN __attribute__((visibility("hidden")))
+#define GW_SA_RESTORER 0x04000000UL
+#define SIGNAL_BIT(n) (UINT64_C(1) << ((n) - 1))
+#define UNMASKABLE (SIGNAL_BIT(SIGKILL) | SIGNAL_BIT(SIGSTOP))
+
+struct kernel_action {
+  uintptr_t entry, flags, restorer;
+  uint64_t mask;
+};
+
+struct platform_carrier {
+  _Atomic uintptr_t tp;
+  const struct domain *host;
+  struct gw_borrowed_host_stack stack;
+};
+
+_Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "signal carrier publication");
+_Static_assert(offsetof(ucontext_t, uc_sigmask) == 40, "kernel mask ABI");
+_Static_assert(offsetof(ucontext_t, uc_mcontext.sp) == 432, "ARM64 kernel SP");
+_Static_assert(offsetof(ucontext_t, uc_mcontext.pc) == 440, "ARM64 kernel PC");
+_Static_assert(sizeof(struct kernel_action) == 32, "kernel action ABI");
+_Static_assert(offsetof(struct kernel_action, mask) == 24, "kernel action ABI");
+_Static_assert(offsetof(struct domain, sp) == 0, "ARM64 saved SP");
+_Static_assert(offsetof(struct domain, saved[12]) == 120, "ARM64 saved x18");
+_Static_assert(offsetof(struct domain, saved[21]) == 192, "ARM64 saved FPCR");
+_Static_assert(offsetof(struct platform_carrier, host) == 8, "carrier ABI");
+_Static_assert(offsetof(struct platform_carrier, stack) == 16, "carrier ABI");
+_Static_assert(offsetof(struct platform_carrier, stack.alternate_low) == 32,
+               "carrier ABI");
+
+/* Immutable once a kernel signal can enter the wrapper. SDK mapping lifetime
+ * covers old signal frames even after the recorded actions are restored. */
+HIDDEN struct kernel_action gw_borrowed_platform_actions[65];
+HIDDEN struct platform_carrier gw_borrowed_platform_carrier;
+HIDDEN void gw_borrowed_platform_signal(int, void *, void *);
+
+static uint64_t installed;
+static int started, attempted;
+
+static int action(int number, const struct kernel_action *set,
+                  struct kernel_action *old) {
+  return syscall(SYS_rt_sigaction, number, set, old, sizeof(uint64_t)) ? errno
+                                                                       : 0;
+}
+
+static struct kernel_action wrapper(const struct kernel_action *saved) {
+  /* Mask the assembly prefix. It restores the predecessor's own handler mask
+   * before calling it. Keep the kernel's stack, restart and restorer flags.
+   * https://github.com/torvalds/linux/blob/v6.12/kernel/signal.c */
+  struct kernel_action next = *saved;
+  next.entry = (uintptr_t)gw_borrowed_platform_signal;
+  next.flags |= SA_SIGINFO;
+  next.mask = ~UNMASKABLE;
+  return next;
+}
+
+static int same_action(const struct kernel_action *a,
+                       const struct kernel_action *b) {
+  return a->entry == b->entry && a->flags == b->flags && a->mask == b->mask &&
+         (!(a->flags & GW_SA_RESTORER) || a->restorer == b->restorer);
+}
+
+HIDDEN int gw_borrowed_platform_restore(void) {
+  if (atomic_load_explicit(&gw_borrowed_platform_carrier.tp,
+                           memory_order_acquire)) {
+    return EBUSY;
+  }
+
+  int error = 0;
+  for (int number = 1; number <= 64; ++number) {
+    if (!(installed & SIGNAL_BIT(number))) {
+      continue;
+    }
+    struct kernel_action actual;
+    struct kernel_action saved = gw_borrowed_platform_actions[number];
+    struct kernel_action ours = wrapper(&saved);
+    if (action(number, NULL, &actual) || !same_action(&actual, &ours) ||
+        action(number, &saved, NULL) || action(number, NULL, &actual) ||
+        !same_action(&actual, &saved)) {
+      error = EIO;
+      continue;
+    }
+    installed &= ~SIGNAL_BIT(number);
+  }
+
+  started = 0;
+  return error;
+}
+
+HIDDEN int gw_borrowed_platform_verify(void) {
+  if (!started) {
+    return EINVAL;
+  }
+  for (int number = 1; number <= 64; ++number) {
+    struct kernel_action actual;
+    struct kernel_action expected = gw_borrowed_platform_actions[number];
+    if (installed & SIGNAL_BIT(number)) {
+      expected = wrapper(&expected);
+    }
+    int error = action(number, NULL, &actual);
+    if (error) {
+      return error;
+    }
+    if (!same_action(&actual, &expected)) {
+      fprintf(stderr,
+              "Borrowed carrier lost kernel signal %d "
+              "(entry changed: %d, flags changed: %d, mask changed: %d)\n",
+              number, actual.entry != expected.entry,
+              actual.flags != expected.flags, actual.mask != expected.mask);
+      return EOWNERDEAD;
+    }
+  }
+  return 0;
+}
+
+HIDDEN int gw_borrowed_platform_install(void) {
+  if (attempted) {
+    return EALREADY;
+  }
+
+  for (int number = 1; number <= 64; ++number) {
+    struct kernel_action *saved = &gw_borrowed_platform_actions[number];
+    int error = action(number, NULL, saved);
+    if (error || (saved->entry > 1 && (saved->flags & SA_RESETHAND))) {
+      return error ? error : ENOTSUP;
+    }
+  }
+
+  attempted = 1;
+  int error = 0;
+  for (int number = 1; number <= 64; ++number) {
+    const struct kernel_action *saved = &gw_borrowed_platform_actions[number];
+    if (saved->entry <= 1) {
+      continue;
+    }
+
+    struct kernel_action next = wrapper(saved);
+    error = action(number, &next, NULL);
+    if (error) {
+      break;
+    }
+    installed |= SIGNAL_BIT(number);
+  }
+  if (!error) {
+    started = 1;
+    error = gw_borrowed_platform_verify();
+  }
+  if (error && gw_borrowed_platform_restore()) {
+    return EIO;
+  }
+  return error;
+}
+
+HIDDEN int gw_borrowed_platform_stack(struct gw_borrowed_host_stack *stack) {
+  pthread_attr_t attributes;
+  int error = pthread_getattr_np(pthread_self(), &attributes);
+  if (error) {
+    return error;
+  }
+
+  void *low;
+  size_t size;
+  error = pthread_attr_getstack(&attributes, &low, &size);
+  pthread_attr_destroy(&attributes);
+  if (error) {
+    return error;
+  }
+  uintptr_t high = (uintptr_t)low + size;
+  uintptr_t here = (uintptr_t)&attributes;
+  if (here < (uintptr_t)low || here >= high) {
+    return ENOTSUP;
+  }
+
+  stack_t alternate;
+  if (sigaltstack(NULL, &alternate)) {
+    return errno;
+  }
+  *stack = (struct gw_borrowed_host_stack){.low = (uintptr_t)low, .high = high};
+  if (!(alternate.ss_flags & SS_DISABLE)) {
+    stack->alternate_low = (uintptr_t)alternate.ss_sp;
+    stack->alternate_high = stack->alternate_low + alternate.ss_size;
+  }
+  return 0;
+}
+
+HIDDEN void gw_borrowed_platform_swap(
+    struct domain *host, struct domain *guest,
+    const struct gw_borrowed_host_stack *stack) {
+  struct platform_carrier *carrier = &gw_borrowed_platform_carrier;
+  carrier->host = host;
+  carrier->stack = *stack;
+  atomic_store_explicit(&carrier->tp, (uintptr_t)__builtin_thread_pointer(),
+                        memory_order_release);
+
+  domain_swap(host, guest);
+
+  atomic_store_explicit(&carrier->tp, 0, memory_order_release);
+}
+
+HIDDEN int gw_borrowed_platform_signal_x18(uintptr_t *saved) {
+  struct platform_carrier *carrier = &gw_borrowed_platform_carrier;
+  uintptr_t tp = atomic_load_explicit(&carrier->tp, memory_order_acquire);
+  if (!saved || !tp || tp != (uintptr_t)__builtin_thread_pointer()) {
+    return ENOENT;
+  }
+
+  *saved = carrier->host->saved[12];
+  return 0;
+}

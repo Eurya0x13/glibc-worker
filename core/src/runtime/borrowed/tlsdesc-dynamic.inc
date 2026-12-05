@@ -5,10 +5,12 @@
 	add	x2, x2, :lo12:.Ltrial_slots
 	ldar	x3, [x2]
 	eor	x3, x3, x4
+.rept GW_TRIAL_CARRIER_SLOTS - 1
 	cbz	x3, .Ltrial_dynamic
 	add	x2, x2, #16
 	ldar	x3, [x2]
 	eor	x3, x3, x4
+.endr
 	cbz	x3, .Ltrial_dynamic
 	ldr	x0, [x4, TCBHEAD_DTV]
 	b	.Ltrial_dtventry
