@@ -132,12 +132,6 @@ static void reference_result(struct jni_callback *call, jobject value,
     return;
   }
 
-#if GW_ENTRY_LOCAL_REFERENCES
-  if (kind == H_LOCAL && call->context->entry_ref) {
-    fh_note_entry_local(call->context);
-  }
-#endif
-
   own_result(call, (struct rpc_result){
                        .discard = discard, .token = token, .value = value});
   call->request->result.l = token;

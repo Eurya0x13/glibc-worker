@@ -40,7 +40,7 @@ static void zero_native_result(const struct binding *binding, void *result) {
 static void pack_native_arguments(struct host_context *c,
                                   const struct binding *b, void **values,
                                   jvalue *args,
-                                  struct entry_local_ref *entry_ref) {
+                                  struct entry_local_frame *entry_ref) {
   int slots[FB_ARGS + 1];
   int count = 0;
   args[0].l = *(jobject *)values[1];
@@ -83,12 +83,17 @@ static void pack_native_arguments(struct host_context *c,
     }
   }
 
+#if GW_ENTRY_LOCAL_REFERENCES
+  if (count && entry_ref &&
+      fh_add_entry_refs(c, entry_ref, args, slots, count)) {
+    return;
+  }
+#else
+  (void)entry_ref;
+#endif
+
   if (count == 1) {
     jvalue *arg = &args[slots[0]];
-    if (GW_ENTRY_LOCAL_REFERENCES && entry_ref) {
-      arg->l = fh_add_entry_ref(c, arg->l, entry_ref);
-      return;
-    }
     arg->l = fh_add_ref(c, arg->l, H_LOCAL);
   } else if (count > 1) {
     fh_add_local_args(c, args, slots, count);
@@ -173,7 +178,7 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
      frame. */
   jvalue a[FB_ARGS + 2] = {{0}};
 #if GW_ENTRY_LOCAL_REFERENCES
-  struct entry_local_ref entry_ref;
+  struct entry_local_frame entry_ref;
   pack_native_arguments(c, b, values, a, b->entry_local ? &entry_ref : NULL);
 #else
   pack_native_arguments(c, b, values, a, NULL);

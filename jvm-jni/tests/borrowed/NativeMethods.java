@@ -11,6 +11,9 @@ public final class NativeMethods {
   private native int reenterWithReference(int depth);
   private native boolean deleteEntryReference();
   private native boolean retainThroughLocalFrame();
+  private native Object roundtripCallbackLocals();
+  private native int reenterWithArguments(Object kept, Object erased, Object absent, int depth);
+  private native Object returnEntryArgument(Object kept, Object absent);
 
   public static int checkRegistered() {
     return registered("abcd");
@@ -18,6 +21,10 @@ public final class NativeMethods {
 
   private int referenceCallback(int depth) {
     return reenterWithReference(depth);
+  }
+
+  private int argumentCallback(Object kept, Object erased, int depth) {
+    return reenterWithArguments(kept, erased, null, depth);
   }
 
   private void expectStaleReference() {
@@ -50,6 +57,20 @@ public final class NativeMethods {
     if (reenterWithReference(2) != 3) {
       throw new AssertionError("JNI did not recover after rejecting a stale reference");
     }
+    Object kept = new Object();
+    Object erased = new Object();
+    if (reenterWithArguments(kept, erased, null, 6) != 7) {
+      throw new AssertionError("Nested multi-argument JNI reference lifetime changed");
+    }
+    expectStaleReference();
+    if (returnEntryArgument(kept, null) != kept) {
+      throw new AssertionError("An incoming local could not be returned to Java");
+    }
+    expectStaleReference();
+    if (roundtripCallbackLocals() != this) {
+      throw new AssertionError("A callback local could not be promoted and returned");
+    }
+    expectStaleReference();
   }
 
   public static long exercise(String image, boolean absolute, long tp, int tid) {

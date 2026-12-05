@@ -25,11 +25,19 @@ int full_host_shutdown(void);
 /* Internal Host-only state. Never included by the GNU Guest. */
 enum { H_LOCAL = 1, H_GLOBAL, H_WEAK, H_METHOD, H_FIELD };
 
+/* Callback results spill to the shared store when these slots are occupied. */
+#define GW_ENTRY_CALLBACK_REFS 4
+
 /* Stored in the native entry's Host frame and owned by its calling carrier. */
-struct entry_local_ref {
-  struct entry_local_ref *previous;
-  jobject token, reference;
+struct entry_local_frame {
+  struct entry_local_frame *previous;
+  uint64_t first_epoch;
+  unsigned count, live;
   int level, has_table_refs;
+  unsigned callback_live;
+  uint64_t callback_epochs[GW_ENTRY_CALLBACK_REFS];
+  int callback_levels[GW_ENTRY_CALLBACK_REFS];
+  jobject references[FB_ARGS + 1 + GW_ENTRY_CALLBACK_REFS];
 };
 
 struct host_context {
@@ -37,7 +45,7 @@ struct host_context {
   int id, depth, local_depth, critical, command_error, marshal_error, emergency;
   uint64_t module;
 #if GW_ENTRY_LOCAL_REFERENCES
-  struct entry_local_ref *entry_ref;
+  struct entry_local_frame *entry_ref;
 #endif
   char diagnostic[512];
 };
@@ -63,10 +71,9 @@ extern __thread struct host_context *gw_host_current;
 extern jclass gw_host_helper_class;
 extern jmethodID gw_host_describe_method, gw_host_declaring_method;
 jobject fh_add_ref(struct host_context *, jobject, int);
-jobject fh_add_entry_ref(struct host_context *, jobject,
-                         struct entry_local_ref *);
 #if GW_ENTRY_LOCAL_REFERENCES
-void fh_note_entry_local(struct host_context *);
+int fh_add_entry_refs(struct host_context *, struct entry_local_frame *,
+                      jvalue *, const int *slots, int count);
 #endif
 void fh_add_local_args(struct host_context *, jvalue *, const int *slots,
                        int count);
