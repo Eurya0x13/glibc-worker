@@ -62,7 +62,13 @@ struct binding {
 #if GW_ENTRY_LOCAL_REFERENCES
   int entry_local;
 #endif
+#if defined(__ANDROID__) && defined(__aarch64__)
+  /* Entry and exit write this counter on every call. Keep those writes off
+     the cache lines the other carriers read to marshal calls. */
+  _Alignas(64) _Atomic int active;
+#else
   _Atomic int active;
+#endif
 };
 extern struct full_bridge *gw_host_bridge;
 extern JavaVM *gw_host_vm;
