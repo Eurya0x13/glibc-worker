@@ -122,7 +122,7 @@ static void use_string(JNIEnv *env, jstring string, int resource,
 // clang-format on
 
 static void use_resource(JNIEnv *env, jclass cls, jobject object, int resource,
-                         jboolean *copy) {
+                         int target, jboolean *copy) {
   switch (resource) {
     case SDK_LOCAL_REF:
     case SDK_GLOBAL_REF:
@@ -175,9 +175,13 @@ static void use_resource(JNIEnv *env, jclass cls, jobject object, int resource,
       assert((*env)->MonitorEnter(env, object) == JNI_OK);
       assert((*env)->MonitorExit(env, object) == JNI_OK);
       break;
-    case SDK_METHOD_ID:
-      assert((*env)->GetStaticMethodID(env, cls, "reply", "(I)I"));
+    case SDK_METHOD_ID: {
+      /* Each plan needs its own reflection locals. A cached ID owns none. */
+      const char *name =
+          target == SDK_JNI_NESTED ? "guestRecoveryReply" : "hostRecoveryReply";
+      assert((*env)->GetStaticMethodID(env, cls, name, "(I)I"));
       break;
+    }
     case SDK_FIELD_ID:
       assert((*env)->GetStaticFieldID(env, cls, "recoveryField", "I"));
       break;
@@ -238,7 +242,7 @@ JNIEXPORT jint JNICALL sdk_jni_recovery(JNIEnv *env, jclass cls, jint target,
   if (target == SDK_JNI_NORMAL || target == SDK_JNI_NESTED ||
       target == SDK_JNI_TO_HOST) {
     witness->armed = 1;
-    use_resource(env, cls, object, resource, &witness->copy);
+    use_resource(env, cls, object, resource, target, &witness->copy);
     witness->armed = 0;
     return target == SDK_JNI_NORMAL ? 73 : -2;
   }
@@ -256,7 +260,7 @@ JNIEXPORT jint JNICALL sdk_jni_recovery(JNIEnv *env, jclass cls, jint target,
     int value = sigsetjmp(jump_target, 1);
     if (!value) {
       witness->armed = 1;
-      use_resource(env, cls, object, resource, &witness->copy);
+      use_resource(env, cls, object, resource, target, &witness->copy);
       return -3;
     }
     assert(value == 37);
@@ -268,7 +272,7 @@ JNIEXPORT jint JNICALL sdk_jni_recovery(JNIEnv *env, jclass cls, jint target,
     if (!entered) {
       entered = 1;
       witness->armed = 1;
-      use_resource(env, cls, object, resource, &witness->copy);
+      use_resource(env, cls, object, resource, target, &witness->copy);
       return -4;
     }
   }

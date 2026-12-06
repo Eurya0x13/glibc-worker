@@ -32,6 +32,14 @@ public final class SdkProbe {
     return value + 9;
   }
 
+  static int hostRecoveryReply(int value) {
+    return value;
+  }
+
+  static int guestRecoveryReply(int value) {
+    return value;
+  }
+
   static int observeAdoptedSignal(ByteBuffer shared) {
     shared.order(ByteOrder.nativeOrder()).putInt(0, 1);
     long end = System.nanoTime() + 5_000_000_000L;
