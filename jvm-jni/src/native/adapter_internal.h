@@ -33,23 +33,17 @@ _Static_assert(GW_JVM_CLASSLOADER_8 == 1 && GW_JVM_CLASSLOADER_10 == 2 &&
                    GW_JVM_NATIVE_LIBRARIES_19 == 6,
                "JVM loader family Zig ABI");
 
-/* Resolved state for one slot: the pinned owner class, the replacement
- * entry used for registration and the original entry used for rollback. */
+/* A pinned owner reference and the original entry for one hook recipe. */
 struct gw_jvm_hook {
   jclass owner;
-  JNINativeMethod replacement, original;
+  void *original;
 };
 
-/* Process-wide singleton. `lock` serializes profile updates against
- * install/restore; it cannot pause other VM threads. `installed` doubles as
- * the failed-rollback latch: it stays set so state the live proxies use is
- * never released. */
-struct gw_jvm_adapter {
-  pthread_mutex_t lock;
-  int installed;
+/* Published by the Zig lifecycle after every prerequisite has resolved.
+ * The VM must quiesce callers around install/restore. */
+struct gw_jvm_runtime {
   const struct gw_jvm_shape *shape;
   const struct gw_loader_api_v1 *backend;
-  void *libjava;
   jclass helper;
   /* Field ids on shape->implementation; loaded stays NULL without the flag. */
   jfieldID handle, version, from, loaded;
@@ -58,15 +52,19 @@ struct gw_jvm_adapter {
   jmethodID encode_path, load_error;
   struct gw_jvm_hook hooks[3];
 };
-extern struct gw_jvm_adapter gw_jvm;
+
+struct gw_jvm_image_identity {
+  uint64_t device, inode;
+};
+
+_Static_assert(sizeof(struct gw_jvm_runtime) == 152 &&
+                   offsetof(struct gw_jvm_runtime, hooks) == 104 &&
+                   sizeof(struct gw_jvm_hook) == 16,
+               "JVM runtime state Zig ABI");
 
 #pragma GCC visibility push(hidden)
-/* NULL for an unknown family. */
-const struct gw_jvm_shape *gw_jvm_shape(uint32_t family);
-/* Read under the adapter lock. Zig copies a reviewed replacement and owns
- * its storage. The configured default comes from the build profile header. */
+extern struct gw_jvm_runtime gw_jvm;
 extern const struct gw_jvm_profile_v2 gw_jvm_default_profile;
-const struct gw_jvm_profile_v2 *gw_jvm_profile_current(void);
 
 enum gw_jvm_profile_update_result {
   GW_JVM_PROFILE_STORED,
@@ -75,9 +73,52 @@ enum gw_jvm_profile_update_result {
 };
 enum gw_jvm_profile_update_result gw_jvm_profile_update(
     const struct gw_jvm_profile_v2 *);
-/* Locks the adapter and reports whether it is installed. */
-int gw_jvm_profile_lock(void);
-void gw_jvm_profile_unlock(void);
+
+enum gw_jvm_lifecycle_status {
+  GW_JVM_LIFECYCLE_READY,
+  GW_JVM_LIFECYCLE_NO_TARGET,
+  GW_JVM_LIFECYCLE_PATH_LIMIT,
+  GW_JVM_LIFECYCLE_BUSY,
+  GW_JVM_LIFECYCLE_HELPERS,
+  GW_JVM_LIFECYCLE_LIBJAVA_DIGEST,
+  GW_JVM_LIFECYCLE_NOT_RESIDENT,
+  GW_JVM_LIFECYCLE_WRONG_VM,
+  GW_JVM_LIFECYCLE_HOOKS,
+  GW_JVM_LIFECYCLE_ROLLED_BACK,
+  GW_JVM_LIFECYCLE_RETAINED,
+  GW_JVM_LIFECYCLE_NO_ENV,
+  GW_JVM_LIFECYCLE_RESTORE_FAILED,
+};
+enum gw_jvm_lifecycle_status gw_jvm_install(JNIEnv *, const char *,
+                                            const char *);
+enum gw_jvm_lifecycle_status gw_jvm_restore(JNIEnv *);
+
+void gw_jvm_lock(void);
+void gw_jvm_unlock(void);
+const struct gw_loader_api_v1 *gw_jvm_query_backend(void);
+void *gw_jvm_pin_resident(const char *path);
+void gw_jvm_unpin_resident(void *image);
+const char *gw_jvm_selected_vm_image(JNIEnv *, void *libjava);
+int gw_jvm_identify_image(const char *, struct gw_jvm_image_identity *);
+void *gw_jvm_original(void *, const char *,
+                      const struct gw_jvm_image_identity *);
+
+jclass gw_jvm_get_class(JNIEnv *, const char *);
+jclass gw_jvm_pin_class(JNIEnv *, const char *);
+void gw_jvm_drop_local_class(JNIEnv *, jclass);
+void gw_jvm_drop_global_class(JNIEnv *, jclass);
+jfieldID gw_jvm_field(JNIEnv *, jclass, const char *, const char *);
+jmethodID gw_jvm_method(JNIEnv *, jclass, const char *, const char *, int);
+int gw_jvm_check_digest(JNIEnv *, jclass, jmethodID, const char *,
+                        const char *);
+int gw_jvm_register_hook(JNIEnv *, jclass, const struct gw_jvm_hook_shape *,
+                         void *entry);
+jthrowable gw_jvm_capture_exception(JNIEnv *);
+int gw_jvm_has_exception(JNIEnv *);
+void gw_jvm_clear_exception(JNIEnv *);
+void gw_jvm_rethrow(JNIEnv *, jthrowable);
+void gw_jvm_log_installed(const struct gw_jvm_profile_v2 *);
+void gw_jvm_log_restore(int rollback, int restored);
 #pragma GCC visibility pop
 
 /* Raises UnsatisfiedLinkError unless an exception is already pending. */

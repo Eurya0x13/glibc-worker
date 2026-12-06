@@ -111,7 +111,7 @@ def build_tests(output, jdk):
     ]
     sources = [
         PROJECT / "src/native" / (name + ".c")
-        for name in ("adapter", "calls", "proxies")
+        for name in ("adapter", "calls", "proxies", "vm_abi")
     ]
     sources += [
         ROOT / "bionic-dlopen/src/loader.c",

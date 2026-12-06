@@ -48,6 +48,11 @@ Install resolves helpers, validates libjava, confirms resident image/target VM o
 
 Set-profile/install/restore require no concurrent loading/unloading/calls. The mutex protects configuration transactions, not other VM threads. Close Guest modules and stop calls before restore; release bridge only afterward. Public Host shutdown follows this order.
 
+Zig owns the pinned image and the JNI global references used by the
+installed hooks. Restoration attempts every original entry and preserves
+the first pending exception. After an incomplete explicit restore, the
+adapter retains the image and references so the Host can retry restoration.
+
 The GNU branch delegates JNI_OnLoad/OnUnload completely to the backend. The original VM path must not repeat lifecycle calls or pass logical Guest handles to JVM_UnloadLibrary. Ordinary bionic libraries retain original handling; the VM still owns ClassLoader context/path checks/ownership.
 
 throwExceptionIfFail governs loading-failure policy only; OnLoad rejection, version errors and existing exceptions remain failures. Builtins and legacy non-JNI loads use original functions.

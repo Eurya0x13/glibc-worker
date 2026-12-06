@@ -164,7 +164,8 @@ same outputs when measuring a performance change.
     coordination.
 - [ ] **jvm-jni.**
   - [x] Move reviewed profile and loader-family data to Zig.
-  - [ ] Migrate the remaining adapter state around the VM calling ABI.
+  - [x] Move installation, residency, and hook restoration to Zig.
+  - [ ] Migrate per-call loading and lookup decisions behind the VM ABI.
 - [ ] Validate each replaced entry point and remove its superseded C
   implementation. Verify Linux and both Android SDK targets, with
   runtime tests on ARM64 and x86_64 Android for changed platform paths.

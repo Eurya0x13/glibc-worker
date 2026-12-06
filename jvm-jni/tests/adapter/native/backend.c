@@ -16,6 +16,7 @@ static const struct gw_jni_vm_adapter_v1 *adapter;
 static _Atomic int loads, closes, rejected, lookups;
 static const struct gw_dlopen_api_v1 *base;
 static unsigned fail_registrations, registration_count;
+static int throw_on_registration;
 static int wrong_vm;
 static JavaVM shadow_vm;
 static jint (*register_original)(JNIEnv *, jclass, const JNINativeMethod *,
@@ -33,18 +34,34 @@ static jint register_fault(JNIEnv *env, jclass owner,
   unsigned call = registration_count++;
 
   if (call < 32 && (fail_registrations & (1u << call))) {
+    if (throw_on_registration) {
+      jclass failure =
+          (*env)->FindClass(env, "java/lang/IllegalStateException");
+      if (failure) {
+        char message[48];
+        snprintf(message, sizeof message, "registration failure at %u", call);
+        (*env)->ThrowNew(env, failure, message);
+        (*env)->DeleteLocalRef(env, failure);
+      }
+    }
     return JNI_ERR;
   }
 
   return register_original(env, owner, methods, count);
 }
 
+static int run_adapter(JNIEnv *env, const char *file,
+                       struct gw_loader_error *error) {
+  return file ? adapter->install(env, NULL, file, error)
+              : adapter->restore(env, error);
+}
+
 /* Test-only injection on this VM thread. Keep the real JNIEnv address and all
- * CheckJNI functions; replace only RegisterNatives until install returns. */
-static int install_with_fault(JNIEnv *env, const char *file,
-                              struct gw_loader_error *error) {
+ * CheckJNI functions; replace only RegisterNatives during one operation. */
+static int run_with_fault(JNIEnv *env, const char *file,
+                          struct gw_loader_error *error) {
   if (!fail_registrations && !wrong_vm) {
-    return adapter->install(env, NULL, file, error);
+    return run_adapter(env, file, error);
   }
 
   const struct JNINativeInterface_ *original = *env;
@@ -83,11 +100,12 @@ static int install_with_fault(JNIEnv *env, const char *file,
   registration_count = 0;
   *env = table;
 
-  int rc = adapter->install(env, NULL, file, error);
+  int rc = run_adapter(env, file, error);
 
   *env = original;
   free(table);
   fail_registrations = 0;
+  throw_on_registration = 0;
   return rc;
 }
 
@@ -263,7 +281,7 @@ JNIEXPORT jint JNICALL Java_AdapterTest_installProfile(JNIEnv *env, jclass cls,
     return GW_ERROR;
   }
 
-  rc = install_with_fault(env, file, &error);
+  rc = run_with_fault(env, file, &error);
   snprintf(last_error, sizeof last_error, "%s", error.message);
   (*env)->ReleaseStringUTFChars(env, path, file);
   return rc;
@@ -289,7 +307,9 @@ JNIEXPORT jint JNICALL Java_AdapterTest_oldProfile(JNIEnv *env, jclass cls) {
 JNIEXPORT jint JNICALL Java_AdapterTest_restore(JNIEnv *env, jclass cls) {
   (void)cls;
   struct gw_loader_error error = {0};
-  return adapter->restore(env, &error);
+  int rc = run_with_fault(env, NULL, &error);
+  snprintf(last_error, sizeof last_error, "%s", error.message);
+  return rc;
 }
 
 JNIEXPORT jint JNICALL
@@ -311,6 +331,14 @@ JNIEXPORT void JNICALL Java_AdapterTest_faults(JNIEnv *env, jclass cls,
   fail_registrations = (unsigned)mask;
 }
 
+JNIEXPORT void JNICALL Java_AdapterTest_throwingFaults(JNIEnv *env, jclass cls,
+                                                       jint mask) {
+  (void)env;
+  (void)cls;
+  fail_registrations = (unsigned)mask;
+  throw_on_registration = 1;
+}
+
 JNIEXPORT jstring JNICALL Java_AdapterTest_error(JNIEnv *env, jclass cls) {
   (void)cls;
   return (*env)->NewStringUTF(env, last_error);
@@ -318,11 +346,12 @@ JNIEXPORT jstring JNICALL Java_AdapterTest_error(JNIEnv *env, jclass cls) {
 
 JNIEXPORT jintArray JNICALL Java_AdapterTest_metrics(JNIEnv *env, jclass cls) {
   (void)cls;
-  jint values[] = {loads, closes, rejected, lookups};
-  jintArray out = (*env)->NewIntArray(env, 4);
+  jint values[] = {loads, closes, rejected, lookups, (jint)registration_count};
+  jsize count = sizeof values / sizeof values[0];
+  jintArray out = (*env)->NewIntArray(env, count);
 
   if (out) {
-    (*env)->SetIntArrayRegion(env, out, 0, 4, values);
+    (*env)->SetIntArrayRegion(env, out, 0, count, values);
   }
 
   return out;

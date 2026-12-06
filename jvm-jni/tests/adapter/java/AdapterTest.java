@@ -18,6 +18,7 @@ public final class AdapterTest {
   static native int[] metrics();
   static native int stop();
   static native void faults(int mask);
+  static native void throwingFaults(int mask);
   static native String error();
   static final Map<String, Boolean> checks = new LinkedHashMap<>();
 
@@ -181,6 +182,17 @@ public final class AdapterTest {
     check("two_loads_two_unloads", metrics[0] == 2 && metrics[1] == 2);
     check("rejection_rollback", metrics[2] == 1);
     check("descriptor_lookup", metrics[3] >= 6);
+
+    throwingFaults((1 << 0) | (1 << 2));
+    boolean firstFailure = false;
+    try {
+      restore();
+    } catch (IllegalStateException expected) {
+      firstFailure = expected.getMessage().equals("registration failure at 0");
+    }
+    check("restore_keeps_first_exception", firstFailure);
+    check("restore_attempts_all_slots", metrics()[4] == 3);
+    check("restore_failure_freezes_profile", install(args[1], args[2], family) == -1);
     check("restored", restore() == 1);
     check("stop", stop() == 1);
     URLClassLoader ordinary = loader(args[4]);

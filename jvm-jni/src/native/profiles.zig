@@ -11,7 +11,7 @@ const Header = extern struct {
     struct_size: u32,
 };
 
-const Profile = extern struct {
+pub const Profile = extern struct {
     header: Header,
     family: u32,
     name: [128]u8,
@@ -23,8 +23,9 @@ const Update = enum(c_int) { stored, invalid, installed };
 const ReviewError = error{ InvalidHeader, UnknownFamily, InvalidName, InvalidDigest };
 
 extern const gw_jvm_default_profile: Profile;
-extern fn gw_jvm_profile_lock() c_int;
-extern fn gw_jvm_profile_unlock() void;
+extern fn gw_jvm_lock() void;
+extern fn gw_jvm_unlock() void;
+extern fn gw_jvm_has_hooks() c_int;
 
 var replacement: ?Profile = null;
 
@@ -57,9 +58,9 @@ fn review(header: *const Header) ReviewError!Profile {
 pub fn update(input: ?*const Header) callconv(.c) Update {
     const reviewed = review(input orelse return .invalid) catch return .invalid;
 
-    const installed = gw_jvm_profile_lock();
-    defer gw_jvm_profile_unlock();
-    if (installed != 0) return .installed;
+    gw_jvm_lock();
+    defer gw_jvm_unlock();
+    if (gw_jvm_has_hooks() != 0) return .installed;
 
     replacement = reviewed;
     return .stored;

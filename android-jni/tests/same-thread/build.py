@@ -198,7 +198,7 @@ if args.system_load:
         jvm / "system-load.c",
         *[
             root / "jvm-jni/src/native" / (n + ".c")
-            for n in ("adapter", "calls", "proxies")
+            for n in ("adapter", "calls", "proxies", "vm_abi")
         ],
     ]
     subprocess.run(

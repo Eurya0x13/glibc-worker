@@ -8,7 +8,7 @@
  * GW_ERROR both skip it; the backend owns the outcome, including JNI_OnLoad. */
 /* The saved libjava export for hook slot i; slots are the same in every
  * family: 0 = load, 1 = unload, 2 = find. */
-#define ORIGINAL(i, type) ((type)gw_jvm.hooks[i].original.fnPtr)
+#define ORIGINAL(i, type) ((type)gw_jvm.hooks[i].original)
 
 typedef void (*load8_fn)(JNIEnv *, jobject, jstring, jboolean);
 typedef jboolean (*load10_fn)(JNIEnv *, jobject, jstring, jboolean);

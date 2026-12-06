@@ -52,6 +52,10 @@ install 分为辅助类解析、libjava 散列校验、已驻留映像/目标 VM
 
 设置 profile、install 和 restore 均须在没有并发装卸载及调用的状态下进行。互斥锁保护配置事务，不替调用方暂停 VM 的其他线程。restore 前关闭所有 Guest 模块并停止调用，恢复后才可释放桥；公共 Host shutdown 已遵循这个顺序。
 
+Zig 持有已安装钩子依赖的驻留映像和 JNI 全局引用。恢复会尝试写回每个原始入口，
+并保留第一个待处理异常。显式恢复未完成时，适配器继续持有映像和引用，
+供 Host 重试恢复。
+
 GNU 分支整体委托给后端处理 JNI_OnLoad/OnUnload；原 VM 路径不得再重复调用生命周期函数，或把 Guest 逻辑句柄交给 JVM_UnloadLibrary。普通 bionic 库继续走原加载规则。ClassLoader 上下文、路径检查与所有权仍由目标 VM 管理。
 
 带 throwExceptionIfFail 的接口只把该标志用于装载失败策略；JNI_OnLoad 拒绝、版本错误和已有 Java 异常仍保留失败语义。builtin 及旧接口中的非 JNI 装载继续调用原函数。

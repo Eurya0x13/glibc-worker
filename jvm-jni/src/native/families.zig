@@ -20,9 +20,9 @@ extern fn gw_jvm_proxy_find15(JniPointer, JniPointer, JniPointer, JniPointer) JL
 extern fn gw_jvm_proxy_find19(JniPointer, JniPointer, JLong, JniPointer) JLong;
 
 const Name = [:0]const u8;
-const Receiver = enum(c_int) { instance, static };
+pub const Receiver = enum(c_int) { instance, static };
 
-const Hook = extern struct {
+pub const Hook = extern struct {
     owner: [*:0]const u8,
     name: [*:0]const u8,
     descriptor: [*:0]const u8,
@@ -31,7 +31,7 @@ const Hook = extern struct {
     proxy: *const anyopaque,
 };
 
-const Shape = extern struct {
+pub const Shape = extern struct {
     implementation: [*:0]const u8,
     has_loaded_field: c_int,
     hooks: [3]Hook,
@@ -93,7 +93,7 @@ pub const Family = enum(u32) {
         return std.enums.fromInt(Family, code);
     }
 
-    fn shape(self: Family) *const Shape {
+    pub fn shape(self: Family) *const Shape {
         return switch (self) {
             .classloader_8 => &comptime recipe(
                 classloader.class,
@@ -140,10 +140,6 @@ pub const Family = enum(u32) {
         };
     }
 };
-
-pub fn lookup(code: u32) callconv(.c) ?*const Shape {
-    return (Family.fromCode(code) orelse return null).shape();
-}
 
 comptime {
     if (@sizeOf(Hook) != 48 or @sizeOf(Shape) != 160 or @offsetOf(Shape, "hooks") != 16)
