@@ -13,6 +13,7 @@
 #include "jni_vm_adapter.h"
 #include "image_policy.h"
 #include "host_bridge.h"
+#include "bootstrap_wire.h"
 #ifdef GW_DOMAIN_NONLOCAL
 #include "nonlocal.h"
 #endif
@@ -20,8 +21,6 @@
 struct full_bridge *gw_host_bridge;
 JavaVM *gw_host_vm;
 jint gw_host_jni_version;
-static struct shared *jni_shared;
-static _Atomic int jni_accepted;
 __thread struct host_context *gw_host_current;
 static _Atomic int lifecycle = GW_HOST_NEW;
 static pthread_t lifecycle_owner;
@@ -88,41 +87,6 @@ static struct gw_image_policy image_policy;
 static int use_vm_adapter;
 static const struct gw_jni_vm_adapter_v1 *vm_adapter;
 
-/* Publish the negotiated JNI version into the idle bootstrap call before
-   the Guest handshake; below 1.6 the bridge refuses to start. */
-static int jni_prepare(struct shared *shared, JNIEnv *env) {
-  gw_host_jni_version = gw_jni_negotiate((*env)->GetVersion(env));
-  if (gw_host_jni_version < JNI_VERSION_1_6) {
-    return JNI_ERR;
-  }
-
-  jni_shared = shared;
-  struct fb_call *hello = &fb_context_at(gw_host_bridge, 0)->call[0];
-  hello->args[10].j = FB_JNI_HELLO;
-  hello->args[11].i = gw_host_jni_version;
-  fb_loader_offer(hello);
-  return JNI_OK;
-}
-
-/* One-way latch: loader activation requires the Guest's FB_JNI_ACK, proving
-   both sides linked the same shared-structure ABI. */
-static int jni_accept(void) {
-  if (atomic_load_explicit(&jni_accepted, memory_order_acquire)) {
-    return JNI_OK;
-  }
-
-  if (!gw_host_bridge || !jni_shared ||
-      atomic_load_explicit(&jni_shared->phase, memory_order_acquire) != 2 ||
-      fb_context_at(gw_host_bridge, 0)->call[0].args[12].j != FB_JNI_ACK) {
-    fprintf(stderr,
-            "JNI_CAPABILITIES_MISMATCH Guest acknowledgement required\n");
-    return JNI_ERR;
-  }
-
-  atomic_store_explicit(&jni_accepted, 1, memory_order_release);
-  return JNI_OK;
-}
-
 /* Registration is pre-start only: once the bridge exists the adapter is
    frozen, and a different adapter may never replace a registered one. */
 int gw_jni_register_vm_adapter(const struct gw_jni_vm_adapter_v1 *adapter) {
@@ -140,10 +104,6 @@ int gw_jni_register_vm_adapter(const struct gw_jni_vm_adapter_v1 *adapter) {
   vm_adapter = adapter;
   return GW_OK;
 }
-#if GW_FUTEX_WAKE_FILTER
-static struct shared *wake_filter_shared;
-static _Atomic int wake_filter_accepted;
-#endif
 #if GW_RPC_PROFILE
 _Thread_local struct gw_rpc_row *gw_rpc_current
     __attribute__((visibility("hidden")));
@@ -152,7 +112,6 @@ _Thread_local struct gw_rpc_scope *gw_rpc_scope_current
 /* The extra Host row belongs solely to its controller, not context zero. */
 static struct gw_rpc_row controller_metrics;
 static _Atomic(uintptr_t) guest_metrics;
-static struct shared *metrics_shared;
 static struct gw_rpc_stage_cost host_clock_floor;
 static const struct gw_rpc_stage_cost *guest_clock_floor;
 
@@ -317,8 +276,7 @@ int gw_rpc_breakdown_snapshot(struct gw_rpc_breakdown *out, size_t size) {
   return 0;
 }
 
-static void metrics_prepare(struct shared *shared) {
-  metrics_shared = shared;
+static void metrics_prepare(void) {
   gw_rpc_calibrate(&host_clock_floor);
   struct host_slot *owner = host_slot(0, 1);
   if (!owner) {
@@ -341,15 +299,14 @@ static int metrics_accept(void) {
   if (atomic_load_explicit(&guest_metrics, memory_order_acquire)) {
     return 1;
   }
-  if (!gw_host_bridge || !metrics_shared) {
+  if (!gw_host_bridge) {
     fprintf(stderr,
             "RPC_PROFILE_MISMATCH Host has not initialized the bridge\n");
     return 0;
   }
 
   struct fb_call *hello = &fb_context_at(gw_host_bridge, 0)->call[0];
-  if (atomic_load_explicit(&metrics_shared->phase, memory_order_acquire) != 2 ||
-      hello->op != FB_RPC_PROFILE_HELLO || hello->error != FB_RPC_PROFILE_ACK ||
+  if (hello->op != FB_RPC_PROFILE_HELLO || hello->error != FB_RPC_PROFILE_ACK ||
       !hello->result.j || !hello->args[6].j) {
     fprintf(stderr,
             "RPC_PROFILE_MISMATCH Host requires matching diagnostic Guest\n");
@@ -701,16 +658,13 @@ static int start_bridge(struct shared *s, JNIEnv *env,
     return JNI_ERR;
   }
   s->full_bridge = (uintptr_t)gw_host_bridge;
-  if (jni_prepare(s, env) != JNI_OK) {
+  gw_host_jni_version = gw_jni_negotiate((*env)->GetVersion(env));
+  if (gw_host_jni_version < JNI_VERSION_1_6) {
     return JNI_ERR;
   }
 
 #if GW_RPC_PROFILE
-  metrics_prepare(s);
-#endif
-#if GW_FUTEX_WAKE_FILTER
-  wake_filter_shared = s;
-  fb_context_at(gw_host_bridge, 0)->call[0].args[7].j = FB_WAKE_FILTER_HELLO;
+  metrics_prepare();
 #endif
 
   if ((*env)->GetJavaVM(env, &gw_host_vm) != JNI_OK) {
@@ -841,37 +795,14 @@ int full_host_start(struct shared *s, JNIEnv *env,
   return result;
 }
 
-/* Handshake gate once the Guest reached phase 2: verify the JNI (and any
-   optional wake-filter/profile) acknowledgements, then activate the loader
-   so dlopen interception begins. */
-static int accept_guest(void) {
-  if (jni_accept() != JNI_OK) {
+/* The fixed startup result gates every access to Guest-owned state. */
+static int accept_guest(const struct gw_jni_bootstrap *boot) {
+  if (!boot || gw_jni_boot_status(boot) ||
+      boot->jni_version != (uint32_t)gw_host_jni_version) {
+    fprintf(stderr, "JNI_BOOTSTRAP_MISMATCH matching Guest required\n");
     return JNI_ERR;
   }
-  if (!fb_loader_accepted(&fb_context_at(gw_host_bridge, 0)->call[0])) {
-    fprintf(stderr,
-            "LOADER_PROTOCOL_MISMATCH matching layout/module capacity "
-            "acknowledgement "
-            "required\n");
-    return JNI_ERR;
-  }
-  printf("LOADER_PROTOCOL version=%d matched=1\n", FB_LOADER_PROTOCOL);
-#if GW_FUTEX_WAKE_FILTER
-  if (!atomic_load_explicit(&wake_filter_accepted, memory_order_acquire)) {
-    if (!gw_host_bridge || !wake_filter_shared ||
-        atomic_load_explicit(&wake_filter_shared->phase,
-                             memory_order_acquire) != 2 ||
-        fb_context_at(gw_host_bridge, 0)->call[0].args[8].j !=
-            FB_WAKE_FILTER_ACK) {
-      fprintf(
-          stderr,
-          "WAKE_FILTER_MISMATCH Host requires matching Guest event encoding\n");
-      return JNI_ERR;
-    }
-    atomic_store_explicit(&wake_filter_accepted, 1, memory_order_release);
-  }
-#endif
-
+  printf("LOADER_PROTOCOL version=%u matched=1\n", boot->version);
 #if GW_RPC_PROFILE
   if (!metrics_accept()) {
     return JNI_ERR;
@@ -886,12 +817,12 @@ static int accept_guest(void) {
   return rc == GW_OK ? JNI_OK : JNI_ERR;
 }
 
-int full_host_ready(void) {
+int full_host_ready(const struct gw_jni_bootstrap *boot) {
   if (!lifecycle_on_owner(GW_HOST_STARTED)) {
     return JNI_ERR;
   }
 
-  int result = accept_guest();
+  int result = accept_guest(boot);
 
   if (result == JNI_OK) {
     atomic_store_explicit(&lifecycle, GW_HOST_READY, memory_order_release);

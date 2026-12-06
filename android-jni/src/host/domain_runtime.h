@@ -31,6 +31,7 @@ DOMAIN_INTERNAL int gw_domain_rpc_recoverable(void);
 DOMAIN_INTERNAL void gw_domain_signal_notification(int, siginfo_t *, void *);
 #endif
 extern DOMAIN_INTERNAL struct jni_domain_session session;
+extern DOMAIN_INTERNAL struct gw_jni_bootstrap gw_jni_startup;
 extern DOMAIN_INTERNAL _Atomic int domains_created, domains_finished;
 extern DOMAIN_INTERNAL _Atomic int fail_next_context, expected_errors;
 #if defined(__ANDROID__) && defined(__aarch64__)

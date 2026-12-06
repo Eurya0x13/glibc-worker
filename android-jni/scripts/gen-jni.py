@@ -1,6 +1,7 @@
 """Generate typed forwarding, not libc emulation. JNI1.6 plus GetModule."""
 
 import argparse
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -330,6 +331,23 @@ policy += [
 policy += [" return 1; default: return 0; }}"]
 out = options.output
 out.mkdir(parents=True, exist_ok=True)
+workspace = root.parent
+identity = hashlib.sha256()
+for subtree in (
+    "android-jni/src",
+    "android-jni/include",
+    "core/include",
+    "bionic-dlopen/include",
+):
+    for path in sorted((workspace / subtree).rglob("*")):
+        if not path.is_file():
+            continue
+        identity.update(path.relative_to(workspace).as_posix().encode() + b"\0")
+        identity.update(hashlib.sha256(path.read_bytes()).digest())
+identity.update(hashlib.sha256(Path(__file__).read_bytes()).digest())
+(out / "bootstrap-identity.inc").write_text(
+    ", ".join(f"0x{byte:02x}" for byte in identity.digest()) + "\n"
+)
 (out / "guest-policy.inc").write_text("\n".join(policy) + "\n")
 (out / "guest-jni.inc").write_text("\n".join(g) + "\n")
 (out / "host-jni.inc").write_text("\n".join(h) + "\n")

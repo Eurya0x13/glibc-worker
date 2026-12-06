@@ -88,10 +88,13 @@ GNU owner 串行执行 ELF 修改及后续 TLS 发布，每次只枚举一遍 TL
 
 ## JNI 能力协商
 
-桥实现 JNI1.6 基础表及 GetModule，最高声明 JNI10。Host 启动时取真实 VM 的 GetVersion，与桥上限协商；在空闲启动槽 10..12 中交换能力并等待 Guest 确认。未确认的 Guest 不能 ready，Host 与 Guest 必须成套部署，即使关闭诊断和通知过滤也不能跳过此握手。
+桥实现 JNI 1.6 基础表及 GetModule，最高声明 JNI 10。Host 在启动时用
+真实 VM 的 GetVersion 协商版本。
 
-私有装载协议 v10 在启动槽的第 13 至 23 项确认协议、共享结构与调用帧大小、
-初始上下文和帧容量、页宽，以及固定模块上限 64。借用载体传输协议版本为 30。
+打开 JNI loader 前，Host 先验证服务 ELF note，再向 Guest 传递固定布局的
+第 31 版启动记录。记录包含 JNI 桥源码及 Core、装载器公开头文件的标识、
+目标 ABI、共享结构大小、容量、功能位以及协商后的 JNI 版本。Guest 验证
+记录后才读取运行时会话，并通过同一记录向 Host 确认就绪或返回启动错误。
 请一起部署同次构建的 Host 和 Guest 制品。
 
 Guest GetVersion 返回协商值，GetEnv 和 AttachCurrentThread 拒绝更高或未知的版本并清空输出指针。JNI_OnLoad 的返回值也在提交装载前按同一能力检查，失败走正常回滚。JRE8 宿主最高 JNI1.8，较新 Host 最高 JNI10；这不限制宿主 Java 字节码版本，但不提供 JNI19 及以后新增槽位。

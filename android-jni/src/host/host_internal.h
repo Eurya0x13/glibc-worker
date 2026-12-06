@@ -19,7 +19,8 @@ struct shared;
 struct gw_host_bridge_config;
 int full_host_start(struct shared *, JNIEnv *,
                     const struct gw_host_bridge_config *);
-int full_host_ready(void);
+struct gw_jni_bootstrap;
+int full_host_ready(const struct gw_jni_bootstrap *);
 int full_host_shutdown(void);
 
 /* Internal Host-only state. Never included by the GNU Guest. */

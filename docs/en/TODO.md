@@ -109,7 +109,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
 
 ## 3. Core and runtime capabilities
 
-- [ ] **11. Validate the protocol before accessing variable layouts.**
+- [x] **11. Validate the protocol before accessing variable layouts.**
   Use a stable startup record to check Host/Guest artifact identities,
   capacity, and ABI. Report readiness and failure through one channel.
 - [ ] **12. Separate production from fixture capabilities.** Remove

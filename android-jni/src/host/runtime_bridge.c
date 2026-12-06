@@ -51,7 +51,7 @@ static int start_borrowed(JNIEnv *env, const struct gw_host_runtime_config *c) {
     error =
         domain_owner_start(c->loader_path, c->library_path, c->service_path, 1);
   }
-  if (!error && full_host_ready() != JNI_OK) {
+  if (!error && full_host_ready(&gw_jni_startup) != JNI_OK) {
     error = EPROTO;
   }
   if (error) {
@@ -176,7 +176,7 @@ static int start_runtime(JNIEnv *env, const struct gw_host_runtime_config *c) {
   if (!error && session.guest_fds && gw_guest_fds_attach) {
     error = gw_guest_fds_attach(session.guest_fds);
   }
-  if (!error && full_host_ready() != JNI_OK) {
+  if (!error && full_host_ready(&gw_jni_startup) != JNI_OK) {
     error = EPROTO;
   }
 

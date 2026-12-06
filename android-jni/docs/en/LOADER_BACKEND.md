@@ -101,12 +101,16 @@ This does not replace synchronization of cached entries/background threads or gu
 
 ## JNI capabilities
 
-The bridge implements the JNI1.6 base table plus GetModule and advertises at most JNI10. Startup negotiates real VM GetVersion against that cap using idle slots 10..12 and Guest acknowledgement. No ready without acknowledgement; matched Host/Guest deployment is required even with profiling/filtering disabled.
+The bridge implements the JNI 1.6 base table plus GetModule and advertises
+at most JNI 10. The Host negotiates this version with the real VM at startup.
 
-Private loader protocol v10 uses startup slots 13–23 to agree on the protocol,
-layout sizes, initial context and frame capacities, page width, and the fixed
-module limit of 64. The borrowed transport version is 30. Deploy the Host and
-Guest from the same build.
+Before opening the JNI loader, the Host checks the service ELF note and
+passes a fixed version-31 record to the Guest. The record identifies
+the JNI bridge sources and exported Core and loader headers, the target ABI,
+shared layout sizes, capacity, features, and the negotiated JNI version.
+The Guest checks it before reading the runtime session. The same fixed
+record carries a ready acknowledgement or the startup error back to the Host.
+Deploy the Host and Guest from the same build.
 
 Guest GetVersion returns the negotiated version. GetEnv/AttachCurrentThread reject higher/unknown versions and clear outputs; JNI_OnLoad is checked before commit and rolls back normally on rejection. JRE8 advertises at most JNI1.8; newer hosts at most JNI10. This does not limit Java bytecode versions, but JNI19+ new slots are not provided.
 

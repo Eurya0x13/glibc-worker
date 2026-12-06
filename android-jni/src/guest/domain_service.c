@@ -30,7 +30,7 @@ static const struct {
                .n_descsz = sizeof(Elf64_Word),
                .n_type = GW_DOMAIN_NOTE_TYPE},
     .owner = GW_DOMAIN_NOTE_OWNER,
-    .transport = GW_DOMAIN_TRANSPORT_VERSION};
+    .transport = GW_JNI_BOOTSTRAP_VERSION};
 #endif
 
 static struct jni_domain_session *session;
@@ -606,60 +606,64 @@ int main(int argc, char **argv) {
     syscall(SYS_exit, 124);
     __builtin_unreachable();
   }
-  session = (void *)(uintptr_t)strtoull(argv[1], NULL, 16);
+  struct gw_jni_bootstrap *boot =
+      (void *)(uintptr_t)strtoull(argv[1], NULL, 16);
   owner_thread = 1;
-  struct jni_domain_handshake *hello = &session->handshake;
   uint64_t supported = GW_DOMAIN_CAP_ADOPTION | GW_DOMAIN_CAP_STOP_QUIESCENT;
 #ifdef GW_JNI_BORROWED_SERVICE
   const uint64_t borrowed =
       GW_DOMAIN_CAP_BORROWED | GW_DOMAIN_CAP_BORROWED_CONCURRENT;
   supported |= borrowed;
-  if ((hello->required & borrowed) != borrowed ||
-      !dlsym(RTLD_DEFAULT, "__gw_trial_detach") ||
-      !dlsym(RTLD_DEFAULT, "__gw_trial_discard") ||
-      !dlsym(RTLD_DEFAULT, "__gw_trial_blocks")) {
-    session->error = ELIBBAD;
-    goto reject;
-  }
 #endif
 #ifdef GW_DOMAIN_NONLOCAL
   supported |= GW_DOMAIN_CAP_NATIVE_UNWIND | GW_DOMAIN_CAP_WORKER_ASYNC |
                GW_DOMAIN_CAP_ADOPTED_ASYNC;
 #endif
-  if (hello->magic != GW_DOMAIN_TRANSPORT_MAGIC ||
-      hello->version != GW_DOMAIN_TRANSPORT_VERSION ||
-      hello->size != sizeof *session ||
-      hello->context_size != sizeof(struct jni_domain_context) ||
-      hello->exchange_size != sizeof(struct exchange) ||
-      hello->siginfo_size != sizeof(siginfo_t) ||
-      !gw_domain_ucontext_compatible(hello) || (hello->required & ~supported)) {
-    session->error = EPROTO;
+
+  const struct gw_jni_wire_layout layout = gw_jni_transport_layout();
+  const uint8_t identity[32] = {
+#include "generated/bootstrap-identity.inc"
+  };
+  int startup_error = gw_jni_boot_validate(boot, &layout, &identity, supported);
+  if (startup_error) {
     goto reject;
   }
-  session->error = resolve();
-  if (session->error) {
-    goto reject;
-  }
-  if (syscall(SYS_prctl, PR_SET_NAME, GW_DOMAIN_OWNER_NAME, 0, 0, 0)) {
-    session->error = errno;
-    goto reject;
-  }
-  hello->accepted = supported;
-  if (session->guest_thread && install_thread_hook(session->guest_thread)) {
-    session->error = EINVAL;
-    goto reject;
-  }
-  if (reserve_signals(session->reserved_signals)) {
-    session->error = EINVAL;
-    goto reject;
-  }
-#ifdef GW_DOMAIN_NONLOCAL
-  session->error = setup_signals();
-  if (session->error) {
+#ifdef GW_JNI_BORROWED_SERVICE
+  if ((boot->required & borrowed) != borrowed ||
+      !dlsym(RTLD_DEFAULT, "__gw_trial_detach") ||
+      !dlsym(RTLD_DEFAULT, "__gw_trial_discard") ||
+      !dlsym(RTLD_DEFAULT, "__gw_trial_blocks")) {
+    startup_error = ELIBBAD;
     goto reject;
   }
 #endif
-  full_guest_start(&session->shared);
+  session = (void *)(uintptr_t)boot->session_address;
+  startup_error = resolve();
+  if (startup_error) {
+    goto reject;
+  }
+  if (syscall(SYS_prctl, PR_SET_NAME, GW_DOMAIN_OWNER_NAME, 0, 0, 0)) {
+    startup_error = errno;
+    goto reject;
+  }
+  if (session->guest_thread && install_thread_hook(session->guest_thread)) {
+    startup_error = EINVAL;
+    goto reject;
+  }
+  if (reserve_signals(session->reserved_signals)) {
+    startup_error = EINVAL;
+    goto reject;
+  }
+#ifdef GW_DOMAIN_NONLOCAL
+  startup_error = setup_signals();
+  if (startup_error) {
+    goto reject;
+  }
+#endif
+  startup_error = full_guest_start(&session->shared, boot->jni_version);
+  if (startup_error) {
+    goto reject;
+  }
   if (session->note_guest) {
     session->note_guest(0, syscall(SYS_gettid),
                         (uintptr_t)__builtin_thread_pointer());
@@ -674,9 +678,8 @@ int main(int argc, char **argv) {
   gw_nonlocal_mask_restore(session->owner_start_mask);
 #endif
   session->entry = adopted_entry;
-  atomic_store_explicit(&session->shared.phase, 2, memory_order_release);
-  atomic_store_explicit(&session->ready, 1, memory_order_release);
-  wake_word(&session->ready);
+  gw_jni_boot_complete(boot, 0, supported);
+  wake_word(&boot->complete);
   int sequence = 0;
   for (;;) {
     struct fb_event *event = &fb_context_at(G, 0)->guest_event;
@@ -740,8 +743,8 @@ int main(int argc, char **argv) {
     fb_event_wait(event, observed);
   }
 reject:
-  atomic_store_explicit(&session->ready, 1, memory_order_release);
-  wake_word(&session->ready);
+  gw_jni_boot_complete(boot, startup_error, 0);
+  wake_word(&boot->complete);
   /* Host owns the session mapping, including after a failed handshake. */
   syscall(SYS_exit, 123);
   __builtin_unreachable();

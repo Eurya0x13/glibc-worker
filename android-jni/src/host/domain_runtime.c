@@ -17,6 +17,7 @@ extern long launch_guest(unsigned long, void *, void *);
 extern void domain_start(void);
 extern __typeof__(gw_host_futex_wait) gw_host_futex_wait __attribute__((weak));
 struct jni_domain_session session;
+struct gw_jni_bootstrap gw_jni_startup;
 static pthread_mutex_t owner_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t borrowed_gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t borrowed_changed = PTHREAD_COND_INITIALIZER;
@@ -165,7 +166,7 @@ int gw_domain_host_active(void) {
 }
 
 int gw_domain_borrowed(void) {
-  return (session.handshake.required & GW_DOMAIN_CAP_BORROWED) != 0;
+  return (gw_jni_startup.required & GW_DOMAIN_CAP_BORROWED) != 0;
 }
 
 static void unpublish_reader(struct fb_context *reader) {
@@ -590,26 +591,27 @@ int domain_owner_start(const char *loader, const char *libraries,
     return lease_error;
   }
 
-  session.handshake = (struct jni_domain_handshake){
-      .magic = GW_DOMAIN_TRANSPORT_MAGIC,
-      .version = GW_DOMAIN_TRANSPORT_VERSION,
-      .size = sizeof session,
-      .context_size = sizeof(struct jni_domain_context),
-      .exchange_size = sizeof(struct exchange),
-      .siginfo_size = sizeof(siginfo_t),
-      .ucontext_size = sizeof(ucontext_t),
-      .sigmask_offset = offsetof(ucontext_t, uc_sigmask),
-      .mcontext_offset = offsetof(ucontext_t, uc_mcontext),
-      .required = GW_DOMAIN_CAP_ADOPTION | GW_DOMAIN_CAP_STOP_QUIESCENT};
+  gw_jni_startup = (struct gw_jni_bootstrap){
+      .magic = GW_JNI_BOOTSTRAP_MAGIC,
+      .version = GW_JNI_BOOTSTRAP_VERSION,
+      .size = sizeof gw_jni_startup,
+      .identity =
+          {
+#include "generated/bootstrap-identity.inc"
+          },
+      .layout = gw_jni_transport_layout(),
+      .jni_version = gw_host_jni_version,
+      .required = GW_DOMAIN_CAP_ADOPTION | GW_DOMAIN_CAP_STOP_QUIESCENT,
+      .session_address = (uintptr_t)&session};
   if (borrowed) {
-    session.handshake.required |=
+    gw_jni_startup.required |=
         GW_DOMAIN_CAP_BORROWED | GW_DOMAIN_CAP_BORROWED_CONCURRENT;
   }
 #ifdef GW_DOMAIN_NONLOCAL
-  session.handshake.required |= GW_DOMAIN_CAP_NATIVE_UNWIND;
+  gw_jni_startup.required |= GW_DOMAIN_CAP_NATIVE_UNWIND;
   if (session.guest_notification) {
-    session.handshake.required |= GW_DOMAIN_CAP_WORKER_ASYNC;
-    session.handshake.required |= GW_DOMAIN_CAP_ADOPTED_ASYNC;
+    gw_jni_startup.required |= GW_DOMAIN_CAP_WORKER_ASYNC;
+    gw_jni_startup.required |= GW_DOMAIN_CAP_ADOPTED_ASYNC;
   }
 #endif
   struct gw_bootstrap_image image;
@@ -620,7 +622,7 @@ int domain_owner_start(const char *loader, const char *libraries,
   int service_fd;
   error =
       gw_bootstrap_open_note(service, GW_DOMAIN_NOTE_OWNER, GW_DOMAIN_NOTE_TYPE,
-                             GW_DOMAIN_TRANSPORT_VERSION, &service_fd);
+                             GW_JNI_BOOTSTRAP_VERSION, &service_fd);
   if (error) {
     munmap(image.base, image.size);
     return error;
@@ -635,7 +637,8 @@ int domain_owner_start(const char *loader, const char *libraries,
     return error;
   }
   char pointer[32], opened[48];
-  snprintf(pointer, sizeof pointer, "%lx", (unsigned long)(uintptr_t)&session);
+  snprintf(pointer, sizeof pointer, "%lx",
+           (unsigned long)(uintptr_t)&gw_jni_startup);
   snprintf(opened, sizeof opened, "/proc/self/fd/%d", service_fd);
   char *arguments[] = {(char *)loader, "--library-path", (char *)libraries,
                        opened, pointer};
@@ -664,18 +667,12 @@ int domain_owner_start(const char *loader, const char *libraries,
    * A published ready flag does not prove that the kernel has exited a thread.
    * Keep the validated service fd on timeout: the loader may yet open its
    * /proc path, which must continue to identify the original file. */
-  error = wait_for_owner(&session.ready, 1);
+  error = wait_for_owner(&gw_jni_startup.complete, 1);
   if (error) {
     return error;
   }
   close(service_fd);
-  if (session.error) {
-    return session.error;
-  }
-  return (session.handshake.accepted & session.handshake.required) ==
-                 session.handshake.required
-             ? 0
-             : EPROTO;
+  return gw_jni_boot_status(&gw_jni_startup);
 }
 
 /* Called only after fh_context has reserved its stable production slot. */

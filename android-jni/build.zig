@@ -15,6 +15,9 @@ pub fn build(b: *std.Build) void {
     const layout = b.createModule(.{
         .root_source_file = b.path("src/common/jni_layout.zig"),
     });
+    const bootstrap_wire = b.createModule(.{
+        .root_source_file = b.path("src/common/bootstrap_wire.zig"),
+    });
     const module = b.createModule(.{
         .root_source_file = b.path("src/host/host_store.zig"),
         .target = target,
@@ -26,6 +29,7 @@ pub fn build(b: *std.Build) void {
     });
     module.addImport("handoff_frame", frame);
     module.addImport("jni_layout", layout);
+    module.addImport("bootstrap_wire", bootstrap_wire);
     const object = b.addObject(.{
         .name = "host_store",
         .root_module = module,
@@ -50,6 +54,7 @@ pub fn build(b: *std.Build) void {
     });
     guest_module.addImport("handoff_frame", frame);
     guest_module.addImport("jni_layout", layout);
+    guest_module.addImport("bootstrap_wire", bootstrap_wire);
     const guest = b.addObject(.{ .name = "guest_handoff", .root_module = guest_module });
     guest.bundle_compiler_rt = false;
     const guest_install = b.addInstallFileWithDir(guest.getEmittedBin(), .prefix, "guest_handoff.o");

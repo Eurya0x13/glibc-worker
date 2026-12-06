@@ -5,4 +5,5 @@ comptime {
     _ = @import("direct_handoff.zig");
     _ = @import("elf_executor.zig");
     _ = @import("jni_layout");
+    _ = @import("bootstrap_wire");
 }

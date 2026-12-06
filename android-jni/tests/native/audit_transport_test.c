@@ -13,6 +13,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "host_internal.h"
+#include "bootstrap_wire.h"
 #include "binding_store.h"
 #include "dlopen_backend.h"
 #include "domain_runtime.h"
@@ -532,19 +533,43 @@ static void scenario(unsigned test) {
                                                   : "before dlclose"));
     return;
   } else if (test == 12) {
-    struct fb_call *hello = &bridge.ctx[0].call[0];
-    assert(!fb_loader_acknowledge(hello) && !fb_loader_accepted(hello));
-    fb_loader_offer(hello);
-    assert(!fb_loader_accepted(hello) && fb_loader_acknowledge(hello) &&
-           fb_loader_accepted(hello));
-    for (int field = 14; field <= 23; field++) {
-      if (field == 15) {
-        continue;
-      }
-      fb_loader_offer(hello);
-      hello->args[field].j++;
-      assert(!fb_loader_acknowledge(hello) && !fb_loader_accepted(hello));
+    const uint8_t identity[32] = {23};
+    const struct gw_jni_wire_layout layout = {
+        .architecture = GW_JNI_ARCH_AARCH64,
+        .contexts = FB_CONTEXTS,
+        .frames = FB_DEPTH,
+        .modules = FB_MODULES,
+        .page_items = FB_PAGE_ITEMS};
+    struct gw_jni_bootstrap boot = {.magic = GW_JNI_BOOTSTRAP_MAGIC,
+                                    .version = GW_JNI_BOOTSTRAP_VERSION,
+                                    .size = sizeof boot,
+                                    .identity = {23},
+                                    .layout = layout,
+                                    .required = 1,
+                                    .session_address = 8};
+
+    assert(gw_jni_boot_status(&boot) == EAGAIN);
+    assert(gw_jni_boot_validate(&boot, &layout, &identity, 1) == 0);
+    assert(gw_jni_boot_validate(&boot, &layout, &identity, 0) == EPROTO);
+    for (size_t i = 0; i < sizeof layout; i += sizeof(uint32_t)) {
+      ((unsigned char *)&boot.layout)[i] ^= 1;
+      assert(gw_jni_boot_validate(&boot, &layout, &identity, 1) == EPROTO);
+      ((unsigned char *)&boot.layout)[i] ^= 1;
     }
+
+    boot.identity[31] = 1;
+    int error = gw_jni_boot_validate(&boot, &layout, &identity, 1);
+    assert(error == ELIBBAD);
+    gw_jni_boot_complete(&boot, error, 0);
+    assert(gw_jni_boot_status(&boot) == ELIBBAD);
+    assert(!boot.accepted);
+
+    boot.identity[31] = 0;
+    boot.version++;
+    assert(gw_jni_boot_validate(&boot, &layout, &identity, 1) == EPROTO);
+    boot.version--;
+    gw_jni_boot_complete(&boot, 0, 1);
+    assert(gw_jni_boot_status(&boot) == 0);
     return;
   } else if (test == 13) {
     complete_on_notify = 1;

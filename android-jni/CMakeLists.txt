@@ -14,16 +14,22 @@ find_library(GW_FFI_LIBRARY NAMES ffi REQUIRED)
 set(GW_FFI_LICENSE_FILE "" CACHE FILEPATH "License accompanying the provided libffi archive")
 add_library(glibc_worker::android_ffi STATIC IMPORTED)
 set_target_properties(glibc_worker::android_ffi PROPERTIES IMPORTED_LOCATION "${GW_FFI_LIBRARY}")
+file(GLOB_RECURSE boot_identity_inputs CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/*" "${CMAKE_CURRENT_SOURCE_DIR}/include/*"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../core/include/*"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../bionic-dlopen/include/*")
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/host-jni.inc
                           ${CMAKE_CURRENT_BINARY_DIR}/generated/guest-jni.inc
+                          ${CMAKE_CURRENT_BINARY_DIR}/generated/bootstrap-identity.inc
                           ${CMAKE_CURRENT_BINARY_DIR}/generated/guest-policy.inc
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen-jni.py
           --jni-header ${GW_JNI_INCLUDE_DIR}/jni.h
           --output ${CMAKE_CURRENT_BINARY_DIR}/generated
-  DEPENDS scripts/gen-jni.py ${GW_JNI_INCLUDE_DIR}/jni.h VERBATIM)
+  DEPENDS scripts/gen-jni.py ${GW_JNI_INCLUDE_DIR}/jni.h ${boot_identity_inputs} VERBATIM)
 add_custom_target(jni_tables DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/generated/host-jni.inc
                                     ${CMAKE_CURRENT_BINARY_DIR}/generated/guest-jni.inc
-                                    ${CMAKE_CURRENT_BINARY_DIR}/generated/guest-policy.inc)
+                                    ${CMAKE_CURRENT_BINARY_DIR}/generated/guest-policy.inc
+                                    ${CMAKE_CURRENT_BINARY_DIR}/generated/bootstrap-identity.inc)
 set(GW_BINDING_BACKEND "zig" CACHE STRING "Host resource stores (zig only)")
 if(NOT GW_BINDING_BACKEND STREQUAL "zig")
   message(FATAL_ERROR "The C resource backend was removed; use zig or omit GW_BINDING_BACKEND")
@@ -46,7 +52,7 @@ add_custom_command(OUTPUT ${binding_objects}
           --cache-dir ${CMAKE_CURRENT_BINARY_DIR}/zig-cache
           --global-cache-dir ${CMAKE_CURRENT_SOURCE_DIR}/build/zig-global-cache
           host-store -Dtarget=${zig_target} -Dcpu=baseline
-  DEPENDS build.zig src/host/host_store.zig src/host/binding_store.zig src/host/binding_store.h
+  DEPENDS src/common/bootstrap_wire.zig build.zig src/host/host_store.zig src/host/binding_store.zig src/host/binding_store.h
           src/host/close_transaction.zig src/host/close_transaction.h
           src/host/direct_handoff.zig src/common/handoff_frame.zig
           src/host/forward_entry.zig src/host/forward_entry.h

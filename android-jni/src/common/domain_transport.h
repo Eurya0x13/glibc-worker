@@ -6,6 +6,7 @@
 #include "protocol.h"
 #include "full_bridge.h"
 #include "borrowed_carrier.h"
+#include "bootstrap_wire.h"
 #include <stdatomic.h>
 #include <string.h>
 #include <linux/futex.h>
@@ -13,8 +14,6 @@
 #include <unistd.h>
 #include <ucontext.h>
 
-#define GW_DOMAIN_TRANSPORT_MAGIC UINT64_C(0x4757444f4d41494e)
-#define GW_DOMAIN_TRANSPORT_VERSION 30u
 #define GW_DOMAIN_NOTE_OWNER "GWC"
 #define GW_DOMAIN_NOTE_TYPE UINT32_C(0x47574401)
 #define GW_DOMAIN_LIBC_CAPABILITIES UINT64_C(0x4757440100000012)
@@ -30,42 +29,6 @@
 #define GW_DOMAIN_STOP_MASK \
   (UINT64_MAX &             \
    ~((UINT64_C(1) << (SIGKILL - 1)) | (UINT64_C(1) << (SIGSTOP - 1))))
-
-struct jni_domain_handshake {
-  uint64_t magic;
-  uint32_t version, size;
-  uint32_t context_size, exchange_size;
-  uint32_t siginfo_size, ucontext_size, sigmask_offset, mcontext_offset;
-  uint64_t required, accepted;
-};
-
-/* The ordinary x86-64 signal path uses the Linux frame prefix and the
- * fpregs pointer in mcontext. Bionic and glibc append different private FP
- * storage after the kernel's 64-bit signal mask. Native unwind can expose a
- * complete saved context and therefore still requires a matching layout. */
-static inline int gw_domain_ucontext_compatible(
-    const struct jni_domain_handshake *hello) {
-  if (hello->sigmask_offset != offsetof(ucontext_t, uc_sigmask) ||
-      hello->mcontext_offset != offsetof(ucontext_t, uc_mcontext)) {
-    return 0;
-  }
-#if defined(__x86_64__)
-  _Static_assert(offsetof(ucontext_t, uc_stack) == 16 &&
-                     offsetof(ucontext_t, uc_mcontext) == 40 &&
-                     offsetof(mcontext_t, gregs) == 0 &&
-                     offsetof(mcontext_t, fpregs) == 184 &&
-                     sizeof(mcontext_t) == 256 &&
-                     offsetof(ucontext_t, uc_sigmask) == 296,
-                 "Linux x86-64 signal frame prefix");
-#ifndef GW_DOMAIN_NONLOCAL
-  if (!(hello->required & GW_DOMAIN_CAP_NATIVE_UNWIND)) {
-    return hello->ucontext_size >=
-           offsetof(ucontext_t, uc_sigmask) + sizeof(uint64_t);
-  }
-#endif
-#endif
-  return hello->ucontext_size == sizeof(ucontext_t);
-}
 
 enum {
   JNI_DOMAIN_ALLOC = 1,
@@ -137,14 +100,13 @@ struct jni_domain_signal {
 
 struct jni_domain_session {
   struct shared shared;
-  struct jni_domain_handshake handshake;
 
   union {
     struct jni_domain_context *context;
     struct fb_call *lookup;
   };
 
-  _Atomic int request, response, ready;
+  _Atomic int request, response;
   int operation, error;
   int guest_notification;
   uint64_t reserved_signals;
@@ -169,6 +131,53 @@ struct jni_domain_session {
    * The supervisor never resumes application work or unmasks after this ACK. */
   uint64_t owner_start_mask, owner_stopped_mask;
 };
+
+static inline struct gw_jni_wire_layout gw_jni_transport_layout(void) {
+#if defined(__x86_64__)
+  _Static_assert(offsetof(ucontext_t, uc_stack) == 16 &&
+                     offsetof(ucontext_t, uc_mcontext) == 40 &&
+                     offsetof(mcontext_t, gregs) == 0 &&
+                     offsetof(mcontext_t, fpregs) == 184 &&
+                     sizeof(mcontext_t) == 256 &&
+                     offsetof(ucontext_t, uc_sigmask) == 296,
+                 "Linux x86-64 signal frame prefix");
+  const uint32_t architecture = GW_JNI_ARCH_X86_64;
+#elif defined(__aarch64__)
+  const uint32_t architecture = GW_JNI_ARCH_AARCH64;
+#else
+#error Unsupported JNI transport architecture
+#endif
+  uint32_t features = 0;
+#if GW_RPC_PROFILE
+  features |= GW_JNI_BOOT_PROFILE;
+#endif
+#if GW_FUTEX_WAKE_FILTER
+  features |= GW_JNI_BOOT_WAKE_FILTER;
+#endif
+#ifdef GW_DOMAIN_NONLOCAL
+  features |= GW_JNI_BOOT_NATIVE_UNWIND;
+#endif
+
+  return (struct gw_jni_wire_layout){
+      .architecture = architecture,
+      .features = features,
+      .session = sizeof(struct jni_domain_session),
+      .shared = sizeof(struct shared),
+      .context = sizeof(struct jni_domain_context),
+      .exchange = sizeof(struct exchange),
+      .bridge = sizeof(struct full_bridge),
+      .carrier = sizeof(struct fb_context),
+      .rpc = sizeof(struct fb_rpc),
+      .call = sizeof(struct fb_call),
+      .contexts = FB_CONTEXTS,
+      .frames = FB_DEPTH,
+      .modules = FB_MODULES,
+      .page_items = FB_PAGE_ITEMS,
+      .siginfo = sizeof(siginfo_t),
+      .ucontext = sizeof(ucontext_t),
+      .sigmask = offsetof(ucontext_t, uc_sigmask),
+      .mcontext = offsetof(ucontext_t, uc_mcontext)};
+}
 
 static inline void wake_word(_Atomic int *p) {
   syscall(SYS_futex, p, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);

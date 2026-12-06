@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "host_bridge.h"
+#include "bootstrap_wire.h"
 #include "host_internal.h"
 #include "jni_vm_adapter.h"
 #include "protocol.h"
@@ -29,6 +30,7 @@ int gw_domain_context_stop(struct host_context *ctx, int exiting) {
 
 static JavaVM target_vm;
 static struct shared startup;
+static struct gw_jni_bootstrap boot;
 static const char startup_path[] = "unused";
 static const struct gw_host_bridge_config options = {
     .abi_version = GW_HOST_BRIDGE_CONFIG_V2,
@@ -172,7 +174,7 @@ static void *foreign_lifecycle(void *unused) {
   (void)unused;
 
   assert(full_host_state() == GW_HOST_STARTED);
-  assert(full_host_ready() == JNI_ERR);
+  assert(full_host_ready(&boot) == JNI_ERR);
   assert(full_host_shutdown() == JNI_ERR);
   assert(!gw_host_current);
 
@@ -182,6 +184,14 @@ static void *foreign_lifecycle(void *unused) {
 static pthread_barrier_t start_barrier;
 static _Atomic int winners;
 
+static void simulate_bootstrap(void) {
+  boot.magic = GW_JNI_BOOTSTRAP_MAGIC;
+  boot.version = GW_JNI_BOOTSTRAP_VERSION;
+  boot.size = sizeof boot;
+  boot.jni_version = (uint32_t)gw_host_jni_version;
+  gw_jni_boot_complete(&boot, 0, 0);
+}
+
 static void *race_start(void *unused) {
   (void)unused;
   int rc = pthread_barrier_wait(&start_barrier);
@@ -189,11 +199,8 @@ static void *race_start(void *unused) {
 
   if (full_host_start(&startup, &env, &options) == JNI_OK) {
     atomic_fetch_add(&winners, 1);
-    struct fb_call *hello = &gw_host_bridge->ctx[0].call[0];
-    hello->args[12].j = FB_JNI_ACK;
-    assert(fb_loader_acknowledge(hello));
-    atomic_store(&startup.phase, 2);
-    assert(full_host_ready() == JNI_OK);
+    simulate_bootstrap();
+    assert(full_host_ready(&boot) == JNI_OK);
     assert(full_host_shutdown() == JNI_OK);
   }
 
@@ -218,7 +225,7 @@ static void run_case(void) {
     return;
   }
 
-  assert(full_host_shutdown() == JNI_ERR && full_host_ready() == JNI_ERR);
+  assert(full_host_shutdown() == JNI_ERR && full_host_ready(&boot) == JNI_ERR);
   assert(full_host_start(NULL, &env, &options) == JNI_ERR);
   assert(full_host_state() == GW_HOST_NEW);
 
@@ -239,19 +246,16 @@ static void run_case(void) {
       assert(full_host_start(&startup, &env, &selected) == JNI_ERR);
     }
 
-    struct fb_call *hello = &gw_host_bridge->ctx[0].call[0];
     if (mode != 7) {
-      hello->args[12].j = FB_JNI_ACK;
-      assert(fb_loader_acknowledge(hello));
-      atomic_store(&startup.phase, 2);
+      simulate_bootstrap();
     }
 
-    int ready = full_host_ready();
+    int ready = full_host_ready(&boot);
     if (mode == 7) {
       assert(ready == JNI_ERR);
     } else {
       assert(ready == JNI_OK && full_host_state() == GW_HOST_READY);
-      assert(full_host_ready() == JNI_ERR);
+      assert(full_host_ready(&boot) == JNI_ERR);
       if (!mode) {
         atomic_store(&gw_host_bridge->ctx[1].state, FB_RUNNING);
         atomic_store(&gw_host_bridge->ctx[1].call[0].request, 1);
@@ -295,7 +299,7 @@ static void run_case(void) {
     assert(gw_host_bridge); /* Published mapping intentionally retained. */
   }
 
-  assert(full_host_shutdown() == JNI_ERR && full_host_ready() == JNI_ERR);
+  assert(full_host_shutdown() == JNI_ERR && full_host_ready(&boot) == JNI_ERR);
   assert(full_host_start(&startup, &env, &selected) == JNI_ERR);
   assert(gw_jni_register_vm_adapter(&adapter) == GW_ERROR);
 }

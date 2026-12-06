@@ -12,7 +12,7 @@ static const struct {
                .n_descsz = sizeof(Elf64_Word),
                .n_type = GW_DOMAIN_NOTE_TYPE},
     .owner = GW_DOMAIN_NOTE_OWNER,
-    .transport = GW_DOMAIN_TRANSPORT_VERSION};
+    .transport = GW_JNI_BOOTSTRAP_VERSION};
 
 extern int gw_borrowed_service_main(int, char **);
 

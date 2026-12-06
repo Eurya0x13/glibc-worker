@@ -15,5 +15,6 @@ comptime {
     _ = @import("registration_store.zig");
     _ = @import("id_intern.zig");
     _ = @import("jni_layout");
+    _ = @import("bootstrap_wire");
     _ = @import("slot_store.zig");
 }

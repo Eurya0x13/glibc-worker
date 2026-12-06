@@ -181,11 +181,11 @@ int main(int argc, char **argv) {
   if (startup_error) {
     fprintf(stderr,
             "Guest supervisor startup: %s (%d), ready=%d, Guest error=%d\n",
-            strerror(startup_error), startup_error, atomic_load(&session.ready),
-            session.error);
+            strerror(startup_error), startup_error,
+            atomic_load(&gw_jni_startup.complete), gw_jni_startup.error);
     return 1;
   }
-  REQUIRE(full_host_ready() == JNI_OK);
+  REQUIRE(full_host_ready(&gw_jni_startup) == JNI_OK);
   loader = gw_loader_query(GW_LOADER_ABI_V1, sizeof *loader);
   REQUIRE(loader);
 #ifdef GW_EXPERIMENT_SYSTEM_LOAD

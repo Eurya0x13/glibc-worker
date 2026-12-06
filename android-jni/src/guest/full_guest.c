@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <jni.h>
+#include <errno.h>
 #include <ffi.h>
 #include <dlfcn.h>
 #include <link.h>
@@ -65,7 +66,7 @@ struct gw_handoff_row *gw_rpc_peer_handoff(unsigned context) {
   return row ? &row->handoff : NULL;
 }
 
-static void metrics_connect(struct shared *shared) {
+static int metrics_connect(void) {
   struct fb_call *hello = &fb_context_at(G, 0)->call[0];
 
   if (hello->op != FB_RPC_PROFILE_HELLO ||
@@ -77,9 +78,7 @@ static void metrics_connect(struct shared *shared) {
     dprintf(2,
             "RPC_PROFILE_MISMATCH Guest requires matching Host/context/spin "
             "layout\n");
-    atomic_store_explicit(&shared->phase, -1, memory_order_release);
-    syscall(SYS_exit, 93);
-    __builtin_unreachable();
+    return EPROTO;
   }
 
   gw_rpc_calibrate(&guest_clock_floor);
@@ -87,14 +86,11 @@ static void metrics_connect(struct shared *shared) {
   hello->args[6].j = (jlong)(uintptr_t)&guest_clock_floor;
   gw_rpc_current = guest_metrics(fb_context_at(G, 0));
   if (!gw_rpc_current) {
-    atomic_store_explicit(&shared->phase, -1, memory_order_release);
-    syscall(SYS_exit, 93);
-    __builtin_unreachable();
+    return ENOMEM;
   }
   hello->result.j = (jlong)(uintptr_t)gw_rpc_current;
   hello->error = FB_RPC_PROFILE_ACK;
-  /* The owner's existing release/acquire phase-ready handshake publishes
-   * this pointer. No request epoch is advanced; this is not an RPC. */
+  return 0;
 }
 #endif
 #include "generated/guest-jni.inc"
@@ -267,43 +263,26 @@ void fg_pump(void) {
   }
 }
 
-void full_guest_start(struct shared *s) {
-  G = (struct full_bridge *)s->full_bridge;
-  struct fb_call *hello = &fb_context_at(G, 0)->call[0];
-  if (!fb_loader_acknowledge(hello)) {
-    dprintf(2, "LOADER_PROTOCOL_MISMATCH matching Host/layout required\n");
-    atomic_store_explicit(&s->phase, -1, memory_order_release);
-    syscall(SYS_exit, 95);
-    __builtin_unreachable();
+int full_guest_start(struct shared *s, int version) {
+  if (version < JNI_VERSION_1_6 ||
+      !gw_jni_accepts(GW_JNI_MAX_VERSION, version) || !s->full_bridge) {
+    return EPROTO;
   }
-  guest_jni_version = hello->args[11].i;
-  if (hello->args[10].j != FB_JNI_HELLO ||
-      !gw_jni_accepts(GW_JNI_MAX_VERSION, guest_jni_version)) {
-    dprintf(2, "JNI_CAPABILITIES_MISMATCH Host capability required\n");
-    atomic_store_explicit(&s->phase, -1, memory_order_release);
-    syscall(SYS_exit, 95);
-    __builtin_unreachable();
-  }
-  hello->args[12].j = FB_JNI_ACK;
 
-#if GW_FUTEX_WAKE_FILTER
-  if (fb_context_at(G, 0)->call[0].args[7].j != FB_WAKE_FILTER_HELLO) {
-    dprintf(
-        2,
-        "WAKE_FILTER_MISMATCH Guest requires matching Host event encoding\n");
-    atomic_store_explicit(&s->phase, -1, memory_order_release);
-    syscall(SYS_exit, 94);
-    __builtin_unreachable();
-  }
-  fb_context_at(G, 0)->call[0].args[8].j = FB_WAKE_FILTER_ACK;
-#endif
+  G = (struct full_bridge *)s->full_bridge;
+  guest_jni_version = version;
+
 #if GW_RPC_PROFILE
-  metrics_connect(s);
+  int error = metrics_connect();
+  if (error) {
+    return error;
+  }
 #endif
 
   gid = 0;
   gdepth = 0;
   fb_context_at(G, 0)->guest_tid = (int)syscall(SYS_gettid);
+  return 0;
 }
 
 void full_guest_poll(void) {

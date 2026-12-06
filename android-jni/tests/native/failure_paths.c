@@ -234,11 +234,8 @@ int main(void) {
   gw_host_jni_version = 0x00010008;
   service_context = (struct host_context){.env = &environment, .id = 0};
   struct shared startup = {.full_bridge = (uintptr_t)&bridge};
-  struct fb_call *hello = &bridge.ctx[0].call[0];
-  fb_loader_offer(hello);
-  hello->args[10].j = FB_JNI_HELLO;
-  hello->args[11].i = 0x00010008;
-  full_guest_start(&startup);
+  CHECK(full_guest_start(&startup, JNI_VERSION_1_4) == EPROTO);
+  CHECK(full_guest_start(&startup, 0x00010008) == 0);
   pthread_t worker;
   assert(!pthread_create(&worker, NULL, server, NULL));
   JNIEnv *guest = &fg_env;

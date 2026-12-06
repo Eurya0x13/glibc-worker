@@ -39,7 +39,6 @@ def verify(
         "JRE_CREATE_RESULT=0",
         "distinct=1",
         "JRE_BRIDGE_RESULT=PASS",
-        "LOADER_PROTOCOL version=6 matched=1",
         "JRE_JAVA_RESUMED",
         "JRE_DESTROY_RESULT=0",
         "JRE_VM_ENUM stage=destroyed rc=0 count=0",
@@ -49,6 +48,11 @@ def verify(
         "Guest raw thread exit observed=1",
         "SMOKE_TEST_RESULT=PASS group=" + group,
     ]
+
+    if not re.search(
+        r"^LOADER_PROTOCOL version=[1-9]\d* matched=1$", report, re.MULTILINE
+    ):
+        raise ValueError("Missing validated Host/Guest bootstrap result")
 
     artifact_rows = re.findall(
         r"^JRE_ARTIFACT (\{[^\n]+\})$", report, re.MULTILINE

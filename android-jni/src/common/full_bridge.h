@@ -4,6 +4,6 @@
 #include "host_bridge.h"
 struct shared;
 void full_host_poll(void);
-void full_guest_start(struct shared *);
+int full_guest_start(struct shared *, int);
 void full_guest_poll(void);
 #endif
