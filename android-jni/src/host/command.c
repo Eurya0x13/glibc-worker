@@ -84,6 +84,11 @@ static jvalue run_command(struct host_context *c, int op, uintptr_t fn,
 #endif
   struct fb_call *r = fb_call_at(w, c->depth++);
   r->op = op;
+#ifdef GW_DOMAIN_JNI
+  if (fb_mutates_guest_tls(op)) {
+    r->tls_epoch = gw_domain_loader_epoch();
+  }
+#endif
   r->module = c->module;
   r->function = fn;
   r->error = 0;

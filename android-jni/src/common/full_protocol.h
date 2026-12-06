@@ -44,6 +44,7 @@ struct fb_call {
   _Atomic int request, response;
   uint64_t module;
   uintptr_t function;
+  uint64_t tls_epoch;
 
   union {
     char sig[FB_SYMBOL_CAPACITY];
@@ -266,6 +267,10 @@ struct fb_code_origin {
   uint64_t module;
   int retention;
 };
+
+static inline int fb_mutates_guest_tls(int op) {
+  return op == FB_LOAD || op == FB_ABORT_LOAD || op == FB_UNLOAD;
+}
 
 static inline int fb_native_operation(int op) {
   return op == FB_NATIVE || op == FB_NATIVE_TYPED;

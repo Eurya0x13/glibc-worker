@@ -106,6 +106,10 @@ GNU owner 串行执行 ELF 修改及后续 TLS 发布，每次只枚举一遍 TL
 SDK 清单记录后端、原生展开和测试钩子的选项。生产装载器调用 DSO 的 JNI
 生命周期入口。兼容夹具通过 JNI 和各自的断言验收装载行为。
 
+借用载体执行 ELF 事务时，GNU owner 在刷新 DTV 前核对装载事务序号、各载体的
+物理线程指针和当前租约。提交载体等待 owner 的回执，其他活跃载体由事务准入
+排除。映像哈希只标识制品内容。通用 C++ `thread_local` 析构准入单独跟踪。
+
 Guest GetVersion 返回协商值，GetEnv 和 AttachCurrentThread 拒绝更高或未知的版本并清空输出指针。JNI_OnLoad 的返回值也在提交装载前按同一能力检查，失败走正常回滚。JRE8 宿主最高 JNI1.8，较新 Host 最高 JNI10；这不限制宿主 Java 字节码版本，但不提供 JNI19 及以后新增槽位。
 
 低于 JNI9 的宿主收到 GetModule 请求时抛 UnsupportedOperationException；不会读取宿主 JNI 表的第 233 槽。完整 ART 行为仍需独立验证。

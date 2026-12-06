@@ -142,6 +142,10 @@ int gw_domain_call_begin(struct fb_context *context) {
 
 void gw_domain_call_end(void) {}
 
+uint64_t gw_domain_loader_epoch(void) {
+  return 9;
+}
+
 int gw_domain_loader_begin(void) {
   assert(!borrowed_lookup);
   return 0;
@@ -272,6 +276,9 @@ static void complete_command(void) {
   }
 
   assert(sequence != atomic_load(&command->response));
+  if (fb_mutates_guest_tls(command->op)) {
+    assert(command->tls_epoch == 9);
+  }
   operations[operation_count++] = command->op;
   cleanup[cleanup_count++] = command->op;
 

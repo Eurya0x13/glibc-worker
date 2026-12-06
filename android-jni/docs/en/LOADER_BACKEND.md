@@ -122,6 +122,12 @@ The SDK manifest records the selected backend, native unwind and fixture
 hooks. The production loader calls a DSO's JNI lifecycle entrypoints. Tests
 verify loader behavior through JNI and their own assertions.
 
+During a borrowed-carrier ELF transaction, the GNU owner checks the writer's
+epoch, the physical thread pointer, and the current ticket for every admitted
+carrier before refreshing its DTV. The submitting carrier waits on the owner
+mailbox while other active carriers are excluded. The image hash only identifies
+the bytes. General C++ `thread_local` destructor admission is tracked separately.
+
 Guest GetVersion returns the negotiated version. GetEnv/AttachCurrentThread reject higher/unknown versions and clear outputs; JNI_OnLoad is checked before commit and rolls back normally on rejection. JRE8 advertises at most JNI1.8; newer hosts at most JNI10. This does not limit Java bytecode versions, but JNI19+ new slots are not provided.
 
 GetModule on pre-JNI9 hosts throws UnsupportedOperationException without reading slot 233. Full ART behavior still needs validation.

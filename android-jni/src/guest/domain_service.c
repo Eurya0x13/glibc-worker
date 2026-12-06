@@ -2,6 +2,7 @@
 #include "domain_transport.h"
 #include "direct_handoff.h"
 #include "elf_executor.h"
+#include "tls_lease.h"
 #include "guest_internal.h"
 #include "nonlocal-mask.h"
 #include <dlfcn.h>
@@ -42,6 +43,38 @@ static struct gw_elf_mailbox elf_mailbox;
 #ifdef GW_JNI_BORROWED_SERVICE
 static struct jni_domain_context *borrowed_contexts;
 static int elf_uncertain;
+static uint64_t (*carrier_ticket)(void *);
+
+static int validate_carrier_tls(const struct jni_domain_context *c) {
+  if (!c->borrowed.token || !carrier_ticket) {
+    return EPROTO;
+  }
+
+  return gw_tls_match_lease(c->borrowed_physical, c->exchange.guest.tp,
+                            c->borrowed.ticket,
+                            carrier_ticket(c->borrowed.token))
+             ? 0
+             : EPROTO;
+}
+
+static int validate_tls_refresh(const struct fb_call *command) {
+  uint64_t epoch =
+      atomic_load_explicit(&session->borrowed_tls_epoch, memory_order_acquire);
+  if (!gw_tls_match_epoch(epoch, command->tls_epoch)) {
+    return EPROTO;
+  }
+
+  /* The writer's epoch proves admission is closed to other carriers.
+     The submitting carrier is parked in the synchronous owner mailbox. */
+  for (const struct jni_domain_context *c = borrowed_contexts; c;
+       c = c->borrowed_next) {
+    int error = validate_carrier_tls(c);
+    if (error) {
+      return error;
+    }
+  }
+  return 0;
+}
 
 static int publish_carrier_tls(void) {
   if (!borrowed_contexts) {
@@ -52,35 +85,40 @@ static int publish_carrier_tls(void) {
   int error = gw_borrowed_tls_collect(&tls);
   for (struct jni_domain_context *c = borrowed_contexts; !error && c;
        c = c->borrowed_next) {
-    error = gw_borrowed_tls_apply(&tls, &c->borrowed, c->exchange.guest.tp, 1);
+    error = gw_borrowed_tls_apply(&tls, &c->borrowed, c->borrowed_physical, 1);
   }
   gw_borrowed_tls_dispose(&tls);
   return error;
 }
 
 static void run_elf_operation(struct fb_call *cmd) {
+  int changes_tls = fb_mutates_guest_tls(cmd->op);
+  if (!elf_uncertain && changes_tls) {
+    elf_uncertain = validate_tls_refresh(cmd);
+  }
   if (!elf_uncertain) {
     fg_elf_operation(cmd);
-    if (cmd->op == FB_LOAD || cmd->op == FB_UNLOAD ||
-        cmd->op == FB_ABORT_LOAD) {
+    if (changes_tls) {
       elf_uncertain = publish_carrier_tls();
     }
   }
   if (elf_uncertain) {
     cmd->error = GW_DOMAIN_ELF_UNCERTAIN;
     snprintf(cmd->diagnostic, sizeof cmd->diagnostic,
-             "Cannot refresh borrowed Guest TLS (%d)", elf_uncertain);
+             "Cannot prove borrowed Guest TLS refresh (%d)", elf_uncertain);
   }
 }
 
 static int allocate_context(struct jni_domain_context *c) {
-  int error = gw_borrowed_carrier_admit(&c->borrowed, c->exchange.guest.tp,
+  c->borrowed_physical = c->exchange.guest.tp;
+  int error = gw_borrowed_carrier_admit(&c->borrowed, c->borrowed_physical,
                                         c->exchange.host_tid, NULL, 0, 262144);
   if (error) {
     return error;
   }
-  error = gw_borrowed_carrier_refresh(&c->borrowed, c->exchange.guest.tp);
-  if (error) {
+
+  if (validate_carrier_tls(c) ||
+      gw_borrowed_carrier_refresh(&c->borrowed, c->borrowed_physical)) {
     return EOWNERDEAD;
   }
 
@@ -626,7 +664,8 @@ const unsigned kind = GW_JNI_SERVICE_ADOPTED;
     goto reject;
   }
 #ifdef GW_JNI_BORROWED_SERVICE
-  if ((boot->required & borrowed) != borrowed ||
+  carrier_ticket = dlsym(RTLD_DEFAULT, "__gw_trial_ticket");
+  if ((boot->required & borrowed) != borrowed || !carrier_ticket ||
       !dlsym(RTLD_DEFAULT, "__gw_trial_detach") ||
       !dlsym(RTLD_DEFAULT, "__gw_trial_discard") ||
       !dlsym(RTLD_DEFAULT, "__gw_trial_blocks")) {

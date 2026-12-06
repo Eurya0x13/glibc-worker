@@ -42,6 +42,7 @@ DOMAIN_INTERNAL int gw_domain_borrowed(void);
 DOMAIN_INTERNAL int gw_domain_call_begin(struct fb_context *);
 DOMAIN_INTERNAL void gw_domain_call_end(void);
 DOMAIN_INTERNAL int gw_domain_loader_begin(void);
+uint64_t gw_domain_loader_epoch(void);
 DOMAIN_INTERNAL int gw_domain_loader_wait(void);
 DOMAIN_INTERNAL void gw_domain_loader_end(void);
 DOMAIN_INTERNAL int gw_domain_release_context(void);

@@ -70,6 +70,7 @@ struct jni_domain_context {
   struct gw_borrowed_carrier borrowed;
   struct jni_domain_context *borrowed_next;
   int borrowed_retirement;
+  uintptr_t borrowed_physical;
   int borrowed_stop_error;
 #ifndef GW_DOMAIN_NONLOCAL
   /* Same OS thread on both stacks. The receiver takes and clears the frame
@@ -107,6 +108,7 @@ struct jni_domain_session {
 
   _Atomic int request, response;
   int operation, error;
+  _Atomic uint64_t borrowed_tls_epoch;
   int guest_notification;
   uint64_t reserved_signals;
   uint64_t guest_virtual_signals;

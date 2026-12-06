@@ -246,6 +246,9 @@ static int borrowed_begin(int exclusive, int wait, struct fb_context *reader) {
       atomic_fetch_add(&borrowed_epoch, 1);
       if (!other_readers_active()) {
         borrowed_writer = 1;
+        atomic_store_explicit(&session.borrowed_tls_epoch,
+                              atomic_load(&borrowed_epoch),
+                              memory_order_release);
         break;
       }
 
@@ -295,6 +298,7 @@ static void borrowed_end(int exclusive) {
   }
 
   pthread_mutex_lock(&borrowed_gate);
+  atomic_store_explicit(&session.borrowed_tls_epoch, 0, memory_order_release);
   borrowed_writer = 0;
   atomic_fetch_add(&borrowed_epoch, 1);
   if (atomic_load_explicit(&borrowed_waiters, memory_order_relaxed)) {
@@ -309,6 +313,12 @@ int gw_domain_call_begin(struct fb_context *reader) {
 
 void gw_domain_call_end(void) {
   borrowed_end(0);
+}
+
+uint64_t gw_domain_loader_epoch(void) {
+  return borrowed_loads ? atomic_load_explicit(&session.borrowed_tls_epoch,
+                                               memory_order_acquire)
+                        : 0;
 }
 
 int gw_domain_loader_begin(void) {

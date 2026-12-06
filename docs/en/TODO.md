@@ -120,11 +120,12 @@ unload, and cleanup failures. Order the work by correctness dependencies.
   owner state, startup acknowledgement, and per-architecture context
   layout in core. Give JNI explicit entry points and remove manual
   register-array indices across layers.
-- [ ] **14. Complete TLS ownership.** Validate carrier leases, hardware
-  TP, and quiescence before refresh. Define which DSO pins and retires
-  C++ `thread_local` destructors, or reject images outside that
-  capability on admission. Distinguish ELF attestation from ABI,
-  dependency, and TLS review.
+- [ ] **14. Complete TLS ownership.**
+  - [x] Validate carrier leases, hardware TP, and the exclusive transaction
+    that makes refresh safe.
+  - [ ] Define which DSO pins and retires C++ `thread_local` destructors,
+    or reject images outside that capability on admission. Distinguish
+    ELF attestation from ABI, dependency, and TLS review.
 - [ ] **15. Unify fault ownership.** Make real routing follow the
   Host/Guest fault contract for `SIGTRAP`, `SIGSYS`, and switch
   windows. Give Host integration ownership of signal registration,
@@ -152,9 +153,9 @@ unload, and cleanup failures. Order the work by correctness dependencies.
 
 ## Other work
 
-- [ ] Evaluate targeted C-to-Zig migrations with independent value on
-  `experiment/zig-bindings`. Preserve the public C ABI and compare
-  correctness, build requirements, and performance.
+- [ ] Migrate the remaining project-owned C implementations to Zig,
+  one module at a time. Keep the public C ABI and verify each migration
+  on the supported architectures.
 - [ ] Verify hardware `SIGFPE` on an ARM64 device with writable
   `FPCR.IOE`. [Conditional acceptance](../../core/docs/en/BORROWED_CARRIER.md#arm64-hardware-sigfpe)
 
