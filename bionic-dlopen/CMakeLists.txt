@@ -34,6 +34,7 @@ add_custom_command(OUTPUT "${route_object}"
     --global-cache-dir "${CMAKE_CURRENT_SOURCE_DIR}/build/zig-global-cache"
     -Dtarget=${route_zig_target} -Dcpu=baseline
   DEPENDS build.zig src/dlopen_host.zig src/elf_route.zig src/module_registry.zig
+    src/backend_lifecycle.zig src/backend_lifecycle.h
   VERBATIM)
 set_source_files_properties("${route_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
 add_custom_target(dlopen_route DEPENDS "${route_object}")

@@ -10,7 +10,7 @@
  * claim to start a second libc; the JNI integration tests cover that runtime.
  */
 static const struct gw_dlopen_api_v1 *api;
-static int resolves, opens, closes, fail_next;
+static int resolves, opens, closes, fail_next, fail_resolve;
 static uint64_t failed_id;
 
 static void temp_path(char *path, size_t capacity, const char *stem) {
@@ -45,10 +45,19 @@ static int answer(int value) {
 static int resolve(void *context, const char *path, char image[GW_LOADER_PATH],
                    struct gw_loader_error *error, void *unused) {
   (void)context;
-  (void)error;
   (void)unused;
 
   resolves++;
+  if (fail_resolve) {
+    /* No slot exists yet. The resolver still owns this operation and can
+       call back into the loader while stop refuses to release its wiring. */
+    struct gw_loader_error stop_error;
+    assert(!gw_dlopen_last_handle());
+    assert(gw_dlopen_stop(&stop_error) == GW_ERROR &&
+           stop_error.code == GW_E_BUSY);
+    return gw_dlopen_fail(error, GW_E_IMAGE, "controlled resolver failure");
+  }
+
   snprintf(image, GW_LOADER_PATH, "%s", path);
   return GW_OK;
 }
@@ -188,7 +197,13 @@ int main(int argc, char **argv) {
   struct gw_dlopen_config config = {
       .transport = {load, close_image, find, current_module},
       .resolve_image = resolve};
+  assert(!gw_dlopen_last_handle());
+  assert(gw_dlopen_activate(&error) == GW_ERROR &&
+         error.code == GW_E_NOT_READY);
+  assert(gw_dlopen_stop(&error) == GW_ERROR && error.code == GW_E_NOT_READY);
   assert(gw_dlopen_configure(&config, &error) == GW_OK);
+  assert(gw_dlopen_configure(&config, &error) == GW_ERROR &&
+         error.code == GW_E_BUSY);
 
   if (argc != 1) {
     assert(argc == 4);
@@ -216,10 +231,16 @@ int main(int argc, char **argv) {
   assert(gw_dlopen_activate(&error) == GW_OK);
   assert(api->open(NULL, path, GW_OPEN_AUTO, &lib, &error) == GW_ERROR);
   assert(error.code == GW_E_IMAGE && !lib.handle && opens == 0);
+  fail_resolve = 1;
+  assert(api->open(NULL, path, GW_OPEN_GUEST, &lib, &error) == GW_ERROR);
+  assert(error.code == GW_E_IMAGE && !lib.handle && opens == 0);
+  fail_resolve = 0;
+
   assert(api->open(NULL, path, GW_OPEN_GUEST, &lib, &error) == GW_OK);
   assert(lib.metadata == 71 && api->owns_handle(lib.handle));
+  assert(gw_dlopen_last_handle() == lib.handle);
   assert(api->open(NULL, path, GW_OPEN_GUEST, &duplicate, &error) == GW_ERROR);
-  assert(error.code == GW_E_DUPLICATE);
+  assert(error.code == GW_E_DUPLICATE && gw_dlopen_last_handle() == lib.handle);
 
   void *entry = NULL;
   assert(api->find(NULL, lib.handle, "answer", NULL, &entry, &error) == GW_OK);
@@ -235,13 +256,16 @@ int main(int argc, char **argv) {
   uint64_t old = lib.handle;
   assert(api->close(NULL, old, &error) == GW_OK);
   assert(api->owns_handle(old) && api->module_state(old) == GW_MODULE_STALE);
+  assert(gw_dlopen_last_handle() == old);
 
   fail_next = 1;
   assert(api->open(NULL, path, GW_OPEN_GUEST, &lib, &error) == GW_ERROR);
-  assert(!lib.handle && error.code == GW_E_LOAD);
+  assert(!lib.handle && error.code == GW_E_LOAD &&
+         gw_dlopen_last_handle() == old);
   assert(api->module_state(failed_id) == GW_MODULE_STALE);
   assert(api->open(NULL, path, GW_OPEN_GUEST, &lib, &error) == GW_OK);
   assert(lib.handle != old && lib.handle != failed_id);
+  assert(gw_dlopen_last_handle() == lib.handle);
   assert(!gw_dlopen_scope_enter(failed_id) &&
          gw_dlopen_scope_enter(lib.handle));
   assert(gw_dlopen_scope_leave(lib.handle));
@@ -251,7 +275,14 @@ int main(int argc, char **argv) {
   assert(opens == 3 && closes == 2);
 
   module_capacity();
+  uint64_t last = gw_dlopen_last_handle();
+  assert(last && api->module_state(last) == GW_MODULE_STALE);
   assert(gw_dlopen_stop(&error) == GW_OK);
+  assert(gw_dlopen_last_handle() == last);
+  assert(gw_dlopen_activate(&error) == GW_ERROR &&
+         error.code == GW_E_NOT_READY);
+  assert(gw_dlopen_configure(&config, &error) == GW_ERROR &&
+         error.code == GW_E_BUSY);
   assert(api->close(NULL, 42, &error) == GW_PASS);
   unlink(path);
   puts("DLOPEN_C_CONTRACT result=PASS jni_required=0 opaque_metadata=71");

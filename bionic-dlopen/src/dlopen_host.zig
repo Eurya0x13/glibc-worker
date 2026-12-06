@@ -5,5 +5,8 @@ pub const panic = route.panic;
 
 comptime {
     _ = route;
-    if (!@import("route_options").classifier_only) _ = @import("module_registry.zig");
+    if (!@import("route_options").classifier_only) {
+        _ = @import("module_registry.zig");
+        _ = @import("backend_lifecycle.zig");
+    }
 }

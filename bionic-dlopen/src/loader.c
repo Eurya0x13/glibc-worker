@@ -3,17 +3,13 @@
    transport on the Guest side; this layer owns no VM and pumps no JNI. */
 #define _GNU_SOURCE
 #include "dlopen_backend.h"
+#include "backend_lifecycle.h"
 #include "elf_route.h"
 #include "module_registry.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
-
-/* Backend lifecycle is strictly one-way: configure, activate, stop. No
-   transition returns to an earlier state, so a process gets exactly one
-   loader instance and cannot reconfigure it. */
-enum backend_state { UNCONFIGURED, CONFIGURED, READY, STOPPED };
 
 _Static_assert(FB_MODULES == 64 &&
                    FB_MODULE_TAG == UINT64_C(0x474c000000000000) &&
@@ -30,33 +26,9 @@ _Static_assert(GW_CLOSE_ALLOWED == 0 && GW_CLOSE_HELD == 1 &&
                "Zig registry close decision ABI");
 
 static struct gw_dlopen_config config;
-static enum backend_state state;
-/* Open transactions and synchronous close probes can use config even with
-   an empty module table. The lock protects their admission against stop. */
-static unsigned inflight_operations;
-/* Handle of the most recent committed open; 0 until the first success. */
-static uint64_t last_handle;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 /* Entirely bionic-owned; this condition variable never crosses the bridge. */
 static pthread_cond_t quiescent = PTHREAD_COND_INITIALIZER;
-
-/* A synchronous closer cannot hold its target, or wait while keeping
-   another scope that a borrower might need to return. */
-static int check_close_scopes(uint64_t id, struct gw_loader_error *error) {
-  switch (gw_module_close_conflict(id)) {
-    case GW_CLOSE_HELD:
-      return gw_dlopen_fail(
-          error, GW_E_BUSY,
-          "Cannot close a module held by this thread's execution scope");
-    case GW_CLOSE_WOULD_WAIT:
-      return gw_dlopen_fail(
-          error, GW_E_BUSY,
-          "Cannot wait for module borrows while holding an execution scope");
-    case GW_CLOSE_ALLOWED:
-      return GW_OK;
-  }
-  __builtin_unreachable();
-}
 
 static void quarantine_locked(void) {
   gw_module_quarantine();
@@ -78,6 +50,31 @@ void gw_loader_scope_drained(void) {
 static int quarantine_error(struct gw_loader_error *error) {
   return gw_dlopen_fail(error, GW_E_QUARANTINED,
                         "Guest bridge quarantined; discard process");
+}
+
+static int refuse_close(enum gw_backend_result admission,
+                        struct gw_loader_error *error) {
+  switch (admission) {
+    case GW_BACKEND_QUARANTINED:
+      return quarantine_error(error);
+    case GW_BACKEND_STALE:
+      return gw_dlopen_fail(error, GW_E_HANDLE,
+                            "Guest library handle is stale or closing");
+    case GW_BACKEND_SELF_ACTIVE:
+      return gw_dlopen_fail(
+          error, GW_E_BUSY,
+          "Cannot unload a Guest image from its active callback");
+    case GW_BACKEND_SCOPE_HELD:
+      return gw_dlopen_fail(
+          error, GW_E_BUSY,
+          "Cannot close a module held by this thread's execution scope");
+    case GW_BACKEND_SCOPE_WOULD_WAIT:
+      return gw_dlopen_fail(
+          error, GW_E_BUSY,
+          "Cannot wait for module borrows while holding an execution scope");
+    default:
+      __builtin_unreachable();
+  }
 }
 
 /* Called with lock held. FAILED may carry id 0 if reservation failed. */
@@ -119,14 +116,14 @@ static int module_state(uint64_t id) {
    no borrow and pins no module. */
 uint64_t gw_dlopen_last_handle(void) {
   pthread_mutex_lock(&lock);
-  uint64_t id = last_handle;
+  uint64_t id = gw_backend_last_handle();
   pthread_mutex_unlock(&lock);
   return id;
 }
 
 int gw_dlopen_enter(uint64_t id) {
   pthread_mutex_lock(&lock);
-  int ok = !gw_module_is_quarantined() && state == READY && gw_module_pin(id);
+  int ok = gw_backend_pin(id);
   pthread_mutex_unlock(&lock);
   return ok;
 }
@@ -153,20 +150,17 @@ int gw_dlopen_configure(const struct gw_dlopen_config *value,
   }
 
   pthread_mutex_lock(&lock);
-  if (gw_module_is_quarantined()) {
+  enum gw_backend_result admission = gw_backend_configure();
+  if (admission != GW_BACKEND_ADMITTED) {
     pthread_mutex_unlock(&lock);
-    return quarantine_error(error);
-  }
-
-  if (state != UNCONFIGURED) {
-    pthread_mutex_unlock(&lock);
-    return gw_dlopen_fail(
-        error, GW_E_BUSY,
-        "Guest loader already configured; runtime recreation unsupported");
+    return admission == GW_BACKEND_QUARANTINED
+               ? quarantine_error(error)
+               : gw_dlopen_fail(error, GW_E_BUSY,
+                                "Guest loader already configured; runtime "
+                                "recreation unsupported");
   }
 
   config = *value;
-  state = CONFIGURED;
   pthread_mutex_unlock(&lock);
   printf("LOADER_BACKEND configured=1 abi=%u\n", GW_DLOPEN_ABI_V1);
   return GW_OK;
@@ -177,18 +171,16 @@ int gw_dlopen_configure(const struct gw_dlopen_config *value,
 int gw_dlopen_activate(struct gw_loader_error *error) {
   clear_error(error);
   pthread_mutex_lock(&lock);
-  if (gw_module_is_quarantined()) {
+  enum gw_backend_result admission = gw_backend_activate();
+  if (admission != GW_BACKEND_ADMITTED) {
     pthread_mutex_unlock(&lock);
-    return quarantine_error(error);
+    return admission == GW_BACKEND_QUARANTINED
+               ? quarantine_error(error)
+               : gw_dlopen_fail(
+                     error, GW_E_NOT_READY,
+                     "Guest loader cannot activate in current state");
   }
 
-  if (state != CONFIGURED) {
-    pthread_mutex_unlock(&lock);
-    return gw_dlopen_fail(error, GW_E_NOT_READY,
-                          "Guest loader cannot activate in current state");
-  }
-
-  state = READY;
   pthread_mutex_unlock(&lock);
   printf("LOADER_BACKEND ready=1\n");
   return GW_OK;
@@ -201,24 +193,24 @@ int gw_dlopen_activate(struct gw_loader_error *error) {
 int gw_dlopen_stop(struct gw_loader_error *error) {
   clear_error(error);
   pthread_mutex_lock(&lock);
-  if (gw_module_is_quarantined()) {
+  enum gw_backend_result admission = gw_backend_stop();
+  if (admission == GW_BACKEND_QUARANTINED) {
     pthread_mutex_unlock(&lock);
     return quarantine_error(error);
   }
 
-  if (state != READY && state != CONFIGURED) {
+  if (admission == GW_BACKEND_NOT_READY) {
     pthread_mutex_unlock(&lock);
     return gw_dlopen_fail(error, GW_E_NOT_READY, "Guest loader is not running");
   }
 
-  if (inflight_operations || gw_module_has_slots()) {
+  if (admission == GW_BACKEND_BUSY) {
     pthread_mutex_unlock(&lock);
     return gw_dlopen_fail(
         error, GW_E_BUSY,
         "Guest loader still has active modules or in-flight operations");
   }
 
-  state = STOPPED;
   pthread_cond_broadcast(&quiescent);
   pthread_mutex_unlock(&lock);
   printf("LOADER_BACKEND stopped=1\n");
@@ -297,7 +289,7 @@ static int finish_load(uint64_t id, int accepted, int can_commit,
   } else if (check_load_borrows(id, error) == GW_OK) {
     gw_module_finish_load(id, accepted);
     if (accepted) {
-      last_handle = id;
+      gw_backend_record_commit(id);
       observe(GW_DLOPEN_OPENED, id, metadata);
       result->handle = id;
       result->metadata = metadata;
@@ -339,18 +331,14 @@ static int loader_open(void *context, const char *path, uint32_t flags,
   }
 
   pthread_mutex_lock(&lock);
-  if (gw_module_is_quarantined()) {
+  enum gw_backend_result admission = gw_backend_begin_open();
+  if (admission != GW_BACKEND_ADMITTED) {
     pthread_mutex_unlock(&lock);
-    return quarantine_error(error);
+    return admission == GW_BACKEND_QUARANTINED
+               ? quarantine_error(error)
+               : gw_dlopen_fail(error, GW_E_NOT_READY,
+                                "Guest loader is not ready");
   }
-
-  if (state != READY) {
-    pthread_mutex_unlock(&lock);
-    return gw_dlopen_fail(error, GW_E_NOT_READY, "Guest loader is not ready");
-  }
-  /* Registered only after READY was confirmed, so stop() cannot pass while
-     this open is between classification and commit. */
-  inflight_operations++;
   pthread_mutex_unlock(&lock);
 
   char image[GW_LOADER_PATH] = {0};
@@ -388,7 +376,7 @@ static int loader_open(void *context, const char *path, uint32_t flags,
 
 done:
   pthread_mutex_lock(&lock);
-  inflight_operations--;
+  gw_backend_end_operation();
   pthread_mutex_unlock(&lock);
   return rc;
 }
@@ -469,9 +457,9 @@ int gw_dlopen_defer_close(uint64_t id, struct gw_loader_error *error) {
   }
 
   pthread_mutex_lock(&lock);
-  if (gw_module_is_quarantined() || state != READY ||
-      gw_module_state(id) != GW_MODULE_LIVE) {
-    int rc = gw_module_is_quarantined()
+  enum gw_backend_result admission = gw_backend_allow_deferred_close(id);
+  if (admission != GW_BACKEND_ADMITTED) {
+    int rc = admission == GW_BACKEND_QUARANTINED
                  ? quarantine_error(error)
                  : gw_dlopen_fail(error, GW_E_HANDLE,
                                   "Guest handle is stale or closing");
@@ -506,7 +494,8 @@ int gw_dlopen_finish_close(void *context, uint64_t id,
 int gw_dlopen_wait_close(void *context, struct gw_loader_error *error) {
   clear_error(error);
   pthread_mutex_lock(&lock);
-  while (!gw_module_is_quarantined() && state == READY) {
+  enum gw_backend_result admission;
+  while ((admission = gw_backend_wait_close_status()) == GW_BACKEND_ADMITTED) {
     uint64_t id = gw_module_claim_ready_close();
     if (id) {
       int rc = drain_close(context, id, 1, error);
@@ -515,10 +504,11 @@ int gw_dlopen_wait_close(void *context, struct gw_loader_error *error) {
     }
     pthread_cond_wait(&quiescent, &lock);
   }
-  int rc = gw_module_is_quarantined() ? quarantine_error(error)
-           : state == STOPPED         ? GW_PASS
-                                      : gw_dlopen_fail(error, GW_E_NOT_READY,
-                                                       "Guest loader is not ready");
+  int rc =
+      admission == GW_BACKEND_QUARANTINED ? quarantine_error(error)
+      : admission == GW_BACKEND_STOPPED
+          ? GW_PASS
+          : gw_dlopen_fail(error, GW_E_NOT_READY, "Guest loader is not ready");
   pthread_mutex_unlock(&lock);
   return rc;
 }
@@ -532,21 +522,16 @@ static int loader_close(void *context, uint64_t id,
   }
 
   pthread_mutex_lock(&lock);
-  if (gw_module_is_quarantined()) {
+  enum gw_backend_result admission = gw_backend_begin_close_probe(id);
+  if (admission != GW_BACKEND_ADMITTED) {
+    if (admission == GW_BACKEND_QUARANTINED || admission == GW_BACKEND_STALE) {
+      pthread_mutex_unlock(&lock);
+      return refuse_close(admission, error);
+    }
+    int rc = refuse_close(admission, error);
     pthread_mutex_unlock(&lock);
-    return quarantine_error(error);
+    return rc;
   }
-
-  if (state != READY || gw_module_state(id) != GW_MODULE_LIVE) {
-    pthread_mutex_unlock(&lock);
-    return gw_dlopen_fail(error, GW_E_HANDLE,
-                          "Guest library handle is stale or closing");
-  }
-  if (check_close_scopes(id, error) == GW_ERROR) {
-    pthread_mutex_unlock(&lock);
-    return GW_ERROR;
-  }
-  inflight_operations++;
   pthread_mutex_unlock(&lock);
 
   /* Probe without holding the lifecycle lock. Another close can remove
@@ -554,26 +539,17 @@ static int loader_close(void *context, uint64_t id,
   int self = config.transport.current_module(context) == id;
 
   pthread_mutex_lock(&lock);
-  int rc = GW_ERROR;
-  if (gw_module_is_quarantined()) {
-    rc = quarantine_error(error);
-  } else if (self) {
-    rc = gw_dlopen_fail(error, GW_E_BUSY,
-                        "Cannot unload a Guest image from its active callback");
-  } else if (gw_module_state(id) != GW_MODULE_LIVE) {
-    rc = gw_dlopen_fail(error, GW_E_HANDLE,
-                        "Guest library handle is stale or closing");
-  } else if (check_close_scopes(id, error) != GW_ERROR) {
-    if (gw_module_start_close(id, 0)) {
-      rc = drain_close(context, id, 0, error);
-    } else {
-      rc = gw_dlopen_fail(
-          error, GW_E_BUSY,
-          "Cannot wait for module borrows while holding an execution scope");
-    }
+  int rc;
+  admission = gw_backend_finish_close_probe(id, self);
+  if (admission != GW_BACKEND_ADMITTED) {
+    rc = refuse_close(admission, error);
+  } else if (gw_module_start_close(id, 0)) {
+    rc = drain_close(context, id, 0, error);
+  } else {
+    rc = refuse_close(GW_BACKEND_SCOPE_WOULD_WAIT, error);
   }
 
-  inflight_operations--;
+  gw_backend_end_operation();
   pthread_mutex_unlock(&lock);
   return rc;
 }
