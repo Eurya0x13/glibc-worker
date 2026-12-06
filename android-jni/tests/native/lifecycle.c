@@ -11,10 +11,11 @@
 #include "host_bridge.h"
 #include "bootstrap_wire.h"
 #include "host_internal.h"
+#include "host_lifecycle.h"
 #include "jni_vm_adapter.h"
 #include "dlopen_backend.h"
 
-static int mode, created, deleted;
+static int mode, created, deleted, loader_busy;
 
 int gw_domain_context_start(struct host_context *ctx) {
   (void)ctx;
@@ -60,6 +61,13 @@ int __real_pthread_join(pthread_t, void **);
 
 int __wrap_pthread_join(pthread_t t, void **p) {
   return mode == 5 ? EINVAL : __real_pthread_join(t, p);
+}
+
+int __real_gw_loader_stop(struct gw_loader_error *);
+
+int __wrap_gw_loader_stop(struct gw_loader_error *error) {
+  return loader_busy ? gw_dlopen_fail(error, GW_E_BUSY, "injected loader busy")
+                     : __real_gw_loader_stop(error);
 }
 
 static jint version(JNIEnv *env) {
@@ -168,6 +176,8 @@ static int restore(JNIEnv *e, struct gw_loader_error *error) {
 }
 static const struct gw_jni_vm_adapter_v1 adapter = {
     GW_JNI_VM_ADAPTER_V1, sizeof adapter, install, restore};
+static const struct gw_jni_vm_adapter_v1 rival = {
+    GW_JNI_VM_ADAPTER_V1, sizeof rival, install, restore};
 
 static void *foreign_lifecycle(void *unused) {
   (void)unused;
@@ -182,6 +192,82 @@ static void *foreign_lifecycle(void *unused) {
 
 static pthread_barrier_t start_barrier;
 static _Atomic int winners;
+
+struct registration_attempt {
+  const struct gw_jni_vm_adapter_v1 *candidate;
+  int result;
+};
+
+static void wait_for_peer(void) {
+  int rc = pthread_barrier_wait(&start_barrier);
+  assert(!rc || rc == PTHREAD_BARRIER_SERIAL_THREAD);
+}
+
+static void *race_registration(void *opaque) {
+  struct registration_attempt *attempt = opaque;
+  wait_for_peer();
+  attempt->result = gw_jni_register_vm_adapter(attempt->candidate);
+  return NULL;
+}
+
+static _Atomic(uintptr_t) private_slot;
+static _Atomic unsigned discarded_slots;
+
+static void *contended_slot_allocate(void) {
+  /* Both callers must observe an empty slot before either may publish. */
+  wait_for_peer();
+  void *allocation = malloc(1);
+  assert(allocation);
+  return allocation;
+}
+
+static void discard_slot(void *candidate) {
+  atomic_fetch_add(&discarded_slots, 1);
+  free(candidate);
+}
+
+static void *race_slot_publication(void *unused) {
+  (void)unused;
+  return gw_host_slot_lookup(&private_slot, contended_slot_allocate,
+                             discard_slot);
+}
+
+static void race_host_admission(void) {
+  struct gw_host_bridge_config selected = options;
+  selected.flags = GW_HOST_VM_ADAPTER;
+  assert(full_host_start(&startup, &env, &selected) == JNI_ERR);
+  assert(full_host_state() == GW_HOST_NEW);
+
+  struct registration_attempt attempts[] = {{&adapter, GW_ERROR},
+                                            {&rival, GW_ERROR}};
+  pthread_t threads[2];
+  assert(!pthread_barrier_init(&start_barrier, NULL, 2));
+  for (int i = 0; i < 2; i++) {
+    assert(!pthread_create(&threads[i], NULL, race_registration, &attempts[i]));
+  }
+  for (int i = 0; i < 2; i++) {
+    assert(!pthread_join(threads[i], NULL));
+  }
+  int winner = attempts[0].result == GW_OK ? 0 : 1;
+  assert(attempts[winner].result == GW_OK &&
+         attempts[1 - winner].result == GW_ERROR);
+  assert(gw_jni_register_vm_adapter(attempts[1 - winner].candidate) ==
+         GW_ERROR);
+  assert(gw_jni_register_vm_adapter(attempts[winner].candidate) == GW_OK);
+
+  void *slots[2];
+  for (int i = 0; i < 2; i++) {
+    assert(!pthread_create(&threads[i], NULL, race_slot_publication, NULL));
+  }
+  for (int i = 0; i < 2; i++) {
+    assert(!pthread_join(threads[i], &slots[i]));
+  }
+  assert(!pthread_barrier_destroy(&start_barrier));
+  assert(slots[0] && slots[0] == slots[1] &&
+         atomic_load(&discarded_slots) == 1);
+  assert(gw_host_slot_lookup(&private_slot, NULL, discard_slot) == slots[0]);
+  free((void *)atomic_exchange(&private_slot, 0));
+}
 
 static void simulate_bootstrap(void) {
   boot.magic = GW_JNI_BOOTSTRAP_MAGIC;
@@ -208,6 +294,11 @@ static void *race_start(void *unused) {
 
 static void run_case(void) {
   assert(full_host_state() == GW_HOST_NEW);
+
+  if (mode == 9) {
+    race_host_admission();
+    return;
+  }
 
   if (mode == 8) {
     pthread_t threads[2];
@@ -281,6 +372,11 @@ static void run_case(void) {
         assert(full_host_shutdown() == JNI_ERR);
         gw_host_current->depth = 0;
         assert(full_host_state() == GW_HOST_READY && !deleted);
+
+        loader_busy = 1;
+        assert(full_host_shutdown() == JNI_ERR);
+        assert(full_host_state() == GW_HOST_READY && !deleted);
+        loader_busy = 0;
       }
       int stopped = full_host_shutdown();
       assert(stopped == (mode ? JNI_ERR : JNI_OK));
@@ -304,7 +400,7 @@ static void run_case(void) {
 }
 
 int main(void) {
-  for (mode = 0; mode < 9; mode++) {
+  for (mode = 0; mode < 10; mode++) {
     pid_t pid = fork();
     assert(pid >= 0);
     if (!pid) {
@@ -320,8 +416,11 @@ int main(void) {
   }
 
   puts(
-      "{\"result\":\"PASS\",\"scenarios\":9,\"singleton\":true,"
+      "{\"result\":\"PASS\",\"scenarios\":10,\"singleton\":true,"
       "\"concurrent_start_excluded\":true,"
+      "\"concurrent_adapter_registration\":true,\"concurrent_private_slot\":"
+      "true,"
+      "\"busy_shutdown_retry\":true,"
       "\"owner_thread\":true,\"terminal_shutdown\":true,"
       "\"startup_failure_retained\":true,\"unsafe_shutdown_retained\":true}");
 }

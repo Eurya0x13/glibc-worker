@@ -12,6 +12,7 @@
 #include "jni_vm_adapter.h"
 #include "image_policy.h"
 #include "host_bridge.h"
+#include "host_lifecycle.h"
 #include "bootstrap_wire.h"
 #ifdef GW_DOMAIN_NONLOCAL
 #include "nonlocal.h"
@@ -21,13 +22,39 @@ struct full_bridge *gw_host_bridge;
 JavaVM *gw_host_vm;
 jint gw_host_jni_version;
 __thread struct host_context *gw_host_current;
-static _Atomic int lifecycle = GW_HOST_NEW;
 static pthread_t lifecycle_owner;
+static pthread_mutex_t lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+_Static_assert(GW_HOST_NEW == 0 && GW_HOST_STARTING == 1 &&
+                   GW_HOST_STARTED == 2 && GW_HOST_READY == 3 &&
+                   GW_HOST_STOPPING == 4 && GW_HOST_STOPPED == 5 &&
+                   GW_HOST_QUARANTINED == 6 && FB_FREE == 0 &&
+                   FB_RUNNING == 2 && FB_GUEST_ATTACH == 6 &&
+                   FB_ATTACH_STARTING == 7 && FB_ATTACH_FAILED == 9 &&
+                   JNI_OK == 0 && JNI_ERR == -1 &&
+                   sizeof(_Atomic(uintptr_t)) == sizeof(uintptr_t) &&
+                   _Alignof(_Atomic(uintptr_t)) == _Alignof(uintptr_t) &&
+                   sizeof(_Atomic int) == sizeof(int) &&
+                   _Alignof(_Atomic int) == _Alignof(int),
+               "Host lifecycle Zig ABI");
+
+static void lock_lifecycle(void) {
+  if (pthread_mutex_lock(&lifecycle_mutex)) {
+    abort();
+  }
+}
+
+static void unlock_lifecycle(void) {
+  if (pthread_mutex_unlock(&lifecycle_mutex)) {
+    abort();
+  }
+}
+
+static const struct gw_host_claim_ops claim_ops = {
+    lock_lifecycle, unlock_lifecycle, gw_dlopen_is_quarantined};
 
 enum gw_host_state full_host_state(void) {
-  return gw_dlopen_is_quarantined() ? GW_HOST_QUARANTINED
-                                    : (enum gw_host_state)atomic_load_explicit(
-                                          &lifecycle, memory_order_acquire);
+  return gw_host_lifecycle_phase(gw_dlopen_is_quarantined());
 }
 
 static int lifecycle_on_owner(int expected) {
@@ -45,29 +72,18 @@ struct host_slot {
 #endif
 };
 
+static void *allocate_host_slot(void) {
+  return calloc(1, sizeof(struct host_slot));
+}
+
 static struct host_slot *host_slot(int id, int create) {
   struct fb_context *w = fb_context_at(gw_host_bridge, id);
   if (!w) {
     return NULL;
   }
 
-  uintptr_t value =
-      atomic_load_explicit(&w->host_private, memory_order_acquire);
-  if (!value && create) {
-    struct host_slot *fresh = calloc(1, sizeof *fresh);
-    if (!fresh) {
-      return NULL;
-    }
-    if (atomic_compare_exchange_strong_explicit(
-            &w->host_private, &value, (uintptr_t)fresh, memory_order_acq_rel,
-            memory_order_acquire)) {
-      value = (uintptr_t)fresh;
-    } else {
-      free(fresh);
-    }
-  }
-
-  struct host_slot *slot = (void *)value;
+  struct host_slot *slot = gw_host_slot_lookup(
+      &w->host_private, create ? allocate_host_slot : NULL, free);
 #if GW_RPC_PROFILE
   if (slot) {
     atomic_store_explicit(&w->host_metrics, (uintptr_t)&slot->metrics,
@@ -95,13 +111,8 @@ int gw_jni_register_vm_adapter(const struct gw_jni_vm_adapter_v1 *adapter) {
     return GW_ERROR;
   }
 
-  if (full_host_state() != GW_HOST_NEW || gw_host_bridge ||
-      (vm_adapter && vm_adapter != adapter)) {
-    return GW_ERROR;
-  }
-
-  vm_adapter = adapter;
-  return GW_OK;
+  return gw_host_lifecycle_register_adapter(adapter, &claim_ops) ? GW_OK
+                                                                 : GW_ERROR;
 }
 #if GW_RPC_PROFILE
 _Thread_local struct gw_rpc_row *gw_rpc_current
@@ -426,13 +437,13 @@ struct host_context *fh_context(JNIEnv *env, struct gw_loader_error *error) {
     w->host_tid = (int)syscall(SYS_gettid);
     w->origin = 0;
 
-    struct host_context *c = &host_slot(i, 0)->context;
+    struct host_context *c = &slot->context;
     memset(c, 0, sizeof *c);
     c->id = i;
     c->env = env;
     gw_host_current = c;
 #if GW_RPC_PROFILE
-    gw_rpc_current = &host_slot(i, 0)->metrics;
+    gw_rpc_current = &slot->metrics;
 #endif
     if (pthread_setspecific(context_key, c)) {
       gw_host_current = NULL;
@@ -479,12 +490,13 @@ struct host_context *fh_context(JNIEnv *env, struct gw_loader_error *error) {
 static void *attached_helper(void *opaque) {
   int i = (int)(intptr_t)opaque;
   struct fb_context *w = fb_context_at(gw_host_bridge, i);
-  struct host_context *c = &host_slot(i, 0)->context;
+  struct host_slot *slot = host_slot(i, 0);
+  struct host_context *c = &slot->context;
   memset(c, 0, sizeof *c);
   c->id = i;
   gw_host_current = c;
 #if GW_RPC_PROFILE
-  gw_rpc_current = &host_slot(i, 0)->metrics;
+  gw_rpc_current = &slot->metrics;
 #endif
 
   JNIEnv *env = NULL;
@@ -568,9 +580,9 @@ static void *host_controller(void *unused) {
     }
     for (int i = 1; i < fb_context_capacity(gw_host_bridge); i++) {
       struct fb_context *w = fb_context_at(gw_host_bridge, i);
-      int state = FB_GUEST_ATTACH;
-      if (atomic_compare_exchange_strong(&w->state, &state,
-                                         FB_ATTACH_STARTING)) {
+      enum gw_host_slot_action action = gw_host_slot_action_for(
+          &w->state, &w->origin, &w->host_done, &w->guest_done);
+      if (action == GW_HOST_SLOT_ATTACH) {
         struct host_slot *slot = host_slot(i, 1);
         if (slot) {
           slot->helper_live = 1;
@@ -586,9 +598,7 @@ static void *host_controller(void *unused) {
           atomic_fetch_add(&gw_host_bridge->errors, 1);
           fb_event_notify(&w->guest_event);
         }
-      } else if ((state == FB_RUNNING || state == FB_ATTACH_FAILED) &&
-                 w->origin && atomic_load(&w->host_done) &&
-                 atomic_load(&w->guest_done)) {
+      } else if (action == GW_HOST_SLOT_REAP) {
         struct host_slot *slot = host_slot(i, 0);
         if (slot && slot->helper_live) {
           pthread_join(slot->helper, NULL);
@@ -768,15 +778,13 @@ int full_host_start(struct full_bridge **bridge, JNIEnv *env,
     return JNI_ERR;
   }
 
-  if ((options->flags & GW_HOST_VM_ADAPTER) && !vm_adapter) {
+  enum gw_host_start_claim claim = gw_host_lifecycle_claim(
+      (options->flags & GW_HOST_VM_ADAPTER) != 0, &vm_adapter, &claim_ops);
+  if (claim == GW_HOST_ADAPTER_MISSING) {
     fprintf(stderr, "JNI adapter requested but jvm-jni is not registered\n");
     return JNI_ERR;
   }
-  int expected = GW_HOST_NEW;
-  if (gw_dlopen_is_quarantined() ||
-      !atomic_compare_exchange_strong_explicit(
-          &lifecycle, &expected, GW_HOST_STARTING, memory_order_acq_rel,
-          memory_order_acquire)) {
+  if (claim != GW_HOST_CLAIMED) {
     return JNI_ERR;
   }
   lifecycle_owner = pthread_self();
@@ -784,7 +792,7 @@ int full_host_start(struct full_bridge **bridge, JNIEnv *env,
   if (result != JNI_OK) {
     gw_dlopen_quarantine();
   } else {
-    atomic_store_explicit(&lifecycle, GW_HOST_STARTED, memory_order_release);
+    gw_host_lifecycle_complete(GW_HOST_COMPLETE_START);
   }
   return result;
 }
@@ -819,7 +827,7 @@ int full_host_ready(const struct gw_jni_bootstrap *boot) {
   int result = accept_guest(boot);
 
   if (result == JNI_OK) {
-    atomic_store_explicit(&lifecycle, GW_HOST_READY, memory_order_release);
+    gw_host_lifecycle_complete(GW_HOST_COMPLETE_READY);
   } else {
     gw_dlopen_quarantine();
   }
@@ -860,9 +868,7 @@ static int shutdown_contexts_idle(void) {
 
   for (int i = 0; i < fb_context_capacity(gw_host_bridge); i++) {
     struct fb_context *w = fb_context_at(gw_host_bridge, i);
-    int state = atomic_load_explicit(&w->state, memory_order_acquire);
-    if ((state != FB_FREE && (state != FB_RUNNING || atomic_load(&w->origin) ||
-                              atomic_load(&w->closing))) ||
+    if (!gw_host_slot_idle(&w->state, &w->origin, &w->closing) ||
         !shutdown_requests_idle(w)) {
       fprintf(stderr,
               "JNI shutdown refused: context=%d state=%d origin=%d "
@@ -880,35 +886,35 @@ int fh_on_shutdown_owner(void) {
   return lifecycle_on_owner(GW_HOST_READY);
 }
 
-/* Teardown mirrors full_host_start on the launcher thread: the loader must
-   stop cleanly (it refuses while guest images remain live), helpers are
-   woken and joined, and the array cache, ID cache, and pinned refs are
-   released. The bridge mapping is left in place on purpose — gw_host_bridge
-   stays set so a second start is refused. */
-int full_host_shutdown(void) {
-  if (!fh_on_shutdown_owner() || !shutdown_contexts_idle()) {
-    return JNI_ERR;
-  }
-  atomic_store_explicit(&lifecycle, GW_HOST_STOPPING, memory_order_release);
-  JNIEnv *env = gw_host_current->env;
-  struct gw_loader_error error = {0};
-  if (gw_loader_stop(&error) != GW_OK) {
-    printf("LOADER_BACKEND teardown_refused=%s\n", error.message);
-    if (error.code == GW_E_BUSY) {
-      atomic_store_explicit(&lifecycle, GW_HOST_READY, memory_order_release);
-    } else {
-      gw_dlopen_quarantine();
-    }
-    return JNI_ERR;
-  }
+struct host_shutdown {
+  JNIEnv *env;
+  struct gw_loader_error error;
+};
 
-  if (use_vm_adapter && vm_adapter->restore(env, &error) != GW_OK) {
-    printf("LOADER_BACKEND adapter_restore_failed=%s\n", error.message);
-    gw_dlopen_quarantine();
-    return JNI_ERR;
+static enum gw_host_loader_stop stop_loader(void *opaque) {
+  struct host_shutdown *shutdown = opaque;
+  if (gw_loader_stop(&shutdown->error) == GW_OK) {
+    return GW_HOST_LOADER_STOPPED;
   }
+  printf("LOADER_BACKEND teardown_refused=%s\n", shutdown->error.message);
+  return shutdown->error.code == GW_E_BUSY ? GW_HOST_LOADER_BUSY
+                                           : GW_HOST_LOADER_UNSAFE;
+}
 
-  gw_image_policy_finish(&image_policy, env);
+static int restore_vm(void *opaque) {
+  struct host_shutdown *shutdown = opaque;
+  if (use_vm_adapter &&
+      vm_adapter->restore(shutdown->env, &shutdown->error) != GW_OK) {
+    printf("LOADER_BACKEND adapter_restore_failed=%s\n",
+           shutdown->error.message);
+    return 0;
+  }
+  return 1;
+}
+
+static int join_host_threads(void *opaque) {
+  struct host_shutdown *shutdown = opaque;
+  gw_image_policy_finish(&image_policy, shutdown->env);
   atomic_store(&gw_host_bridge->running, 0);
   fb_event_notify(&gw_host_bridge->host_control);
   for (int i = 0; i < fb_context_capacity(gw_host_bridge); i++) {
@@ -917,19 +923,23 @@ int full_host_shutdown(void) {
   }
 
   if (pthread_join(controller, NULL)) {
-    gw_dlopen_quarantine();
-    return JNI_ERR;
+    return 0;
   }
   for (int i = 1; i < fb_context_capacity(gw_host_bridge); i++) {
     struct host_slot *slot = host_slot(i, 0);
     if (slot && slot->helper_live) {
       if (pthread_join(slot->helper, NULL)) {
-        gw_dlopen_quarantine();
-        return JNI_ERR;
+        return 0;
       }
       slot->helper_live = 0;
     }
   }
+  return 1;
+}
+
+static void release_host_resources(void *opaque) {
+  const struct host_shutdown *shutdown = opaque;
+  JNIEnv *env = shutdown->env;
   fh_array_copy_finish();
   fh_bindings_finish();
   sweep_ids(env, 1);
@@ -940,7 +950,22 @@ int full_host_shutdown(void) {
   pthread_setspecific(context_key, NULL);
   pthread_key_delete(context_key);
   gw_host_current = NULL;
-  atomic_store_explicit(&lifecycle, GW_HOST_STOPPED, memory_order_release);
-  printf("FULL_HOST_SHUTDOWN helpers_joined=1 id_cache_weak=0\n");
-  return JNI_OK;
+}
+
+static const struct gw_host_shutdown_ops shutdown_ops = {
+    stop_loader, restore_vm, join_host_threads, release_host_resources,
+    gw_dlopen_quarantine};
+
+/* The lifecycle owner must stop producers before this quiescence check.
+   The published bridge mapping stays pinned after teardown. */
+int full_host_shutdown(void) {
+  if (!fh_on_shutdown_owner() || !shutdown_contexts_idle()) {
+    return JNI_ERR;
+  }
+  struct host_shutdown shutdown = {.env = gw_host_current->env};
+  int result = gw_host_lifecycle_shutdown(&shutdown, &shutdown_ops);
+  if (result == JNI_OK) {
+    printf("FULL_HOST_SHUTDOWN helpers_joined=1 id_cache_weak=0\n");
+  }
+  return result;
 }

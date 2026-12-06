@@ -60,6 +60,7 @@ add_custom_command(OUTPUT ${binding_objects}
           src/host/direct_handoff.zig src/common/handoff_frame.zig
           src/host/entry_references.zig src/host/entry_references.h
           src/host/forward_entry.zig src/host/forward_entry.h
+          src/host/host_lifecycle.zig src/host/host_lifecycle.h
           src/host/load_transaction.zig src/host/load_transaction.h
           src/host/registration_store.zig src/host/registration_store.h src/host/code_origin.zig
           src/host/retirement.zig src/host/retirement.h

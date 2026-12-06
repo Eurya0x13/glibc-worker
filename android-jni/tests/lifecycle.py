@@ -97,6 +97,7 @@ test_libraries = [
 cmd = [
     *test_flags,
     "-Wl,--wrap=mmap",
+    "-Wl,--wrap=gw_loader_stop",
     *(str(root / p) for p in sources),
     *test_libraries,
     "-o",
