@@ -32,6 +32,8 @@ add_custom_command(OUTPUT "${core_runtime_object}" "${gnu_owner_archive}"
     -Dtarget=${core_zig_target} -Dcpu=baseline
   DEPENDS build.zig src/core_runtime.zig src/bootstrap/owner.zig
     src/bootstrap/borrowed_carrier.zig src/bootstrap/loader_plan.zig
+    src/bootstrap/loader_backend.h src/bootstrap/loader_elf.zig
+    src/bootstrap/loader_stack.zig
     src/domain/context.zig src/domain/signal_contract.zig
     src/domain/borrowed_carrier_owner.zig
   VERBATIM)

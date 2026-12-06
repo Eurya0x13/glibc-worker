@@ -80,6 +80,66 @@ static void mapped_page_granules(void) {
   }
 }
 
+static void validated_artifacts(int fd, const char *path, Elf64_Ehdr header) {
+  const Elf64_Word note_type = 0x4757;
+  const char owner[4] = {'G', 'W', 'T', 0};
+
+  struct {
+    Elf64_Nhdr header;
+    char owner[4];
+    Elf64_Word identity;
+  } note = {{4, sizeof(Elf64_Word), note_type}, {'G', 'W', 'T', 0}, 71};
+
+  Elf64_Phdr programs[] = {
+      {.p_type = PT_LOAD, .p_flags = PF_X, .p_filesz = 512},
+      {.p_type = PT_INTERP},
+      {.p_type = PT_NOTE, .p_align = 8, .p_offset = UINT64_MAX},
+      {.p_type = PT_NOTE,
+       .p_align = 4,
+       .p_offset = 512,
+       .p_filesz = sizeof note}};
+  header.e_phnum = sizeof programs / sizeof programs[0];
+  assert(pwrite(fd, &header, sizeof header, 0) == sizeof header);
+  assert(pwrite(fd, programs, sizeof programs, header.e_phoff) ==
+         sizeof programs);
+  assert(pwrite(fd, &note, sizeof note, programs[3].p_offset) == sizeof note);
+
+  assert(!gw_bootstrap_check_program(path));
+  const unsigned before = file_descriptors();
+  int admitted = -1;
+  assert(!gw_bootstrap_open_note(path, owner, note_type, note.identity,
+                                 &admitted));
+  struct stat first, second;
+  assert(!fstat(fd, &first) && !fstat(admitted, &second));
+  assert(first.st_dev == second.st_dev && first.st_ino == second.st_ino);
+  assert(!close(admitted));
+
+  admitted = -1;
+  assert(gw_bootstrap_open_note(path, "ALT", note_type, note.identity,
+                                &admitted) == ELIBBAD);
+  assert(gw_bootstrap_open_note(path, owner, note_type, note.identity + 1,
+                                &admitted) == ELIBBAD);
+  note.header.n_namesz = UINT32_MAX;
+  assert(pwrite(fd, &note, sizeof note, programs[3].p_offset) == sizeof note);
+  assert(gw_bootstrap_open_note(path, owner, note_type, note.identity,
+                                &admitted) == ENOEXEC);
+  programs[3].p_offset = UINT64_MAX - 1;
+  programs[0].p_filesz =
+      header.e_entry; /* Entry must be inside executable bytes. */
+  assert(pwrite(fd, programs, sizeof programs, header.e_phoff) ==
+         sizeof programs);
+  assert(gw_bootstrap_open_note(path, owner, note_type, note.identity,
+                                &admitted) == ENOEXEC);
+  assert(gw_bootstrap_check_program(path) == ENOEXEC);
+
+  header.e_phoff = UINT64_MAX - 1;
+  assert(pwrite(fd, &header, sizeof header, 0) == sizeof header);
+  assert(gw_bootstrap_open_note(path, owner, note_type, note.identity,
+                                &admitted) == ENOEXEC);
+  assert(gw_bootstrap_check_program(path) == ENOEXEC);
+  assert(admitted == -1 && file_descriptors() == before);
+}
+
 int main(void) {
   mapped_page_granules();
 
@@ -171,6 +231,7 @@ int main(void) {
   assert(image.device == st.st_dev && image.inode == st.st_ino);
 
   assert(!munmap(image.base, image.size));
+  validated_artifacts(fd, filename, eh);
   assert(!close(fd));
   assert(!unlink(filename));
 
@@ -187,6 +248,7 @@ int main(void) {
   puts(
       "{\"result\":\"PASS\",\"failed_maps\":1004,\"checked_errors\":true,"
       "\"page_granules\":[4096,16384,65536],\"preflight_rejection\":true,"
+      "\"descriptor_note_bounds\":true,"
       "\"protection_failure_unmapped\":true}");
   return 0;
 }

@@ -3,8 +3,9 @@
 const std = @import("std");
 const elf = std.elf;
 const linux = std.os.linux;
+const metadata = @import("loader_elf.zig");
 
-const max_headers = 64;
+const max_headers = metadata.max_headers;
 const segment_limit = 16 * 1024 * 1024;
 
 const Segment = extern struct {
@@ -22,15 +23,11 @@ const Plan = extern struct {
     segments: [max_headers]Segment,
 };
 
-const InvalidImage = error{InvalidImage};
-
-fn withinFile(offset: u64, length: u64, size: u64) bool {
-    return offset <= size and length <= size - offset;
-}
+const InvalidImage = metadata.InvalidImage;
 
 fn planSegment(header: elf.Elf64.Phdr, file_size: u64, page_size: usize) InvalidImage!Segment {
     const flags = header.flags;
-    if (header.filesz > header.memsz or !withinFile(header.offset, header.filesz, file_size) or
+    if (header.filesz > header.memsz or !metadata.withinFile(header.offset, header.filesz, file_size) or
         header.vaddr >= segment_limit or header.memsz >= segment_limit or (flags.W and flags.X))
         return error.InvalidImage;
 
@@ -57,7 +54,7 @@ fn planLoader(header: *const elf.Elf64.Ehdr, headers: [*]const elf.Elf64.Phdr, f
         return error.InvalidImage;
 
     const header_bytes = @as(u64, header.phnum) * @sizeOf(elf.Elf64.Phdr);
-    if (!withinFile(header.phoff, header_bytes, file_size)) return error.InvalidImage;
+    if (!metadata.withinFile(header.phoff, header_bytes, file_size)) return error.InvalidImage;
     const headers_end = header.phoff + header_bytes;
 
     var plan: Plan = .{ .mapped_size = 0, .count = 0, .segments = undefined };
@@ -87,8 +84,50 @@ fn cPlan(header: *const elf.Elf64.Ehdr, headers: [*]const elf.Elf64.Phdr, file_s
     return 0;
 }
 
+const Mapper = extern struct {
+    reserve: *const fn (usize, *[*]u8) callconv(.c) c_int,
+    install: *const fn (*const metadata.File, [*]u8, *const Segment) callconv(.c) c_int,
+    release: *const fn ([*]u8, usize) callconv(.c) void,
+};
+
+fn mapLoader(file: *const metadata.File, page_size: usize, mapper: *const Mapper, status: *c_int) (InvalidImage || error{SystemFailure})!metadata.Image {
+    const headers = try metadata.readHeaders(file);
+    const header = &headers.elf_header;
+    const plan = try planLoader(header, headers.segments().ptr, file.size, page_size);
+
+    var base: [*]u8 = undefined;
+    status.* = mapper.reserve(plan.mapped_size, &base);
+    if (status.* != 0) return error.SystemFailure;
+    errdefer mapper.release(base, plan.mapped_size);
+
+    for (plan.segments[0..plan.count]) |*segment| {
+        status.* = mapper.install(file, base, segment);
+        if (status.* != 0) return error.SystemFailure;
+    }
+    return .{
+        .base = base,
+        .entry = base + header.entry,
+        .size = plan.mapped_size,
+        .header = header.*,
+        .device = file.device,
+        .inode = file.inode,
+    };
+}
+
+fn cMap(file: *const metadata.File, page_size: usize, mapper: *const Mapper, out: *metadata.Image) callconv(.c) c_int {
+    var status: c_int = 0;
+    out.* = mapLoader(file, page_size, mapper, &status) catch |err|
+        return switch (err) {
+            error.InvalidImage => @intFromEnum(linux.E.NOEXEC),
+            error.SystemFailure => status,
+        };
+    return 0;
+}
+
 comptime {
+    _ = @import("loader_stack.zig");
     if (@sizeOf(Segment) != 48 or @offsetOf(Plan, "segments") != 16)
         @compileError("bootstrap planner C ABI");
     @export(&cPlan, .{ .name = "gw_bootstrap_plan", .visibility = .hidden });
+    @export(&cMap, .{ .name = "gw_bootstrap_map_image", .visibility = .hidden });
 }
