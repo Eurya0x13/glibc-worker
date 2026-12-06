@@ -14,7 +14,7 @@
 #include <ucontext.h>
 
 #define GW_DOMAIN_TRANSPORT_MAGIC UINT64_C(0x4757444f4d41494e)
-#define GW_DOMAIN_TRANSPORT_VERSION 28u
+#define GW_DOMAIN_TRANSPORT_VERSION 29u
 #define GW_DOMAIN_NOTE_OWNER "GWC"
 #define GW_DOMAIN_NOTE_TYPE UINT32_C(0x47574401)
 #define GW_DOMAIN_LIBC_CAPABILITIES UINT64_C(0x4757440100000012)
@@ -114,6 +114,8 @@ struct jni_domain_context {
      before invoking code that can reenter the other stack. */
   struct fb_call *pending_call;
   struct fb_rpc *pending_rpc;
+  struct fb_context *direct_context;
+  int pending_rpc_direct;
 #endif
 };
 

@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <unistd.h>
 #include "host_internal.h"
+#include "direct_handoff.h"
 #ifdef GW_DOMAIN_NONLOCAL
 #include "domain_runtime.h"
 #include "domain_unwind.h"
@@ -246,6 +247,13 @@ static void dispatch(struct jni_callback *call) {
   struct fb_rpc *r = call->request;
   JNIEnv *env = c->env;
 
+  if (r->api == 14) {
+    printf(
+        "JNI_EXPECTED_FATAL stage=host-forward index=14 name=FatalError "
+        "calls=%u\n",
+        fb_total_hits(gw_host_bridge, 14));
+  }
+
   if (r->api == FB_RPC_REPORT_FAILURE) {
     enum fb_failure kind = r->a[0].i;
     if (kind < FB_FAILURE_MEMORY || kind > FB_FAILURE_STATE) {
@@ -273,14 +281,27 @@ static struct callback_state prepare_callback(struct jni_callback *call) {
   if (r == &fb_context_at(gw_host_bridge, c->id)->emergency) {
     c->emergency = 1;
   }
-  if (r->api == 14) {
-    printf(
-        "JNI_EXPECTED_FATAL stage=host-forward index=14 name=FatalError "
-        "calls=%u\n",
-        fb_total_hits(gw_host_bridge, 14));
-  }
   return saved;
 }
+
+#if GW_DIRECT_HANDOFF
+static void direct_dispatch(void *context, struct fb_rpc *frame) {
+  struct jni_callback call = {.context = context, .request = frame};
+  dispatch(&call);
+}
+
+static void direct_failure(void *context) {
+  struct host_context *c = context;
+  fh_throw(c->env, FB_FAILURE_STATE, "JNI bridge request failed");
+  atomic_fetch_add(&gw_host_bridge->errors, 1);
+}
+
+void fh_service_direct(struct host_context *c, struct fb_rpc *frame) {
+  gw_host_direct_callback(frame, c, &c->module, &c->marshal_error,
+                          &c->emergency, &errno, direct_dispatch,
+                          direct_failure);
+}
+#endif
 
 static void restore_callback(struct jni_callback *call,
                              struct callback_state saved) {

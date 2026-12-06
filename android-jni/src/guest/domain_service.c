@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "domain_transport.h"
+#include "direct_handoff.h"
 #include "guest_internal.h"
 #include "nonlocal-mask.h"
 #include <dlfcn.h>
@@ -347,6 +348,29 @@ static void execute_host_command(void) {
 #endif
 }
 
+#if GW_DIRECT_HANDOFF
+struct fb_context *gw_domain_direct_context(void) {
+  return current ? current->direct_context : NULL;
+}
+
+int gw_domain_direct_yield(struct fb_rpc *rpc) {
+  if (!current || current->pending_rpc) {
+    _exit(125);
+  }
+  current->pending_rpc = rpc;
+  current->pending_rpc_direct = 1;
+  yield_host();
+  return current->pending_call != NULL;
+}
+
+/* Switch adapters report whether a nested call was passed on this stack. */
+int gw_domain_direct_resume(void) {
+  execute_host_command();
+  yield_host();
+  return current->pending_call != NULL;
+}
+#endif
+
 int gw_domain_rpc(struct fb_rpc *rpc, int sequence, uint64_t execution_mask) {
 #ifndef GW_DOMAIN_NONLOCAL
   (void)execution_mask;
@@ -407,6 +431,9 @@ static void serve(void *argument) {
   gdepth = 0;
   gmodule = 0;
   struct fb_context *w = fb_context_at(G, gid);
+#if GW_DIRECT_HANDOFF
+  c->direct_context = w;
+#endif
   w->guest_tid = (int)syscall(SYS_gettid);
   atomic_store_explicit(&c->ready, 1, memory_order_release);
   wake_word(&c->ready);

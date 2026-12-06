@@ -1,4 +1,4 @@
-//! Host resource-store compilation. CMake still owns C/JNI and SDK packaging.
+//! Host resource stores and same-carrier JNI handoff.
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -9,6 +9,9 @@ comptime {
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
+    const frame = b.createModule(.{
+        .root_source_file = b.path("src/common/handoff_frame.zig"),
+    });
     const module = b.createModule(.{
         .root_source_file = b.path("src/host/host_store.zig"),
         .target = target,
@@ -18,6 +21,7 @@ pub fn build(b: *std.Build) void {
         .stack_check = false,
         .stack_protector = false,
     });
+    module.addImport("handoff_frame", frame);
     const object = b.addObject(.{
         .name = "host_store",
         .root_module = module,
@@ -26,4 +30,38 @@ pub fn build(b: *std.Build) void {
     const install = b.addInstallFileWithDir(object.getEmittedBin(), .prefix, "host_store.o");
     b.step("host-store", "Compile and install the private Host object").dependOn(&install.step);
     b.getInstallStep().dependOn(&install.step);
+
+    var guest_query = target.query;
+    if (target.result.cpu.arch == .aarch64) {
+        guest_query.cpu_features_add.addFeature(@intFromEnum(std.Target.aarch64.Feature.reserve_x18));
+    }
+    const guest_module = b.createModule(.{
+        .root_source_file = b.path("src/guest/direct_handoff.zig"),
+        .target = b.resolveTargetQuery(guest_query),
+        .optimize = .ReleaseFast,
+        .pic = true,
+        .error_tracing = false,
+        .stack_check = false,
+        .stack_protector = false,
+    });
+    guest_module.addImport("handoff_frame", frame);
+    const guest = b.addObject(.{ .name = "guest_handoff", .root_module = guest_module });
+    guest.bundle_compiler_rt = false;
+    const guest_install = b.addInstallFileWithDir(guest.getEmittedBin(), .prefix, "guest_handoff.o");
+    b.step("guest-handoff", "Compile the same-carrier Guest handoff").dependOn(&guest_install.step);
+
+    const host_handoff = b.createModule(.{
+        .root_source_file = b.path("src/host/direct_handoff.zig"),
+    });
+    host_handoff.addImport("handoff_frame", frame);
+    const tests = b.createModule(.{
+        .root_source_file = b.path("tests/direct_handoff.zig"),
+        .target = target,
+        .optimize = .Debug,
+    });
+    tests.addImport("handoff_frame", frame);
+    tests.addImport("host_handoff", host_handoff);
+    tests.addImport("guest_handoff", guest_module);
+    const test_run = b.addRunArtifact(b.addTest(.{ .root_module = tests }));
+    b.step("test-handoff", "Test the Zig handoff protocol").dependOn(&test_run.step);
 }

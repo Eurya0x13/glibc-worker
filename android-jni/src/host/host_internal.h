@@ -112,6 +112,7 @@ jclass fh_declaring_class(struct host_context *, jobject);
 const char *fh_describe(struct host_context *, jobject);
 int fh_decode(struct host_context *, jobject, jobject, char, jvalue *);
 void fh_service(struct host_context *, struct fb_rpc *);
+void fh_service_direct(struct host_context *, struct fb_rpc *);
 struct host_context *fh_context(JNIEnv *, struct gw_loader_error *);
 jvalue fh_command(struct host_context *, int, uintptr_t, const char *,
                   jvalue *);

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "domain_runtime.h"
+#include "direct_handoff.h"
 #include "dlopen_backend.h"
 #include "loader_backend_internal.h"
 #include "nonlocal-mask.h"
@@ -456,6 +457,13 @@ int gw_domain_command(struct host_context *host, struct fb_call *call,
     }
 
     current->pending_rpc = NULL;
+#if GW_DIRECT_HANDOFF
+    if (current->pending_rpc_direct) {
+      current->pending_rpc_direct = 0;
+      fh_service_direct(host, rpc);
+      continue;
+    }
+#endif
     fh_service(host, rpc);
   }
 #else

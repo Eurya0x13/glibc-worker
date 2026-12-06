@@ -8,12 +8,13 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 
 
-def build(output, target="native", project=PROJECT):
+def build(output, target="native", project=PROJECT, *, guest=False):
     compiler = shutil.which(os.environ.get("ZIG", "zig"))
     if not compiler:
-        raise SystemExit("Install Zig 0.16.0 for Host resource tests")
+        raise SystemExit("Install Zig 0.16.0 for JNI native tests")
     output = Path(output).resolve()
-    prefix = output.parent / ("stage-host-" + target)
+    step = "guest-handoff" if guest else "host-store"
+    prefix = output.parent / ("stage-" + step + "-" + target)
     command = [
         compiler,
         "build",
@@ -25,10 +26,10 @@ def build(output, target="native", project=PROJECT):
         str(output.parent / "zig-cache"),
         "--global-cache-dir",
         str(PROJECT / "build/zig-global-cache"),
-        "host-store",
+        step,
         "-Dcpu=baseline",
     ]
     if target != "native":
         command.append("-Dtarget=" + target)
     subprocess.run(command, check=True)
-    shutil.copyfile(prefix / "host_store.o", output)
+    shutil.copyfile(prefix / (step.replace("-", "_") + ".o"), output)

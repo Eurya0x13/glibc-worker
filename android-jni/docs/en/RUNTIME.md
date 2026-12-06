@@ -17,11 +17,14 @@ The start configuration is versioned and explicit:
 - `signals`: the immutable ownership contract matching the already prepared
   Host signal router.
 
-The private Host/Guest transport is version 28. Deploy the rebuilt Host and
+The private Host/Guest transport is version 29. Deploy the rebuilt Host and
 Guest service together. An ordinary same-thread command hands its frame directly
 to the other stack. A receiver takes the frame before dispatch so a reentrant
-callback can use its own frame. Native-unwind builds keep the signal-aware
-dispatch path. On Android x86_64 the normal signal path shares the Linux signal
+callback can use its own frame. Zig runs ordinary reverse JNI on the current
+carrier's frame and restores the parent callback state. VM calls continue
+through the real JNI table. Cross-thread, emergency, profiling, and native
+recovery paths use the sequenced exchange. On Android x86_64 the normal signal
+path shares the Linux signal
 frame prefix. Native unwind requires matching complete contexts and rejects
 the bionic/glibc layout difference with `EPROTO`.
 

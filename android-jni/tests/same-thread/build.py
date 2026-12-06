@@ -239,11 +239,21 @@ guest_sources = [
     project / "src/guest/rpc.c",
     project / "src/guest/guest_loader.c",
 ]
+guest_handoff = out / "guest_handoff.o"
+helper.build(
+    guest_handoff,
+    ("aarch64" if arm else "x86_64") + "-linux-gnu",
+    guest=True,
+)
 compile(
     guest_cc,
     "guest",
     guest_sources,
-    ["-I" + str(guest_ffi / "include"), guest_ffi / "lib/libffi.a"],
+    [
+        "-I" + str(guest_ffi / "include"),
+        guest_handoff,
+        guest_ffi / "lib/libffi.a",
+    ],
     optimization="-O3",
 )
 compile(guest_cc, "probe.so", [source / "module.c"], ["-shared"])
@@ -461,6 +471,7 @@ files = [
             "libgcc_s.so.1",
             "domain-probe.jar",
             "host_store.o",
+            "guest_handoff.o",
         ]
     ],
     Path(__file__),

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "guest_internal.h"
+#include "direct_handoff.h"
 #include "generated/guest-policy.inc"
 #if defined(GW_DOMAIN_JNI) || defined(GW_DOMAIN_NONLOCAL)
 extern int gw_domain_guest_active(void);
@@ -153,6 +154,24 @@ static jvalue exchange(int api, const jvalue *args, unsigned count, int slot) {
    emergency APIs still go out on the reserved slot while ordinary ones report
    FB_FAILURE_MEMORY to the Host and return the canned failure value. */
 jvalue fg_rpc(JNIEnv *env, int api, const jvalue *args, unsigned count) {
+#if GW_DIRECT_HANDOFF
+  if (env == &fg_env && gdepth >= 0 && api >= 0 && api < FB_APIS) {
+    struct fb_context *context = gw_domain_direct_context();
+    if (context) {
+      int depth = gdepth;
+      struct fb_rpc *frame =
+          depth < FB_DEPTH ? &context->rpc[depth] : fb_rpc_at(context, depth);
+      if (frame) {
+        jvalue result;
+        int error = gw_guest_direct_callback(
+            frame, gmodule, api, depth, args, count, &context->hits[api],
+            gw_domain_direct_yield, gw_domain_direct_resume, &result);
+        return error ? fg_failure_result(api) : result;
+      }
+    }
+  }
+#endif
+
   if (!fg_valid(env)) {
     errno = EINVAL;
     if (G) {

@@ -81,7 +81,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
 
 ## 2. JNI handoff
 
-- [ ] **6. Shorten ordinary same-carrier reverse JNI.** Distinguish
+- [x] **6. Shorten ordinary same-carrier reverse JNI.** Distinguish
   direct handoff, cross-thread notification, and recoverable calls.
   Reuse the validated context and frame at the current depth. Eliminate
   verified redundant publication and lookup. Start with field reads

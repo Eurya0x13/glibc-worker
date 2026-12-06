@@ -11,6 +11,19 @@ project_root=$(cd "$(dirname "$0")" && pwd)
 : "${GW_JNI_GENERATED:?Set JNI generated directory}"
 mkdir -p "$(dirname "$GW_GUEST_OUT")"
 flags=(-O3 -g -fPIC -Wall -Wextra -Werror -DGW_DOMAIN_JNI)
+case "${GW_ABI:?Set the target ABI}" in
+  arm64-v8a) zig_target=aarch64-linux-gnu ;;
+  x86_64) zig_target=x86_64-linux-gnu ;;
+  *)
+    echo "Unsupported Guest Zig target: $GW_ABI" >&2
+    exit 2
+    ;;
+esac
+zig_out=$(dirname "$GW_GUEST_OUT")/generated/guest-zig
+"${ZIG:-zig}" build --build-file "$project_root/build.zig" guest-handoff \
+  --prefix "$zig_out" --cache-dir "$zig_out/cache" \
+  --global-cache-dir "$project_root/build/zig-global-cache" \
+  -Dtarget="$zig_target" -Dcpu=baseline
 dispatch=${GW_GUEST_DISPATCH:-}
 if [[ ${GW_NATIVE_UNWIND_INTEGRATION:-0} == 1 ]]; then
   if [[ -n $dispatch ]]; then
@@ -64,7 +77,7 @@ fi
 "$GW_GUEST_CC" "${flags[@]}" "${includes[@]}" \
   "$project_root/src/guest/domain_service.c" "$project_root/src/guest/full_guest.c" \
   "$project_root/src/guest/rpc.c" "$project_root/src/guest/guest_loader.c" "$GW_FFI_GUEST/lib/libffi.a" \
-  "${unwind_sources[@]}" \
+  "$zig_out/guest_handoff.o" "${unwind_sources[@]}" \
   "$GW_CORE_INCLUDE/internal/signal-stack.S" \
   -ldl -pthread -o "$target"
 
