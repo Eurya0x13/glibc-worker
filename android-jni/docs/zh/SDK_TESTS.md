@@ -246,3 +246,43 @@ JFR 必须记录该线程处于 Guest JNI 的 `jdk.NativeMethodSample`。随后 
 验证应用 UID 下的启动期信号路由。
 
 输出位于 android-jni/build/tests/，由 -android、-nonlocal、-recovery 后缀区分。它们是生成证据，不能修改清单使过期制品看似匹配。
+
+## 同线程调用开销
+
+从工作区根目录运行原生夹具。夹具使用 JNI 头文件读取正式调用帧布局，
+运行时无需 JVM 或 Guest glibc。
+
+```sh
+python3 android-jni/tests/same-thread/cost.py --batches 101
+```
+
+测 Android 时，将 `NDK_BIN` 设置为 NDK 的 LLVM 工具链 bin 目录，
+将 `ANDROID_SERIAL` 设置为目标设备序列号。x86_64 使用
+`x86_64-linux-android29-clang`。
+
+```sh
+python3 android-jni/tests/same-thread/cost.py \
+  --cc "$NDK_BIN/aarch64-linux-android29-clang" \
+  --device "$ANDROID_SERIAL" --batches 101 \
+  --out android-jni/build/domain-cost/arm64
+```
+
+| 模式 | 测量内容 |
+| --- | --- |
+| `direct` | 原生标量函数调用和返回 |
+| `transition` | 使用正式汇编切换两次，两个栈共用物理线程指针 |
+| `borrowed_transition` | 加入正式 x18 信号载体入口的 ARM64 域切换 |
+| `frame` | 在同一个栈上复用、发布和消费正式调用帧 |
+| `pack_exact`、`pack_full` | 打包相同的标量、浮点和不透明指针参数，分别复制四个槽位和完整参数区 |
+| `callback`、`reentry` | 同步原生回调或一层重入，分别切换四次和六次 |
+| `futex` | 使用桥接事件字发起跨线程请求并等待响应 |
+
+每种模式先预热一批，再校验每个测量批次的结果。夹具记录墙钟时间、调用线程
+CPU 时间，以及自愿和被动调度切换次数。Futex 的 CPU 时间覆盖调用线程。
+分位数基于每批的单次操作均值，每批执行 `--iterations` 次。需要控制成对
+采样中的 CPU 迁移时，可用 `--cpu-mask` 固定测试线程，并记录选定的 CPU。
+选定的构建目录包含 `samples.csv` 和 `summary.json`。
+
+这组数据用于分辨切换与参数打包开销。JNI 引用、libffi 分发、VM 回调和
+Guest TLS 用 SDK 套件测量。原生夹具使用不透明指针和模拟回调。ARM64 借用
+模式经过正式入口，测量期间无需注入异步信号。

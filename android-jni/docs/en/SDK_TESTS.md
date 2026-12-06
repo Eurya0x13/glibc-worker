@@ -356,3 +356,46 @@ validates the startup router under an application UID.
 Output directories are under `android-jni/build/tests/`, with `-android`,
 `-nonlocal` and `-recovery` suffixes identifying the selected fixture. They are
 generated evidence; do not change manifests to make stale artifacts match.
+
+## Cooperative call costs
+
+Run the native fixture from the workspace root. It uses JNI headers for the
+production frame layout and runs without a JVM or Guest glibc.
+
+```sh
+python3 android-jni/tests/same-thread/cost.py --batches 101
+```
+
+For Android, set `NDK_BIN` to the NDK's LLVM toolchain bin directory and
+`ANDROID_SERIAL` to the target serial. Use
+`x86_64-linux-android29-clang` for x86_64.
+
+```sh
+python3 android-jni/tests/same-thread/cost.py \
+  --cc "$NDK_BIN/aarch64-linux-android29-clang" \
+  --device "$ANDROID_SERIAL" --batches 101 \
+  --out android-jni/build/domain-cost/arm64
+```
+
+| Mode | Measured work |
+| --- | --- |
+| `direct` | Native scalar call and return |
+| `transition` | Two production assembly transfers using two stacks and one physical thread pointer |
+| `borrowed_transition` | The ARM64 transition with the production x18 signal carrier wrapper |
+| `frame` | Reuse, publish and consume a production call frame on one stack |
+| `pack_exact`, `pack_full` | Pack identical scalar, floating-point and opaque pointer arguments into four slots or copy the full argument packet |
+| `callback`, `reentry` | Four or six stack transfers with a synchronous native callback or one reentry |
+| `futex` | Separate cross-thread request/response using bridge event words |
+
+Each mode warms up for one batch and checks the result of every measured batch.
+The fixture records wall time, caller CPU time, and voluntary and involuntary
+scheduler switches. Futex CPU time covers the caller. Reported percentiles
+describe batch averages, with `--iterations` operations per batch. To control
+CPU migration for paired samples, use `--cpu-mask` and record the chosen CPU.
+The outputs are `samples.csv` and `summary.json` under the selected build
+directory.
+
+These samples isolate transfer and packet work. Use the SDK suites to measure
+JNI handles, libffi dispatch, VM callbacks, and Guest TLS. The native fixture
+uses opaque pointers and a synthetic callback. Its borrowed ARM64 mode uses
+the production wrapper and runs without asynchronous signal injection.
