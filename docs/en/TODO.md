@@ -120,10 +120,10 @@ unload, and cleanup failures. Order the work by correctness dependencies.
   owner state, startup acknowledgement, and per-architecture context
   layout in core. Give JNI explicit entry points and remove manual
   register-array indices across layers.
-- [ ] **14. Complete TLS ownership.**
+- [x] **14. Complete TLS ownership.**
   - [x] Validate carrier leases, hardware TP, and the exclusive transaction
     that makes refresh safe.
-  - [ ] Define which DSO pins and retires C++ `thread_local` destructors,
+  - [x] Define which DSO pins and retires C++ `thread_local` destructors,
     or reject images outside that capability on admission. Distinguish
     ELF attestation from ABI, dependency, and TLS review.
 - [ ] **15. Unify fault ownership.** Make real routing follow the

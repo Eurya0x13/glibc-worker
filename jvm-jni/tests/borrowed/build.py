@@ -126,6 +126,34 @@ def stage_native(args, workspace, lib, target, profile, ndk):
     held = lib / "libborrowed_hold.so"
     shutil.copyfile(guest, held)
     images = [guest, held]
+    dtor = lib / "libborrowed_tls_dtor.so"
+    parent = lib / "libborrowed_tls_parent.so"
+    compile_tls = (
+        target["guest_cc"],
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fPIC",
+        *flags,
+        "-I" + str(workspace),
+        "-shared",
+        "-Wl,-z,now,-z,defs",
+        HERE / "tls-admission.c",
+    )
+    run(*compile_tls, "-o", dtor)
+    run(
+        *compile_tls,
+        "-DGW_TLS_ADMISSION_PARENT",
+        "-Wl,-rpath,$ORIGIN",
+        "-L" + str(lib),
+        "-l:libborrowed_tls_dtor.so",
+        "-Wl,--no-as-needed",
+        "-lc",
+        "-o",
+        parent,
+    )
+    images.extend([dtor, parent])
     snappy = args.snappy or (
         args.codecs / "snappy.jar" if args.codecs else None
     )

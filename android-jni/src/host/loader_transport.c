@@ -1,6 +1,7 @@
 /* Load/close transaction phases. VM entry retirement must succeed while the
    Guest image is still mapped; uncertainty is terminal for this bridge. */
 #include <stdio.h>
+#include <errno.h>
 #include "host_internal.h"
 #include "binding_store.h"
 #include "close_transaction.h"
@@ -156,8 +157,9 @@ jint fh_transport_load(JNIEnv *env, uint64_t id, const char *image,
   } else {
     gw_loader_fail(
         error,
-        c->command_error   ? GW_E_BRIDGE
-        : c->diagnostic[0] ? GW_E_LOAD
+        c->command_error == ENOTSUP || c->command_error == ENOEXEC ? GW_E_IMAGE
+        : c->command_error                                         ? GW_E_BRIDGE
+        : c->diagnostic[0]                                         ? GW_E_LOAD
                            : GW_E_VERSION,
         c->diagnostic[0]
             ? c->diagnostic

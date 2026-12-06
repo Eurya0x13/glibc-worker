@@ -5,6 +5,7 @@ comptime {
     _ = @import("direct_handoff.zig");
     _ = @import("elf_executor.zig");
     _ = @import("tls_lease.zig");
+    _ = @import("tls_admission.zig");
     _ = @import("jni_layout");
     _ = @import("bootstrap_wire");
     @import("domain_context").exportControlReader();

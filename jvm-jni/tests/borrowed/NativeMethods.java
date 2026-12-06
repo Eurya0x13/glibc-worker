@@ -112,6 +112,17 @@ public final class NativeMethods {
     expectStaleReference();
   }
 
+  private static void verifyTlsAdmission(String name) {
+    try {
+      System.loadLibrary(name);
+      throw new AssertionError("Borrowed JNI accepted unsupported C++ TLS in " + name);
+    } catch (UnsatisfiedLinkError expected) {
+      if (!expected.getMessage().contains("C++ thread_local destructors")) {
+        throw new AssertionError("Unexpected TLS admission result for " + name, expected);
+      }
+    }
+  }
+
   public static long exercise(String image, boolean absolute, long tp, int tid) {
     if (absolute) {
       System.load(image);
@@ -122,6 +133,8 @@ public final class NativeMethods {
     if (checkRegistered() != 4) {
       throw new AssertionError("RegisterNatives dispatch failed");
     }
+    verifyTlsAdmission("borrowed_tls_dtor");
+    verifyTlsAdmission("borrowed_tls_parent");
     new NativeMethods().verifyEntryReferences();
     if (wide(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
             24, 25, 26, 27, 28, 29, 30, 31, 32, 2.5, NativeMethods.class)

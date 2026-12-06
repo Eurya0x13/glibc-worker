@@ -15,6 +15,9 @@
 #include "native_plan.h"
 #include "typed_native.h"
 #include "guest_internal.h"
+#ifdef GW_JNI_BORROWED_SERVICE
+#include "tls_admission.h"
+#endif
 #ifdef GW_DOMAIN_NONLOCAL
 #include <setjmp.h>
 #include "domain_unwind.h"
@@ -59,6 +62,99 @@ static int code_origin(void *owner, const void *address,
   }
   return fn(owner, address, provider, serial);
 }
+
+#ifdef GW_JNI_BORROWED_SERVICE
+struct tls_finding {
+  uintptr_t probe;
+  int error, root;
+  char image[192];
+};
+
+struct tls_audit {
+  struct tls_finding *findings;
+  size_t count;
+  uintptr_t root, facade;
+};
+
+static int scan_tls_image(struct dl_phdr_info *info, size_t size,
+                          void *opaque) {
+  (void)size;
+  struct tls_audit *audit = opaque;
+  uintptr_t probe = 0;
+  int facade = 0;
+  for (Elf64_Half i = 0; i < info->dlpi_phnum; i++) {
+    const Elf64_Phdr *ph = &info->dlpi_phdr[i];
+    if (ph->p_type != PT_LOAD || !(ph->p_flags & PF_X) || !ph->p_memsz) {
+      continue;
+    }
+    uintptr_t begin = info->dlpi_addr + ph->p_vaddr;
+    if (audit->facade && audit->facade - begin < ph->p_memsz) {
+      facade = 1;
+    }
+    probe = begin;
+  }
+
+  int error = gw_tls_admit_elf(info->dlpi_addr, info->dlpi_phdr,
+                               info->dlpi_phnum, facade);
+  if (!error) {
+    return 0;
+  }
+
+  struct tls_finding *grown =
+      reallocarray(audit->findings, audit->count + 1, sizeof *grown);
+  if (!grown) {
+    return ENOMEM;
+  }
+  audit->findings = grown;
+  struct tls_finding *finding = &grown[audit->count++];
+  *finding = (struct tls_finding){
+      .probe = probe, .error = error, .root = audit->root == info->dlpi_addr};
+  snprintf(finding->image, sizeof finding->image, "%s", info->dlpi_name);
+  return 0;
+}
+
+static void audit_borrowed_tls(struct fb_call *cmd, void *handle,
+                               const struct link_map *map) {
+  if (!map) {
+    cmd->error = ENOEXEC;
+    snprintf(cmd->diagnostic, sizeof cmd->diagnostic,
+             "Cannot identify the Guest ELF dependency closure");
+    return;
+  }
+
+  struct tls_audit audit = {.root = map->l_addr,
+                            .facade = (uintptr_t)dlvsym(
+                                handle, "__cxa_thread_atexit", "CXXABI_1.3.7")};
+  int error = dl_iterate_phdr(scan_tls_image, &audit);
+
+  /* The iterator holds the GNU loader's write lock. Resolve provenance
+     afterwards, under its dependency lock, and inspect no saved pointers. */
+  for (size_t i = 0; !error && i < audit.count; i++) {
+    const struct tls_finding *finding = &audit.findings[i];
+    struct link_map *provider = NULL;
+    uint64_t serial = 0;
+    int provenance =
+        finding->probe
+            ? code_origin(handle, (void *)finding->probe, &provider, &serial)
+            : FB_CODE_UNKNOWN;
+    if (finding->root || provenance != FB_CODE_INDEPENDENT) {
+      error = finding->error;
+      const char *reason = error == ENOTSUP
+                               ? "C++ thread_local destructors are unsupported "
+                                 "on a borrowed carrier"
+                               : "Cannot audit the Guest ELF TLS imports";
+      snprintf(cmd->diagnostic, sizeof cmd->diagnostic, "%s: %s", reason,
+               finding->image);
+    }
+  }
+  free(audit.findings);
+  if (error && !cmd->diagnostic[0]) {
+    snprintf(cmd->diagnostic, sizeof cmd->diagnostic,
+             "Cannot allocate Guest ELF TLS audit");
+  }
+  cmd->error = error;
+}
+#endif
 
 /* Open the image on the GNU loader thread. JNI initialization runs separately
  * because its Java calls must return through the calling carrier's context. */
@@ -105,9 +201,6 @@ static void open_image(struct fb_call *cmd, struct guest_module *module) {
   module->map = map;
   module->serial = serial;
   pthread_mutex_unlock(&modules_lock);
-  module->on_load = dlsym(handle, "JNI_OnLoad");
-  module->on_unload = dlsym(handle, "JNI_OnUnload");
-
   Dl_info libc = {0};
   dladdr((void *)malloc, &libc);
   atomic_fetch_add(&G->image_opens, 1);
@@ -117,6 +210,14 @@ static void open_image(struct fb_call *cmd, struct guest_module *module) {
           (unsigned long long)module->id, getpid(), syscall(SYS_gettid),
           map ? map->l_name : path,
           libc.dli_fname ? libc.dli_fname : "UNKNOWN");
+#ifdef GW_JNI_BORROWED_SERVICE
+  audit_borrowed_tls(cmd, handle, map);
+  if (cmd->error) {
+    return; /* Still provisional: Host rolls back without calling JNI_OnLoad. */
+  }
+#endif
+  module->on_load = dlsym(handle, "JNI_OnLoad");
+  module->on_unload = dlsym(handle, "JNI_OnUnload");
 }
 
 static jint call_on_load(const struct guest_module *module) {

@@ -108,7 +108,12 @@ SDK 清单记录后端、原生展开和测试钩子的选项。生产装载器�
 
 借用载体执行 ELF 事务时，GNU owner 在刷新 DTV 前核对装载事务序号、各载体的
 物理线程指针和当前租约。提交载体等待 owner 的回执，其他活跃载体由事务准入
-排除。映像哈希只标识制品内容。通用 C++ `thread_local` 析构准入单独跟踪。
+排除。映像哈希只标识制品内容。GNU owner 在暂时装载之后、`JNI_OnLoad` 之前，
+审核映像及其依赖闭包中已链接的 C++ `thread_local` 析构注册导入。不支持的
+导入或不可读取的 ELF 表会导致准入失败。libstdc++ 自身映像从带版本的入口
+转发析构注册时可以通过检查。ELF 构造器仍在具备真实 GNU TLS 的 owner 上运行。
+如果 Guest 代码在运行时解析析构入口，GNU provider 仍须拒绝借用载体上的
+不受支持的注册。
 
 Guest GetVersion 返回协商值，GetEnv 和 AttachCurrentThread 拒绝更高或未知的版本并清空输出指针。JNI_OnLoad 的返回值也在提交装载前按同一能力检查，失败走正常回滚。JRE8 宿主最高 JNI1.8，较新 Host 最高 JNI10；这不限制宿主 Java 字节码版本，但不提供 JNI19 及以后新增槽位。
 

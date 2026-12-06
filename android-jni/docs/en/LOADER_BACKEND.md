@@ -125,8 +125,14 @@ verify loader behavior through JNI and their own assertions.
 During a borrowed-carrier ELF transaction, the GNU owner checks the writer's
 epoch, the physical thread pointer, and the current ticket for every admitted
 carrier before refreshing its DTV. The submitting carrier waits on the owner
-mailbox while other active carriers are excluded. The image hash only identifies
-the bytes. General C++ `thread_local` destructor admission is tracked separately.
+mailbox while other active carriers are excluded. The image hash identifies
+the bytes. The GNU owner audits linked C++ `thread_local` destructor imports
+in the image and its dependency closure after provisional `dlopen` and before
+`JNI_OnLoad`. An unsupported import or an unreadable ELF table rejects
+admission. The check allows the versioned libstdc++ forwarding symbol in its
+own image. ELF constructors run on the GNU owner with real GNU TLS. If Guest
+code resolves a destructor entry at runtime, the GNU provider must still reject
+unsupported registration on a borrowed carrier.
 
 Guest GetVersion returns the negotiated version. GetEnv/AttachCurrentThread reject higher/unknown versions and clear outputs; JNI_OnLoad is checked before commit and rolls back normally on rejection. JRE8 advertises at most JNI1.8; newer hosts at most JNI10. This does not limit Java bytecode versions, but JNI19+ new slots are not provided.
 
