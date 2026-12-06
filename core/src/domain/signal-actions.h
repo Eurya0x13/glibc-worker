@@ -10,13 +10,17 @@ struct gw_signal_action {
   uint64_t revision;
 };
 
-struct gw_signal_actions {
+struct gw_signal_action_state {
   atomic_flag writer;
   struct gw_signal_targets *targets;
   struct gw_signal_target *representative;
-  struct gw_signal_action current[65]; /* Linux LP64 signal-number ABI. */
   uint64_t reserved, revision;
   int closed;
+};
+
+struct gw_signal_actions {
+  struct gw_signal_action_state state;
+  struct gw_signal_action current[65]; /* Linux LP64 signal-number ABI. */
 };
 
 struct gw_signal_delivery {

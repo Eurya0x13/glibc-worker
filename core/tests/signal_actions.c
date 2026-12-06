@@ -52,7 +52,7 @@ static void snapshots_and_aliases(void) {
     }
   }
 
-  actions.revision = UINT64_MAX;
+  actions.state.revision = UINT64_MAX;
   action = handler(handler_a, SA_NODEFER);
   assert(gw_signal_actions_change(&actions, SIGUSR1, &action, NULL) ==
          EOVERFLOW);

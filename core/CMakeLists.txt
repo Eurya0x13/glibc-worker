@@ -42,6 +42,7 @@ add_custom_command(OUTPUT "${core_runtime_object}" "${gnu_owner_archive}" "${sig
     src/domain/guest_fd_lease.zig
     src/domain/guest_epoll_registry.zig src/domain/signal_quiescence_state.zig
     src/domain/signal_dispositions.zig src/domain/signal_deferred.zig
+    src/domain/signal_actions.zig
     src/domain/borrowed_carrier_owner.zig
   VERBATIM)
 add_custom_target(core_zig_artifacts DEPENDS "${core_runtime_object}" "${gnu_owner_archive}"

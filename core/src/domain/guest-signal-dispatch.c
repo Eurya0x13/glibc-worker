@@ -46,7 +46,7 @@ int gw_guest_sigaction(int number, const void *input, void *output,
   /* Public GNU sigaction rejects its private 63/64 channels. The internal
    * registration entry still owns their real cancellation and setxid state. */
   if (number == SIGKILL || number == SIGSTOP || number == 63 || number == 64 ||
-      (!synchronous_number(number) && !gw_guest_actions.targets)) {
+      (!synchronous_number(number) && !gw_guest_actions.state.targets)) {
     *handled = 0;
     return 0;
   }
