@@ -277,7 +277,7 @@ static struct callback_state prepare_callback(struct jni_callback *call) {
     printf(
         "JNI_EXPECTED_FATAL stage=host-forward index=14 name=FatalError "
         "calls=%u\n",
-        atomic_load(&gw_host_bridge->hits[14]));
+        fb_total_hits(gw_host_bridge, 14));
   }
   return saved;
 }

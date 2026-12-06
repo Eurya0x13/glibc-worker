@@ -35,16 +35,16 @@ def install_tls(replace, fragments):
 #ifdef SHARED
 \t.pushsection .bss
 \t.p2align 4
-\t.globl __gw_trial_slots
-\t.globl __gw_trial_local_slots
-\t.hidden __gw_trial_local_slots
-\t.type __gw_trial_slots,@object
-\t.type __gw_trial_local_slots,@object
-__gw_trial_slots:
-__gw_trial_local_slots:
-\t.zero 16 * GW_TRIAL_CARRIER_SLOTS
-\t.size __gw_trial_slots,.-__gw_trial_slots
-\t.size __gw_trial_local_slots,.-__gw_trial_local_slots
+\t.globl __gw_trial_blocks
+\t.globl __gw_trial_local_blocks
+\t.hidden __gw_trial_local_blocks
+\t.type __gw_trial_blocks,@object
+\t.type __gw_trial_local_blocks,@object
+__gw_trial_blocks:
+__gw_trial_local_blocks:
+\t.zero 8
+\t.size __gw_trial_blocks,.-__gw_trial_blocks
+\t.size __gw_trial_local_blocks,.-__gw_trial_local_blocks
 \t.popsection
 #endif
 \t.text
@@ -69,12 +69,8 @@ __gw_trial_local_slots:
 """
         + entry
         + """\tmovq\t%fs:0, %rax
-\t.set .Lgw_gd_offset, 0
-.rept GW_TRIAL_CARRIER_SLOTS
-\tcmpq\t__gw_trial_local_slots+.Lgw_gd_offset(%rip), %rax
-\tje\t1f
-\t.set .Lgw_gd_offset, .Lgw_gd_offset+16
-.endr
+\tGW_TRIAL_FIND %rax, %rdx, 1f, .Lgw_gd_physical
+.Lgw_gd_physical:
 """,
     )
     entry = "__tls_get_addr_slow (tls_index *ti)\n{\n"
@@ -86,6 +82,11 @@ __gw_trial_local_slots:
     return ___tls_get_addr (ti);
 """,
     )
+    replace(
+        "sysdeps/x86_64/dl-tlsdesc-dynamic.h",
+        '#include "dl-trampoline-state.h"',
+        '#include "dl-trampoline-state.h"\n#include <gw-carrier-slots.h>',
+    )
     # Let glibc's existing FXSAVE/XSAVE paths protect the TLSDESC caller's
     # registers on the nonstandard carrier path.
     replace(
@@ -96,12 +97,8 @@ __gw_trial_local_slots:
         """\tmovq\t%rdi, -8(%rsp)
 \tmovq\tTLSDESC_ARG(%rax), %rdi
 \tmovq\t%fs:0, %rsi
-\t.set .Lgw_dyn_offset, 0
-.rept GW_TRIAL_CARRIER_SLOTS
-\tcmpq\t__gw_trial_local_slots+.Lgw_dyn_offset(%rip), %rsi
-\tje\t2f
-\t.set .Lgw_dyn_offset, .Lgw_dyn_offset+16
-.endr
+\tGW_TRIAL_FIND %rsi, %rax, 2f, 9f
+9:
 \tmov\t%fs:DTV_OFFSET, %RSI_LP
 """,
     )

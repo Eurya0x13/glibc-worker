@@ -310,8 +310,7 @@ int gw_rpc_breakdown_snapshot(struct gw_rpc_breakdown *out, size_t size) {
   }
 
   for (unsigned api = 0; api < GW_RPC_API_SLOTS; api++) {
-    out->api[api].existing_hits =
-        atomic_load_explicit(&gw_host_bridge->hits[api], memory_order_relaxed);
+    out->api[api].existing_hits = fb_total_hits(gw_host_bridge, api);
   }
 
   errno = saved;
@@ -504,6 +503,10 @@ struct host_context *fh_context(JNIEnv *env, struct gw_loader_error *error) {
       if (gw_dlopen_is_quarantined()) {
         return context_failure(env, error, GW_E_QUARANTINED,
                                "Guest bridge quarantined; discard process");
+      }
+      if (status == GW_DOMAIN_CONTEXT_BUSY) {
+        return context_failure(env, error, GW_E_BUSY,
+                               "Guest loader transaction is active");
       }
       return context_failure(env, error,
                              status == JNI_ENOMEM ? GW_E_CAPACITY : GW_E_BRIDGE,

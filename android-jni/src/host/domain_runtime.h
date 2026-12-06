@@ -38,11 +38,14 @@ extern DOMAIN_INTERNAL int gw_domain_borrowed_x18;
 #endif
 DOMAIN_INTERNAL int gw_domain_host_active(void);
 DOMAIN_INTERNAL int gw_domain_borrowed(void);
+DOMAIN_INTERNAL int gw_domain_call_begin(struct fb_context *);
+DOMAIN_INTERNAL void gw_domain_call_end(void);
 DOMAIN_INTERNAL int gw_domain_loader_begin(void);
 DOMAIN_INTERNAL int gw_domain_loader_wait(void);
 DOMAIN_INTERNAL void gw_domain_loader_end(void);
 DOMAIN_INTERNAL int gw_domain_release_context(void);
 DOMAIN_INTERNAL int owner_command(struct jni_domain_context *, int operation);
+DOMAIN_INTERNAL int gw_domain_owner_lookup(struct fb_call *);
 DOMAIN_INTERNAL int domain_owner_start(const char *, const char *, const char *,
                                        int borrowed);
 

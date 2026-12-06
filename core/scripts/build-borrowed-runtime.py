@@ -127,6 +127,7 @@ replace(
     """#include <tls.h>
 #include <errno.h>
 #include <internaltypes.h>
+#include <stdlib.h>
 """
     + fragment
     + """
@@ -154,7 +155,7 @@ replace(
 # endif""",
 )
 replace(
-    "elf/Versions", "_dl_allocate_tls;", "__gw_trial_slots; _dl_allocate_tls;"
+    "elf/Versions", "_dl_allocate_tls;", "__gw_trial_blocks; _dl_allocate_tls;"
 )
 if arm64:
     desc = (FRAGMENTS / "tlsdesc-static.inc").read_text()
@@ -197,9 +198,7 @@ if args.carriers_only:
 
 if args.advanced_carriers:
     dynamic_tls.apply(src, replace, FRAGMENTS, arm64=arm64)
-    lifetime.apply(
-        src, replace, FRAGMENTS, dynamic_keys=args.carrier_keys, arm64=arm64
-    )
+    lifetime.apply(src, replace, FRAGMENTS, dynamic_keys=args.carrier_keys)
 
 if args.carrier_libc:
     locale.apply(src, replace, expanded=args.carrier_compat)

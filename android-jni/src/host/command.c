@@ -2,6 +2,7 @@
 #include <string.h>
 #include "host_internal.h"
 #include "dlopen_backend.h"
+#include "typed_native.h"
 #ifdef GW_DOMAIN_JNI
 #include "domain_runtime.h"
 #endif
@@ -20,8 +21,9 @@ extern void gw_domain_abort_call(struct fb_call *, int);
    return code: every failed path records c->command_error with c->diagnostic
    text (plus the typed Java error where the caller must observe one), leaving
    the rollback decision to the caller. */
-jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
-                  jvalue *args) {
+static jvalue run_command(struct host_context *c, int op, uintptr_t fn,
+                          const char *sig, const jvalue *args, size_t count,
+                          uint32_t shape) {
   jvalue zero = {0};
 
   c->command_error = 0;
@@ -56,10 +58,12 @@ jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
   }
 
 #ifdef GW_DOMAIN_JNI
-  if (gw_domain_loader_begin()) {
+  /* The loader transport wraps operations that mutate ELF images in an
+   * exclusive scope. Native calls and symbol queries can share the gate. */
+  if (gw_domain_call_begin(w)) {
     c->command_error = GW_E_BUSY;
     snprintf(c->diagnostic, sizeof c->diagnostic,
-             "Borrowed JNI carrier already executing on another thread");
+             "Guest loader transaction is active");
     fh_throw(c->env, FB_FAILURE_STATE, c->diagnostic);
     return zero;
   }
@@ -67,7 +71,7 @@ jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
   GW_RPC_SCOPE(boundary, GW_RPC_STAGE_COUNT, -1);
 #if GW_RPC_PROFILE
   struct gw_rpc_token metrics =
-      op == FB_NATIVE ? gw_rpc_begin() : (struct gw_rpc_token){0};
+      fb_native_operation(op) ? gw_rpc_begin() : (struct gw_rpc_token){0};
 #endif
 
   GW_RPC_SCOPE(pack, GW_RPC_HOST_COMMAND_PACK, -1);
@@ -82,12 +86,15 @@ jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
   r->error = 0;
   r->result = zero;
   r->diagnostic[0] = 0;
-  r->sig[0] = 0;
-  if (sig) {
+  if (op == FB_NATIVE_TYPED) {
+    r->native_shape = shape;
+  } else if (sig) {
     memcpy(r->sig, sig, signature_length + 1);
+  } else {
+    r->sig[0] = 0;
   }
   if (args) {
-    memcpy(r->args, args, sizeof r->args);
+    memcpy(r->args, args, count * sizeof *args);
   } else {
     memset(r->args, 0, sizeof r->args);
   }
@@ -95,7 +102,7 @@ jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
   int seq = gw_rpc_next_sequence(atomic_load(&r->request));
 #if GW_RPC_PROFILE
   unsigned handoff_depth = (unsigned)(c->depth - 1);
-  if (op == FB_NATIVE && handoff_depth < GW_HANDOFF_DEPTH) {
+  if (fb_native_operation(op) && handoff_depth < GW_HANDOFF_DEPTH) {
     gw_handoff_begin(&gw_rpc_current->handoff, handoff_depth);
   }
 #endif
@@ -154,7 +161,7 @@ jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
 #endif
 
 #if GW_RPC_PROFILE
-  if (op == FB_NATIVE && handoff_depth < GW_HANDOFF_DEPTH) {
+  if (fb_native_operation(op) && handoff_depth < GW_HANDOFF_DEPTH) {
     gw_handoff_finish(
         &gw_rpc_current->handoff, handoff_depth,
         (struct gw_handoff_record){
@@ -185,7 +192,7 @@ jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
     c->diagnostic[0] = 0;
   }
   c->depth--;
-  if (r->error && op == FB_NATIVE) {
+  if (r->error && fb_native_operation(op)) {
     fh_throw(
         c->env, FB_FAILURE_STATE,
         c->diagnostic[0] ? c->diagnostic : "Guest native invocation failed");
@@ -202,7 +209,20 @@ jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
   }
 #endif
 #ifdef GW_DOMAIN_JNI
-  gw_domain_loader_end();
+  gw_domain_call_end();
 #endif
   return r->result;
+}
+
+jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
+                  jvalue *args) {
+  return run_command(c, op, fn, sig, args, FB_ARGS + 2, GW_NATIVE_FFI);
+}
+
+jvalue fh_native_command(struct host_context *c, const struct binding *b,
+                         const jvalue *args) {
+  const char *sig = b->native_shape == GW_NATIVE_FFI ? b->sig : NULL;
+  int op = sig ? FB_NATIVE : FB_NATIVE_TYPED;
+  return run_command(c, op, b->guest, sig, args, (size_t)b->nargs + 1,
+                     b->native_shape);
 }

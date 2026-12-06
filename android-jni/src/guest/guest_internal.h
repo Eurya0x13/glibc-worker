@@ -13,7 +13,7 @@ void fg_execute(struct fb_call *);
 void fg_elf_operation(struct fb_call *);
 void gw_borrowed_elf_operation(struct fb_call *);
 int fg_valid(JNIEnv *);
-jvalue fg_rpc(JNIEnv *, int, jvalue *);
+jvalue fg_rpc(JNIEnv *, int, const jvalue *, unsigned count);
 void fg_pump(void);
 #pragma GCC visibility pop
 #endif

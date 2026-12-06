@@ -259,7 +259,7 @@ int main(int argc, char **argv) {
   if (!measuring) {
     unsigned covered = 0;
     for (int i = 0; i < 235; ++i) {
-      covered += atomic_load(&gw_host_bridge->hits[i]) != 0;
+      covered += fb_total_hits(gw_host_bridge, i) != 0;
     }
     printf(
         "JNI_DOMAIN_COVERAGE "

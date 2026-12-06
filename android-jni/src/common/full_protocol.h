@@ -42,7 +42,13 @@ struct fb_call {
   _Atomic int request, response;
   uint64_t module;
   uintptr_t function;
-  char sig[FB_SIG], diagnostic[512];
+
+  union {
+    char sig[FB_SIG];
+    uint32_t native_shape;
+  };
+
+  char diagnostic[512];
   jvalue args[FB_ARGS + 2], result;
   int op, error;
 };
@@ -66,6 +72,11 @@ struct fb_context {
   struct fb_rpc emergency;
   struct fb_rpc rpc[FB_DEPTH];
   struct fb_call call[FB_DEPTH];
+  /* Host admission records remain linked across context slot reuse. */
+  _Atomic int borrowed_active, borrowed_registered;
+  struct fb_context *borrowed_next;
+  /* Cumulative per-slot diagnostics, including across carrier reuse. */
+  _Atomic unsigned hits[FB_APIS];
 };
 
 struct full_bridge {
@@ -74,10 +85,9 @@ struct full_bridge {
   struct fb_context ctx[FB_CONTEXTS];
   struct fb_pages contexts;
   _Atomic int context_capacity;
-  _Atomic unsigned hits[FB_APIS];
+  _Atomic unsigned unbound_hits[FB_APIS];
   _Atomic int loads, unloads, constructors, destructors;
-  _Atomic int native_calls, max_depth, live_global, live_weak, live_local,
-      live_closures;
+  _Atomic int max_depth, live_global, live_weak, live_local, live_closures;
   _Atomic int active_modules, peak_modules, failed_loads,
       dependency_constructors, dependency_destructors, id_cache_weak;
   _Atomic int image_opens, image_closes;
@@ -102,6 +112,24 @@ static inline struct fb_context *fb_context_at(struct full_bridge *b, int i) {
 
   return fb_pages_at(&b->contexts, (unsigned)(i - FB_CONTEXTS),
                      sizeof(struct fb_context), 0);
+}
+
+static inline void fb_record_hit(struct full_bridge *bridge,
+                                 struct fb_context *context, unsigned api) {
+  _Atomic unsigned *counter =
+      context ? &context->hits[api] : &bridge->unbound_hits[api];
+  atomic_fetch_add_explicit(counter, 1, memory_order_relaxed);
+}
+
+static inline unsigned fb_total_hits(struct full_bridge *bridge, unsigned api) {
+  unsigned total =
+      atomic_load_explicit(&bridge->unbound_hits[api], memory_order_relaxed);
+  int count = fb_context_capacity(bridge);
+  for (int i = 0; i < count; i++) {
+    struct fb_context *context = fb_context_at(bridge, i);
+    total += atomic_load_explicit(&context->hits[api], memory_order_relaxed);
+  }
+  return total;
 }
 
 static inline int fb_frame_capacity(struct fb_context *c) {
@@ -220,8 +248,13 @@ enum {
   FB_ABORT_LOAD,
   FB_COMMIT_LOAD,
   FB_OWNER,
-  FB_PREPARE_UNLOAD
+  FB_PREPARE_UNLOAD,
+  FB_NATIVE_TYPED
 };
+
+static inline int fb_native_operation(int op) {
+  return op == FB_NATIVE || op == FB_NATIVE_TYPED;
+}
 
 /* Diagnostic bootstrap only: call[0] is idle until loader activation. These
  * markers use existing POD slots and never change the shared structure ABI. */
@@ -240,7 +273,7 @@ enum {
    capacity. Use idle bootstrap args, preserving shared POD layout. Publish the
    ACK with the existing release/acquire phase-ready edge before any module can
    open. */
-#define FB_LOADER_PROTOCOL 7
+#define FB_LOADER_PROTOCOL 8
 #define FB_LOADER_HELLO 0x47574c48
 #define FB_LOADER_ACK 0x47574c41
 

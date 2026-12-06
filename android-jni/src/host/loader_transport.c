@@ -217,11 +217,35 @@ int fh_transport_close(JNIEnv *env, uint64_t id,
   return close_image(env, fh_context(env, error), id, error);
 }
 
-/* Resolve one symbol into a trampoline binding owned by the image; *entry
-   stays executable and valid until the module's bindings are released. */
-int fh_transport_find(JNIEnv *env, uint64_t id, const char *symbol,
-                      const char *descriptor, void **entry,
-                      struct gw_loader_error *error) {
+static int lookup_symbol(JNIEnv *env, uint64_t id, const char *symbol,
+                         uintptr_t *address, struct gw_loader_error *error) {
+#ifdef GW_DOMAIN_JNI
+  if (gw_domain_borrowed()) {
+    if (gw_dlopen_is_quarantined()) {
+      return gw_loader_fail(error, GW_E_QUARANTINED,
+                            "Guest bridge quarantined; discard process");
+    }
+    struct fb_call lookup = {.op = FB_LOOKUP, .module = id};
+    size_t length = strnlen(symbol, sizeof lookup.sig);
+    if (length == sizeof lookup.sig) {
+      return gw_loader_fail(error, GW_E_ARGUMENT, "Guest symbol is too long");
+    }
+    memcpy(lookup.sig, symbol, length + 1);
+
+    /* The module borrow pins this image. The owner serializes dlsym with ELF
+     * mutations, so the requesting VM thread needs no carrier admission. */
+    int status = gw_domain_owner_lookup(&lookup);
+    if (lookup.error == GW_DOMAIN_ELF_UNCERTAIN) {
+      return quarantine(error, lookup.diagnostic);
+    }
+    if (status || lookup.error) {
+      return gw_loader_fail(error, GW_E_BRIDGE, "Guest owner lookup failed");
+    }
+    *address = (uintptr_t)lookup.result.j;
+    return GW_OK;
+  }
+#endif
+
   struct host_context *c = fh_context(env, error);
   if (!c) {
     return GW_ERROR;
@@ -230,10 +254,6 @@ int fh_transport_find(JNIEnv *env, uint64_t id, const char *symbol,
   uint64_t previous = c->module;
   c->module = id;
   jvalue found = fh_command(c, FB_LOOKUP, 0, symbol, NULL);
-  struct binding *binding =
-      !c->command_error && found.j
-          ? make_binding(id, (uintptr_t)found.j, descriptor, error)
-          : NULL;
   c->module = previous;
 
   if (c->command_error) {
@@ -241,9 +261,29 @@ int fh_transport_find(JNIEnv *env, uint64_t id, const char *symbol,
         error, GW_E_BRIDGE,
         c->diagnostic[0] ? c->diagnostic : "Guest lookup failed");
   }
-  if (!found.j) {
+  *address = (uintptr_t)found.j;
+  return GW_OK;
+}
+
+/* The requesting context may be a JVM probe for an unrelated Host method.
+ * Bind only a real GNU export while the loader still holds the image borrow. */
+int fh_transport_find(JNIEnv *env, uint64_t id, const char *symbol,
+                      const char *descriptor, void **entry,
+                      struct gw_loader_error *error) {
+  uintptr_t address;
+  int rc = lookup_symbol(env, id, symbol, &address, error);
+  if (rc != GW_OK) {
+    return rc;
+  }
+  if (gw_dlopen_is_quarantined()) {
+    return gw_loader_fail(error, GW_E_QUARANTINED,
+                          "Guest bridge quarantined; discard process");
+  }
+  if (!address) {
     return GW_NOT_FOUND;
   }
+
+  struct binding *binding = make_binding(id, address, descriptor, error);
   if (!binding) {
     return GW_ERROR;
   }

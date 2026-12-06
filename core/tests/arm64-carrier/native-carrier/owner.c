@@ -40,7 +40,7 @@ static void late_module(struct shared *p) {
   require(!dlinfo(mod, RTLD_DI_LINKMAP, &map) &&
               !dlinfo(mod, RTLD_DI_TLS_MODID, &id) && id,
           "late TLS module ID");
-  void *ld_symbol = dlsym(RTLD_DEFAULT, "__gw_trial_slots");
+  void *ld_symbol = dlsym(RTLD_DEFAULT, "_dl_allocate_tls");
   Dl_info ld;
   require(ld_symbol && dladdr(ld_symbol, &ld), "GNU loader address");
   uintptr_t entry = *(uintptr_t *)(map->l_addr + LATE_DESC_RVA);

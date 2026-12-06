@@ -17,7 +17,21 @@ The start configuration is versioned and explicit:
 - `signals`: the immutable ownership contract matching the already prepared
   Host signal router.
 
-The private Host/Guest transport is version 26. Deploy the rebuilt Host and Guest service together. On Android x86_64 the normal signal path shares the Linux signal frame prefix. Native unwind requires matching complete contexts and rejects the bionic/glibc layout difference with `EPROTO`.
+The private Host/Guest transport is version 28. Deploy the rebuilt Host and
+Guest service together. An ordinary same-thread command hands its frame directly
+to the other stack. A receiver takes the frame before dispatch so a reentrant
+callback can use its own frame. Native-unwind builds keep the signal-aware
+dispatch path. On Android x86_64 the normal signal path shares the Linux signal
+frame prefix. Native unwind requires matching complete contexts and rejects
+the bionic/glibc layout difference with `EPROTO`.
+
+The Host validates each native method descriptor at binding time and selects
+a typed Guest call for common integer and reference signatures. The command
+populates only the receiver and declared parameters. Other signatures use the
+Guest libffi plan, as do calls in native-unwind builds. Both paths use the same
+Host closure, JNI frame, reference tokens, and exception handling.
+Guest callbacks pack only the slots their generated Host decoder consumes.
+Their arguments, including copied `va_list` state, stay live until the reply.
 
 ## Borrowed carriers in an existing ART process
 
@@ -44,12 +58,27 @@ signal delivery and native recovery have a separate integration contract.
 
 The GNU owner opens, resolves and closes ELF images. The calling VM thread
 retains its bionic thread pointer while running JNI initialization, methods
-and callbacks. Loader transactions refresh the logical TLS of idle carriers.
-The SDK admits up to two ordinary carriers and reserves one for VM-driven
-unload. Capacity exhaustion permits retry after a caller retires. Calls are
-serialized across carriers. A conflicting entry can return `GW_E_BUSY` or
-throw a Java state exception. JNI reentry on the current carrier uses nested
-call frames.
+and callbacks. Carriers have independent Guest stacks and logical TLS. The
+registry expands in blocks and reuses retired slots. Ordinary JNI calls can
+execute concurrently. Reentry on the current carrier uses nested call frames.
+A symbol lookup uses the GNU owner and needs no carrier on the calling thread.
+
+Incoming local references for multi-reference native entries use slots in
+the caller's frame. A nested call on the same carrier can resolve an outer
+frame's live tokens. Deleting a local or returning from its entry invalidates
+the corresponding token. References created by Guest JNI calls and shared
+global references retain their existing lifetime rules.
+
+ELF constructors, destructors and symbol resolvers run on the GNU owner.
+They must finish independently of JNI and threads waiting for Guest symbol
+resolution. Use `JNI_OnLoad` and `JNI_OnUnload` for VM work on a carrier.
+
+Load and unload require exclusive access so the owner can refresh logical TLS
+without interrupting another carrier's call. Ordinary calls publish activity
+on their own carrier. The loader checks those records before entering an
+exclusive transaction. A conflicting JNI entry can
+throw a Java state exception, while a conflicting loader transaction returns
+`GW_E_BUSY`. Allocation failures retain their separate capacity status.
 
 Quiesce callers and use `gw_host_runtime_release_thread` on each calling
 thread before detaching it. On ClassLoader unload, the backend marks the image

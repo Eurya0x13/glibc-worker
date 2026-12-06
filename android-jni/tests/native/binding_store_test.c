@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include "binding_table.h"
 #include "native_plan.h"
+#include "typed_native.h"
 #include "resource_limits.h"
 
 static struct full_bridge counters;
@@ -228,20 +229,27 @@ void fh_drop_locals(struct host_context *c, int depth) {
 
 jvalue fh_command(struct host_context *c, int op, uintptr_t guest,
                   const char *signature, jvalue *arguments) {
+  (void)c;
+  (void)signature;
+  (void)arguments;
   rpc_calls++;
-  if (op == FB_OWNER) {
-    return (jvalue){.j = guest < 4 ? (jlong)reverse_owner[guest] : 0};
+  assert(op == FB_OWNER);
+  return (jvalue){.j = guest < 4 ? (jlong)reverse_owner[guest] : 0};
+}
+
+jvalue fh_native_command(struct host_context *c, const struct binding *b,
+                         const jvalue *arguments) {
+  assert(b->native_shape ==
+         (!strcmp(b->sig, "(J)J") ? GW_NATIVE_J_J : GW_NATIVE_FFI));
+  rpc_calls++;
+  if (b->native_shape == GW_NATIVE_J_J) {
+    return (jvalue){.j = arguments[1].j + (jlong)b->guest + (jlong)c->module};
   }
 
-  if (!strcmp(signature, "(I[B[B)J")) {
-    assert(op == FB_NATIVE && arguments[1].i == 73);
-    return (jvalue){.j = (arguments[0].l != NULL) |
-                         ((arguments[2].l != NULL) << 1) |
-                         ((arguments[3].l != NULL) << 2)};
-  }
-
-  assert(op == FB_NATIVE && !strcmp(signature, "(J)J"));
-  return (jvalue){.j = arguments[1].j + (jlong)guest + (jlong)c->module};
+  assert(!strcmp(b->sig, "(I[B[B)J") && arguments[1].i == 73);
+  return (jvalue){.j = (arguments[0].l != NULL) |
+                       ((arguments[2].l != NULL) << 1) |
+                       ((arguments[3].l != NULL) << 2)};
 }
 
 int gw_loader_scope_enter(uint64_t module) {
@@ -722,6 +730,43 @@ static void guest_plan_descriptors(void) {
          plan->types[3] == &ffi_type_pointer);
 }
 
+static jint JNICALL typed_arrays(JNIEnv *e, jobject target, jlong stream,
+                                 jbyteArray dst, jint end, jbyteArray src,
+                                 jint length) {
+  assert(e == &env && target == (jobject)(uintptr_t)19);
+  assert(stream == INT64_C(0x7123456789abcdef) && end == -17 && length == 31);
+  assert(dst == (jbyteArray)(uintptr_t)11 && src == NULL);
+  return -59;
+}
+
+static void typed_native_shapes(void) {
+#define GW_TYPED_NATIVE(name, ret, args, type, member, params, values) \
+  assert(gw_native_shape(sizeof(args) - 1, args, ret) == GW_NATIVE_##name);
+#include "typed_native.inc"
+#undef GW_TYPED_NATIVE
+
+  char types[FB_ARGS], ret;
+  int count;
+  assert(sig_types("(J[BI[BI)I", types, &count, &ret));
+  assert(gw_native_shape(count, types, ret) == GW_NATIVE_I_JLILI);
+  assert(sig_types("(IJDJI)J", types, &count, &ret));
+  assert(gw_native_shape(count, types, ret) == GW_NATIVE_FFI);
+
+  struct fb_call call = {
+      .function = (uintptr_t)typed_arrays,
+      .native_shape = GW_NATIVE_I_JLILI,
+      .args = {{.l = (jobject)(uintptr_t)19},
+               {.j = INT64_C(0x7123456789abcdef)},
+               {.l = (jobject)(uintptr_t)11},
+               {.i = -17},
+               {.l = NULL},
+               {.i = 31}},
+  };
+  assert(gw_invoke_typed_native(&call, &env) && call.result.i == -59);
+  call.native_shape = UINT32_MAX;
+  assert(!gw_invoke_typed_native(&call, &env));
+}
+
 static void guest_plans(void) {
   pthread_t threads[8];
   assert(!pthread_barrier_init(&start_plans, NULL, 8));
@@ -774,6 +819,7 @@ static void guest_plans(void) {
 int main(void) {
   native_argument_paths();
   guest_plan_descriptors();
+  typed_native_shapes();
   guest_plans();
   assert(!gw_binding_store_create(NULL));
 

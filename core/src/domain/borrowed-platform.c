@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "borrowed-platform.h"
+#include "borrowed-platform-layout.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -7,6 +8,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/syscall.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -25,6 +27,12 @@ struct platform_carrier {
   _Atomic uintptr_t tp;
   const struct domain *host;
   struct gw_borrowed_host_stack stack;
+  int reserved;
+};
+
+struct platform_block {
+  struct platform_carrier slots[GW_PLATFORM_BLOCK_SIZE];
+  _Atomic(struct platform_block *) next;
 };
 
 _Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "signal carrier publication");
@@ -40,15 +48,60 @@ _Static_assert(offsetof(struct platform_carrier, host) == 8, "carrier ABI");
 _Static_assert(offsetof(struct platform_carrier, stack) == 16, "carrier ABI");
 _Static_assert(offsetof(struct platform_carrier, stack.alternate_low) == 32,
                "carrier ABI");
+_Static_assert(sizeof(struct platform_carrier) == GW_PLATFORM_CARRIER_SIZE,
+               "carrier scan stride");
+_Static_assert(offsetof(struct platform_block, next) == GW_PLATFORM_BLOCK_NEXT,
+               "carrier block ABI");
 
 /* Immutable once a kernel signal can enter the wrapper. SDK mapping lifetime
  * covers old signal frames even after the recorded actions are restored. */
 HIDDEN struct kernel_action gw_borrowed_platform_actions[65];
-HIDDEN struct platform_carrier gw_borrowed_platform_carrier;
+HIDDEN _Atomic(struct platform_block *) gw_borrowed_platform_blocks;
 HIDDEN void gw_borrowed_platform_signal(int, void *, void *);
 
+static pthread_mutex_t carrier_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t installed;
 static int started, attempted;
+
+static struct platform_carrier *find_carrier(uintptr_t tp) {
+  for (struct platform_block *block = atomic_load(&gw_borrowed_platform_blocks);
+       block;
+       block = atomic_load_explicit(&block->next, memory_order_acquire)) {
+    for (size_t i = 0; i < GW_PLATFORM_BLOCK_SIZE; i++) {
+      uintptr_t active =
+          atomic_load_explicit(&block->slots[i].tp, memory_order_acquire);
+      if (active && (!tp || tp == active)) {
+        return &block->slots[i];
+      }
+    }
+  }
+  return NULL;
+}
+
+/* Blocks stay mapped while old kernel signal frames can still scan them. */
+static struct platform_carrier *reserve_carrier(void) {
+  pthread_mutex_lock(&carrier_lock);
+  _Atomic(struct platform_block *) *link = &gw_borrowed_platform_blocks;
+  struct platform_block *block;
+  while ((block = atomic_load_explicit(link, memory_order_relaxed))) {
+    for (size_t i = 0; i < GW_PLATFORM_BLOCK_SIZE; i++) {
+      if (!block->slots[i].reserved) {
+        block->slots[i].reserved = 1;
+        pthread_mutex_unlock(&carrier_lock);
+        return &block->slots[i];
+      }
+    }
+    link = &block->next;
+  }
+
+  block = calloc(1, sizeof *block);
+  if (block) {
+    block->slots[0].reserved = 1;
+    atomic_store_explicit(link, block, memory_order_release);
+  }
+  pthread_mutex_unlock(&carrier_lock);
+  return block ? &block->slots[0] : NULL;
+}
 
 static int action(int number, const struct kernel_action *set,
                   struct kernel_action *old) {
@@ -74,8 +127,7 @@ static int same_action(const struct kernel_action *a,
 }
 
 HIDDEN int gw_borrowed_platform_restore(void) {
-  if (atomic_load_explicit(&gw_borrowed_platform_carrier.tp,
-                           memory_order_acquire)) {
+  if (find_carrier(0)) {
     return EBUSY;
   }
 
@@ -193,13 +245,23 @@ HIDDEN int gw_borrowed_platform_stack(struct gw_borrowed_host_stack *stack) {
     stack->alternate_low = (uintptr_t)alternate.ss_sp;
     stack->alternate_high = stack->alternate_low + alternate.ss_size;
   }
-  return 0;
+  stack->carrier = reserve_carrier();
+  return stack->carrier ? 0 : ENOMEM;
+}
+
+HIDDEN void gw_borrowed_platform_release(struct gw_borrowed_host_stack *stack) {
+  if (stack->carrier) {
+    pthread_mutex_lock(&carrier_lock);
+    stack->carrier->reserved = 0;
+    pthread_mutex_unlock(&carrier_lock);
+    stack->carrier = NULL;
+  }
 }
 
 HIDDEN void gw_borrowed_platform_swap(
     struct domain *host, struct domain *guest,
     const struct gw_borrowed_host_stack *stack) {
-  struct platform_carrier *carrier = &gw_borrowed_platform_carrier;
+  struct platform_carrier *carrier = stack->carrier;
   carrier->host = host;
   carrier->stack = *stack;
   atomic_store_explicit(&carrier->tp, (uintptr_t)__builtin_thread_pointer(),
@@ -211,9 +273,9 @@ HIDDEN void gw_borrowed_platform_swap(
 }
 
 HIDDEN int gw_borrowed_platform_signal_x18(uintptr_t *saved) {
-  struct platform_carrier *carrier = &gw_borrowed_platform_carrier;
-  uintptr_t tp = atomic_load_explicit(&carrier->tp, memory_order_acquire);
-  if (!saved || !tp || tp != (uintptr_t)__builtin_thread_pointer()) {
+  struct platform_carrier *carrier =
+      find_carrier((uintptr_t)__builtin_thread_pointer());
+  if (!saved || !carrier) {
     return ENOENT;
   }
 

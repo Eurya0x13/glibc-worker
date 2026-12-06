@@ -17,8 +17,14 @@ extern void domain_start(void);
 extern __typeof__(gw_host_futex_wait) gw_host_futex_wait __attribute__((weak));
 struct jni_domain_session session;
 static pthread_mutex_t owner_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t borrowed_lock = PTHREAD_MUTEX_INITIALIZER;
-static _Thread_local unsigned borrowed_depth;
+static pthread_mutex_t borrowed_gate = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t borrowed_changed = PTHREAD_COND_INITIALIZER;
+static _Atomic unsigned borrowed_waiters;
+static _Atomic uint64_t borrowed_epoch;
+static int borrowed_writer;
+static struct fb_context *borrowed_carriers;
+static _Thread_local struct fb_context *borrowed_reader;
+static _Thread_local unsigned borrowed_calls, borrowed_loads;
 static _Thread_local struct jni_domain_context *current;
 static _Thread_local struct signal_slot *current_signal;
 _Atomic int domains_created, domains_finished;
@@ -161,38 +167,167 @@ int gw_domain_borrowed(void) {
   return (session.handshake.required & GW_DOMAIN_CAP_BORROWED) != 0;
 }
 
-static int loader_begin(int wait) {
-  if (!gw_domain_borrowed()) {
-    return 0;
+static void unpublish_reader(struct fb_context *reader) {
+  atomic_store(&reader->borrowed_active, 0);
+  if (atomic_load(&borrowed_waiters)) {
+    pthread_mutex_lock(&borrowed_gate);
+    pthread_cond_broadcast(&borrowed_changed);
+    pthread_mutex_unlock(&borrowed_gate);
   }
-  if (!borrowed_depth) {
-    int error = wait ? pthread_mutex_lock(&borrowed_lock)
-                     : pthread_mutex_trylock(&borrowed_lock);
-    if (error) {
-      return error;
+}
+
+static void register_reader(struct fb_context *reader) {
+  if (!atomic_load_explicit(&reader->borrowed_registered,
+                            memory_order_relaxed)) {
+    reader->borrowed_next = borrowed_carriers;
+    borrowed_carriers = reader;
+    atomic_store_explicit(&reader->borrowed_registered, 1,
+                          memory_order_release);
+  }
+}
+
+static int other_readers_active(void) {
+  for (struct fb_context *reader = borrowed_carriers; reader;
+       reader = reader->borrowed_next) {
+    if (reader != borrowed_reader && atomic_load(&reader->borrowed_active)) {
+      return 1;
     }
   }
-
-  borrowed_depth++;
   return 0;
 }
 
-int gw_domain_loader_begin(void) {
-  return loader_begin(0);
+/* Read admission is open in even epochs. The reader publishes before its
+   second epoch read. Sequential consistency means either the writer sees
+   the publication or the reader sees the writer advance the epoch. */
+static int publish_reader(struct fb_context *reader) {
+  if (!atomic_load_explicit(&reader->borrowed_registered,
+                            memory_order_acquire)) {
+    return 0;
+  }
+
+  uint64_t epoch = atomic_load(&borrowed_epoch);
+  if (epoch & 1) {
+    return 0;
+  }
+
+  atomic_store(&reader->borrowed_active, 1);
+  if (atomic_load(&borrowed_epoch) != epoch) {
+    unpublish_reader(reader);
+    return 0;
+  }
+  return 1;
 }
 
-/* The retirement worker and exiting native threads hold no VM loader lock. */
+/* ELF mutations need idle foreign carriers until the owner refreshes TLS.
+   Java callers can hold VM monitors and must never wait for a transaction.
+   Only retirement and thread exit wait, outside those monitor paths. */
+static int borrowed_begin(int exclusive, int wait, struct fb_context *reader) {
+  if (!gw_domain_borrowed()) {
+    return 0;
+  }
+
+  unsigned *depth = exclusive ? &borrowed_loads : &borrowed_calls;
+  if (*depth) {
+    ++*depth;
+    return 0;
+  }
+
+  if (!exclusive && publish_reader(reader)) {
+    borrowed_reader = reader;
+    *depth = 1;
+    return 0;
+  }
+
+  int waiting = wait && !borrowed_calls;
+  int error = 0;
+  pthread_mutex_lock(&borrowed_gate);
+  if (waiting) {
+    /* Register before probing. A final reader either observes the waiter
+       and signals under the mutex or its departure is visible to the probe. */
+    atomic_fetch_add(&borrowed_waiters, 1);
+  }
+
+  for (;;) {
+    if (exclusive && !borrowed_writer) {
+      atomic_fetch_add(&borrowed_epoch, 1);
+      if (!other_readers_active()) {
+        borrowed_writer = 1;
+        break;
+      }
+
+      /* Reopen before a busy return or sleep. A queued writer must not
+         make an otherwise admissible native call fail. */
+      atomic_fetch_add(&borrowed_epoch, 1);
+    } else if (!exclusive && (!borrowed_writer || borrowed_loads)) {
+      register_reader(reader);
+      atomic_store(&reader->borrowed_active, 1);
+      borrowed_reader = reader;
+      break;
+    }
+
+    if (!waiting) {
+      error = EBUSY;
+      break;
+    }
+    pthread_cond_wait(&borrowed_changed, &borrowed_gate);
+  }
+
+  if (waiting) {
+    atomic_fetch_sub(&borrowed_waiters, 1);
+  }
+  if (!error) {
+    *depth = 1;
+  }
+  pthread_mutex_unlock(&borrowed_gate);
+  return error;
+}
+
+static void borrowed_end(int exclusive) {
+  if (!gw_domain_borrowed()) {
+    return;
+  }
+
+  unsigned *depth = exclusive ? &borrowed_loads : &borrowed_calls;
+  REQUIRE(*depth);
+  if (--*depth) {
+    return;
+  }
+
+  if (!exclusive) {
+    struct fb_context *reader = borrowed_reader;
+    borrowed_reader = NULL;
+    unpublish_reader(reader);
+    return;
+  }
+
+  pthread_mutex_lock(&borrowed_gate);
+  borrowed_writer = 0;
+  atomic_fetch_add(&borrowed_epoch, 1);
+  if (atomic_load_explicit(&borrowed_waiters, memory_order_relaxed)) {
+    pthread_cond_broadcast(&borrowed_changed);
+  }
+  pthread_mutex_unlock(&borrowed_gate);
+}
+
+int gw_domain_call_begin(struct fb_context *reader) {
+  return borrowed_begin(0, 0, reader);
+}
+
+void gw_domain_call_end(void) {
+  borrowed_end(0);
+}
+
+int gw_domain_loader_begin(void) {
+  return borrowed_begin(1, 0, NULL);
+}
+
+/* The retirement worker runs outside the VM loader monitor. */
 int gw_domain_loader_wait(void) {
-  return loader_begin(1);
+  return borrowed_begin(1, 1, NULL);
 }
 
 void gw_domain_loader_end(void) {
-  if (gw_domain_borrowed()) {
-    REQUIRE(borrowed_depth);
-    if (!--borrowed_depth) {
-      pthread_mutex_unlock(&borrowed_lock);
-    }
-  }
+  borrowed_end(1);
 }
 
 static int reject_damaged_router(struct fb_call *call, int sequence) {
@@ -300,7 +435,6 @@ void gw_domain_signal_notification(int number, siginfo_t *packet, void *frame) {
 
 int gw_domain_command(struct host_context *host, struct fb_call *call,
                       int sequence) {
-  (void)host;
   if (reject_damaged_router(call, sequence)) {
     return 1;
   }
@@ -308,9 +442,26 @@ int gw_domain_command(struct host_context *host, struct fb_call *call,
     return 0;
   }
   struct exchange *e = &current->exchange;
+#ifndef GW_DOMAIN_NONLOCAL
+  REQUIRE(!current->pending_call && !current->pending_rpc);
+  current->pending_call = call;
+  for (;;) {
+    switch_to_guest(e);
+    REQUIRE(!current->pending_call);
+    struct fb_rpc *rpc = current->pending_rpc;
+    if (!rpc) {
+      REQUIRE(atomic_load_explicit(&call->response, memory_order_acquire) ==
+              sequence);
+      break;
+    }
+
+    current->pending_rpc = NULL;
+    fh_service(host, rpc);
+  }
+#else
+  (void)host;
   while (atomic_load_explicit(&call->response, memory_order_acquire) !=
          sequence) {
-#ifdef GW_DOMAIN_NONLOCAL
     uint64_t host_mask = gw_nonlocal_mask_block();
     if (current->jump_resume) {
       REQUIRE(current->jump_record &&
@@ -323,9 +474,7 @@ int gw_domain_command(struct host_context *host, struct fb_call *call,
     e->host_mask_valid = 1;
     gw_signal_stack_get(&e->host_altstack);
     current->executing_guest = 1;
-#endif
     switch_to_guest(e);
-#ifdef GW_DOMAIN_NONLOCAL
     current->executing_guest = 0;
     gw_signal_stack_set(&e->host_altstack);
     signal_host_prune_notifications();
@@ -340,9 +489,9 @@ int gw_domain_command(struct host_context *host, struct fb_call *call,
     if (reject_damaged_router(call, sequence)) {
       return 1;
     }
-#endif
     full_host_poll();
   }
+#endif
   return 1;
 }
 
@@ -384,10 +533,8 @@ static int wait_for_owner(_Atomic int *word, int wanted) {
   return 0;
 }
 
-int owner_command(struct jni_domain_context *context, int operation) {
-  pthread_mutex_lock(&owner_lock);
+static int owner_exchange(int operation) {
   int seq = gw_rpc_next_sequence(atomic_load(&session.request));
-  session.context = context;
   session.operation = operation;
   atomic_store_explicit(&session.request, seq, memory_order_release);
   fb_event_notify(&fb_context_at(gw_host_bridge, 0)->guest_event);
@@ -409,6 +556,21 @@ int owner_command(struct jni_domain_context *context, int operation) {
       error = EPROTO;
     }
   }
+  return error;
+}
+
+int owner_command(struct jni_domain_context *context, int operation) {
+  pthread_mutex_lock(&owner_lock);
+  session.context = context;
+  int error = owner_exchange(operation);
+  pthread_mutex_unlock(&owner_lock);
+  return error;
+}
+
+int gw_domain_owner_lookup(struct fb_call *lookup) {
+  pthread_mutex_lock(&owner_lock);
+  session.lookup = lookup;
+  int error = owner_exchange(JNI_DOMAIN_LOOKUP);
   pthread_mutex_unlock(&owner_lock);
   return error;
 }
@@ -432,7 +594,8 @@ int domain_owner_start(const char *loader, const char *libraries,
       .mcontext_offset = offsetof(ucontext_t, uc_mcontext),
       .required = GW_DOMAIN_CAP_ADOPTION | GW_DOMAIN_CAP_STOP_QUIESCENT};
   if (borrowed) {
-    session.handshake.required |= GW_DOMAIN_CAP_BORROWED;
+    session.handshake.required |=
+        GW_DOMAIN_CAP_BORROWED | GW_DOMAIN_CAP_BORROWED_CONCURRENT;
   }
 #ifdef GW_DOMAIN_NONLOCAL
   session.handshake.required |= GW_DOMAIN_CAP_NATIVE_UNWIND;
@@ -510,6 +673,7 @@ int domain_owner_start(const char *loader, const char *libraries,
 /* Called only after fh_context has reserved its stable production slot. */
 int gw_domain_context_start(struct host_context *host) {
   struct fb_context *w = fb_context_at(gw_host_bridge, host->id);
+  int status = JNI_ENOMEM;
   int injected = atomic_exchange(&fail_next_context, 0);
   if (injected) {
     atomic_fetch_add(&expected_errors, 1);
@@ -539,18 +703,19 @@ int gw_domain_context_start(struct host_context *host) {
     goto fail;
   }
 #endif
-  if (gw_domain_loader_begin()) {
+  if (gw_domain_call_begin(w)) {
+    status = GW_DOMAIN_CONTEXT_BUSY;
     goto fail;
   }
   int borrowed = gw_domain_borrowed();
 #if defined(__ANDROID__) && defined(__aarch64__)
   if (gw_domain_borrowed_x18 && gw_borrowed_platform_verify()) {
     gw_dlopen_quarantine();
-    gw_domain_loader_end();
+    gw_domain_call_end();
     goto fail;
   }
   if (gw_domain_borrowed_x18 && gw_borrowed_platform_stack(&borrowed_stack)) {
-    gw_domain_loader_end();
+    gw_domain_call_end();
     goto fail;
   }
 #endif
@@ -563,10 +728,13 @@ int gw_domain_context_start(struct host_context *host) {
                       ? owner_command(c, JNI_DOMAIN_ALLOC)
                       : ENOMEM;
   if (allocated) {
-    gw_domain_loader_end();
+    gw_domain_call_end();
     if (borrowed && c->borrowed.storage) {
       gw_dlopen_quarantine();
       return JNI_ERR;
+    }
+    if (borrowed && allocated != ENOMEM && allocated != ENOSPC) {
+      status = JNI_ERR;
     }
     goto fail;
   }
@@ -592,7 +760,7 @@ int gw_domain_context_start(struct host_context *host) {
   gw_signal_stack_get(&e->host_altstack);
 #endif
   switch_to_guest(e);
-  gw_domain_loader_end();
+  gw_domain_call_end();
 #ifdef GW_DOMAIN_NONLOCAL
   gw_signal_stack_set(&e->host_altstack);
   if (session.guest_notification) {
@@ -610,6 +778,9 @@ int gw_domain_context_start(struct host_context *host) {
   atomic_fetch_add(&domains_created, 1);
   return JNI_OK;
 fail:
+#if defined(__ANDROID__) && defined(__aarch64__)
+  gw_borrowed_platform_release(&borrowed_stack);
+#endif
   if (current_signal) {
     signal_release(current_signal);
   }
@@ -624,7 +795,7 @@ fail:
   }
   free(c);
   current = NULL;
-  return JNI_ENOMEM;
+  return status;
 }
 
 int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
@@ -640,7 +811,8 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
   }
   int error;
   if (gw_domain_borrowed()) {
-    error = thread_exiting ? gw_domain_loader_wait() : gw_domain_loader_begin();
+    struct fb_context *w = fb_context_at(gw_host_bridge, host->id);
+    error = borrowed_begin(0, thread_exiting, w);
   } else {
     error = signal_prepare_release(current_signal, thread_exiting);
   }
@@ -666,21 +838,24 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
     fprintf(stderr, "Borrowed JNI carrier detach failed (%d)\n",
             c->borrowed_stop_error);
     gw_dlopen_quarantine();
-    gw_domain_loader_end();
+    gw_domain_call_end();
     return EIO;
   }
   error = owner_command(c, JNI_DOMAIN_FREE);
   if (error && gw_domain_borrowed()) {
     fprintf(stderr, "Borrowed JNI carrier release failed (%d)\n", error);
     gw_dlopen_quarantine();
-    gw_domain_loader_end();
+    gw_domain_call_end();
     return EIO;
   }
   REQUIRE(!error);
+#if defined(__ANDROID__) && defined(__aarch64__)
+  gw_borrowed_platform_release(&borrowed_stack);
+#endif
   if (current_signal) {
     signal_release(current_signal);
   }
-  gw_domain_loader_end();
+  gw_domain_call_end();
   current_signal = NULL;
   size_t page = (size_t)sysconf(_SC_PAGESIZE);
   if (c->abort_stack) {

@@ -470,6 +470,11 @@ static void references(void) {
          weak_count == 3);
   assert(same_calls == comparisons + 2);
   assert(fh_id(&contexts[0], method, H_METHOD) == (void *)(uintptr_t)17);
+  for (unsigned i = 0; i < 2; i++) {
+    assert(fh_id(&contexts[i], field, H_FIELD) == (void *)(uintptr_t)17);
+    assert(fh_id(&contexts[i], field, H_FIELD) == (void *)(uintptr_t)17);
+    assert(!fh_id(&contexts[i], field, H_METHOD));
+  }
   char too_long[FB_SIG + 1];
   memset(too_long, 'I', FB_SIG);
   too_long[FB_SIG] = 0;
@@ -481,6 +486,8 @@ static void references(void) {
   sweep_ids(&env, 0);
   assert(same_calls == comparisons + 3);
   assert(weak_count == 1 && !fh_id(&contexts[0], method, H_METHOD));
+  assert(!fh_id(&contexts[0], field, H_FIELD));
+  assert(!fh_id(&contexts[1], field, H_FIELD));
   assert(fh_id(&contexts[0], other, H_METHOD) == (void *)(uintptr_t)17);
   struct vm_class replacement = {3};
   jobject reused = fh_add_id(&contexts[0], (void *)(uintptr_t)17, H_METHOD,
@@ -489,7 +496,14 @@ static void references(void) {
          weak_count == 2);
   assert(fh_add_id(&contexts[0], (void *)(uintptr_t)17, H_METHOD, "(I)I",
                    (jclass)&replacement) == reused);
+  jobject replacement_field = fh_add_id(&contexts[0], (void *)(uintptr_t)18,
+                                        H_FIELD, "J", (jclass)&replacement);
+  assert(replacement_field && replacement_field != field);
+  assert(fh_id(&contexts[1], replacement_field, H_FIELD) ==
+         (void *)(uintptr_t)18);
+  assert(!fh_id(&contexts[1], field, H_FIELD));
   sweep_ids(&env, 1);
+  assert(!fh_id(&contexts[1], replacement_field, H_FIELD));
   assert(!weak_count && !atomic_load(&counters.id_cache_weak));
   free(tokens);
   assert(pending_exception);

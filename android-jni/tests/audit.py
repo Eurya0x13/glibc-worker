@@ -27,6 +27,7 @@ command = [
     "-fsanitize=address,undefined",
     "-fno-omit-frame-pointer",
     "-pthread",
+    "-DGW_DOMAIN_JNI=1",
     "-D_GNU_SOURCE",
     "-Wno-macro-redefined",
     "-Wl,--wrap=mmap",
@@ -37,6 +38,8 @@ command = [
             PROJECT / "src/common",
             PROJECT / "include",
             ROOT / "core/include",
+            ROOT / "core/src/bootstrap",
+            ROOT / "core/src/domain",
             ROOT / "bionic-dlopen/include",
             jdk / "include",
             jdk / "include/linux",
@@ -68,5 +71,6 @@ if run.returncode:
     raise SystemExit("Audit transport failed: " + str(out / "transport.log"))
 row = json.loads(run.stdout)
 assert row["result"] == "PASS"
+assert row["borrowed_lookup_without_carrier"] is True
 (out / "summary.json").write_text(json.dumps(row, indent=2) + "\n")
 print("Production loader/command failure checks: PASS")

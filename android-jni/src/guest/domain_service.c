@@ -35,6 +35,7 @@ static struct jni_domain_session *session;
 static __thread struct jni_domain_context *current;
 #ifdef GW_JNI_BORROWED_SERVICE
 static struct jni_domain_context *borrowed_contexts;
+static pthread_mutex_t elf_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic(struct fb_call *) elf_request;
 static _Atomic int elf_done;
 static int elf_uncertain;
@@ -71,29 +72,20 @@ void gw_borrowed_elf_operation(struct fb_call *cmd) {
     return;
   }
 
-  /* The Host loader scope serializes foreign carrier execution and drains
-   * this request before returning. The command frame stays live throughout. */
+  /* The owner handles one request at a time, including read-only lookups from
+   * concurrent carriers. The command frame stays live until the owner replies.
+   */
+  pthread_mutex_lock(&elf_lock);
   atomic_store_explicit(&elf_done, 0, memory_order_relaxed);
   atomic_store_explicit(&elf_request, cmd, memory_order_release);
   fb_event_notify(&fb_context_at(G, 0)->guest_event);
   while (!atomic_load_explicit(&elf_done, memory_order_acquire)) {
     wait_word(&elf_done, 0);
   }
+  pthread_mutex_unlock(&elf_lock);
 }
 
 static int allocate_context(struct jni_domain_context *c) {
-  /* Leave one provider slot for VM unload while ordinary carriers are idle. */
-  if (!c->borrowed_retirement) {
-    unsigned count = 0;
-    for (struct jni_domain_context *p = borrowed_contexts; p;
-         p = p->borrowed_next) {
-      count += !p->borrowed_retirement;
-    }
-    if (count >= 2) {
-      return ENOSPC;
-    }
-  }
-
   int error = gw_borrowed_carrier_admit(&c->borrowed, c->exchange.guest.tp,
                                         c->exchange.host_tid, NULL, 0, 262144);
   if (error) {
@@ -338,6 +330,19 @@ static void yield_host(void) {
 #endif
 }
 
+static void execute_host_command(void) {
+#ifdef GW_DOMAIN_NONLOCAL
+  fg_pump();
+#else
+  struct fb_call *call = current->pending_call;
+  if (!call) {
+    _exit(125);
+  }
+  current->pending_call = NULL;
+  fg_execute(call);
+#endif
+}
+
 int gw_domain_rpc(struct fb_rpc *rpc, int sequence, uint64_t execution_mask) {
 #ifndef GW_DOMAIN_NONLOCAL
   (void)execution_mask;
@@ -345,26 +350,33 @@ int gw_domain_rpc(struct fb_rpc *rpc, int sequence, uint64_t execution_mask) {
   if (!gw_domain_guest_active()) {
     return 0;
   }
-#ifdef GW_DOMAIN_NONLOCAL
+#ifndef GW_DOMAIN_NONLOCAL
+  if (current->pending_rpc) {
+    _exit(125);
+  }
+  current->pending_rpc = rpc;
+  yield_host();
+  while (atomic_load_explicit(&rpc->response, memory_order_acquire) !=
+         sequence) {
+    /* The Host entered a nested command while serving this RPC. Return its
+       completion to that command, then resume waiting for the outer reply. */
+    execute_host_command();
+    yield_host();
+  }
+#else
   int active = current->guest_native_active;
   void *previous_rpc_owner = current->guest_rpc_owner;
   current->guest_rpc_owner = current->abort_checkpoint;
   if (active) {
     current->guest_mask = logical_mask(execution_mask);
   }
-#endif
   while (atomic_load_explicit(&rpc->response, memory_order_acquire) !=
          sequence) {
-#ifdef GW_DOMAIN_NONLOCAL
     current->guest_native_active = 0;
-#endif
     yield_host();
-    fg_pump(); /* Java may have re-entered a deeper native call. */
-#ifdef GW_DOMAIN_NONLOCAL
+    execute_host_command(); /* Java may have re-entered a deeper native call. */
     current->guest_native_active = active;
-#endif
   }
-#ifdef GW_DOMAIN_NONLOCAL
   current->guest_rpc_owner = previous_rpc_owner;
 #endif
   return 1;
@@ -396,7 +408,7 @@ static void serve(void *argument) {
   wake_word(&c->ready);
   yield_host();
   while (!atomic_load(&c->stop)) {
-    fg_pump();
+    execute_host_command();
     yield_host();
   }
 #ifdef GW_DOMAIN_NONLOCAL
@@ -560,10 +572,13 @@ int main(int argc, char **argv) {
   struct jni_domain_handshake *hello = &session->handshake;
   uint64_t supported = GW_DOMAIN_CAP_ADOPTION | GW_DOMAIN_CAP_STOP_QUIESCENT;
 #ifdef GW_JNI_BORROWED_SERVICE
-  supported |= GW_DOMAIN_CAP_BORROWED;
-  if (!(hello->required & GW_DOMAIN_CAP_BORROWED) ||
+  const uint64_t borrowed =
+      GW_DOMAIN_CAP_BORROWED | GW_DOMAIN_CAP_BORROWED_CONCURRENT;
+  supported |= borrowed;
+  if ((hello->required & borrowed) != borrowed ||
       !dlsym(RTLD_DEFAULT, "__gw_trial_detach") ||
-      !dlsym(RTLD_DEFAULT, "__gw_trial_discard")) {
+      !dlsym(RTLD_DEFAULT, "__gw_trial_discard") ||
+      !dlsym(RTLD_DEFAULT, "__gw_trial_blocks")) {
     session->error = ELIBBAD;
     goto reject;
   }
@@ -629,10 +644,10 @@ int main(int argc, char **argv) {
     unsigned observed = fb_event_sample(event);
     int request = atomic_load_explicit(&session->request, memory_order_acquire);
     if (request != sequence) {
-      struct jni_domain_context *c = session->context;
       int operation = session->operation;
       session->error = 0;
       if (operation == JNI_DOMAIN_ALLOC) {
+        struct jni_domain_context *c = session->context;
 #ifdef GW_JNI_BORROWED_SERVICE
         session->error = c->fail_allocate ? ENOMEM : allocate_context(c);
 #else
@@ -649,10 +664,20 @@ int main(int argc, char **argv) {
         }
 #endif
       } else if (operation == JNI_DOMAIN_FREE) {
+        struct jni_domain_context *c = session->context;
 #ifdef GW_JNI_BORROWED_SERVICE
         session->error = free_context(c);
 #else
         session->error = free_domain(c->token);
+#endif
+#ifdef GW_JNI_BORROWED_SERVICE
+      } else if (operation == JNI_DOMAIN_LOOKUP) {
+        struct fb_call *lookup = session->lookup;
+        if (lookup && lookup->op == FB_LOOKUP) {
+          run_elf_operation(lookup);
+        } else {
+          session->error = EINVAL;
+        }
 #endif
 #ifdef GW_DOMAIN_NONLOCAL
       } else if (operation == JNI_DOMAIN_CHECK_STOP) {

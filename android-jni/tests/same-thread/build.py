@@ -444,6 +444,7 @@ files = [
     out / "conformance/fixture_generated.inc",
     *java,
     *sorted((project / "src/common").glob("*.h")),
+    project / "src/common/typed_native.inc",
     project / "include/internal/jni_bytes.h",
     *sorted((out / "generated").glob("*")),
     *sorted((root / "core/include").glob("*.h")),

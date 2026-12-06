@@ -2,7 +2,7 @@
 
 LOGICAL_SELF = """
 extern struct pthread *__gw_trial_pd (void) attribute_hidden;
-extern int __gw_trial_self_slot (void) attribute_hidden;
+extern struct trial_lifetime *__gw_trial_self_slot (void) attribute_hidden;
 """
 
 
@@ -45,7 +45,7 @@ late_init (void)
     replace(
         create,
         "  if ((int) RSEQ_GETMEM_ONCE (cpu_id) >= 0)",
-        "  if (__gw_trial_self_slot () < 0 && (int) RSEQ_GETMEM_ONCE (cpu_id) >= 0)",
+        "  if (__gw_trial_self_slot () == NULL && (int) RSEQ_GETMEM_ONCE (cpu_id) >= 0)",
     )
     # Native GNU children use no bionic TLS. This isolated workload admits
     # no process-directed handlers on them. Preserve the caller's mask.
@@ -70,7 +70,7 @@ late_init (void)
         """  struct pthread *pd = (struct pthread *) threadid;
   if (pd->flags & ATTR_FLAG_GW_DOMAIN)
     return pd == __gw_trial_pd () ? EDEADLK : ENOTSUP;
-  if (__gw_trial_self_slot () >= 0)
+  if (__gw_trial_self_slot () != NULL)
     cancel = false;
   if (cancel)
     __pthread_testcancel ();""",
@@ -100,6 +100,6 @@ late_init (void)
     replace(
         cancel,
         "  if (SINGLE_THREAD_P || !cancel_enabled (ch) || cancel_exiting (ch))",
-        "  if (__gw_trial_self_slot () >= 0 || SINGLE_THREAD_P\n"
+        "  if (__gw_trial_self_slot () != NULL || SINGLE_THREAD_P\n"
         "      || !cancel_enabled (ch) || cancel_exiting (ch))",
     )

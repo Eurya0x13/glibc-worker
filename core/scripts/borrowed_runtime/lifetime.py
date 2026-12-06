@@ -1,7 +1,7 @@
 """Apply restricted carrier retirement after the base carrier fragments."""
 
 
-def apply(src, replace, fragments, *, dynamic_keys, arm64):
+def apply(src, replace, fragments, *, dynamic_keys):
     replace(
         "nptl/Versions",
         "__gw_trial_register;",
@@ -22,23 +22,17 @@ def apply(src, replace, fragments, *, dynamic_keys, arm64):
         "  if (!__gw_trial_is_owner()) return EPERM;\n  struct pthread *pd = token;",
     )
     register = register.replace(
-        "      pd->tid = tid;",
-        "      int error = trial_lifetime_bind(i, pd);\n"
-        "      if (error) return error;\n"
-        "      pd->tid = tid;",
+        "  pd->tid = tid;\n  slot->pd = pd;",
+        "  int error = trial_lifetime_bind(slot, pd);\n"
+        "  if (error) return error;\n"
+        "  pd->tid = tid;",
     )
     with (src / "nptl/gw-adopt.inc").open("a") as file:
         file.write("""
 #include <gw-carrier-slots.h>
-extern struct { uintptr_t physical; uintptr_t logical; } __gw_trial_slots[GW_TRIAL_CARRIER_SLOTS];
 extern void *__gw_trial_tp(void) attribute_hidden;
 """)
-        registry = (fragments / "carrier-registry.inc").read_text()
-        if not arm64:
-            registry = registry.replace(
-                "(struct pthread *)__gw_trial_tp() - 1", "__gw_trial_tp()"
-            )
-        file.write(registry)
+        file.write((fragments / "carrier-registry.inc").read_text())
         file.write(register)
 
     for file in [
@@ -59,7 +53,7 @@ extern void *__gw_trial_tp(void) attribute_hidden;
             header
             + """
 extern struct pthread *__gw_trial_pd (void) attribute_hidden;
-extern int __gw_trial_self_slot (void) attribute_hidden;
+extern struct trial_lifetime *__gw_trial_self_slot (void) attribute_hidden;
 #undef THREAD_SELF
 #define THREAD_SELF (__gw_trial_pd ())
 """,
@@ -70,7 +64,7 @@ extern int __gw_trial_self_slot (void) attribute_hidden;
         replace(
             "nptl/pthread_setspecific.c",
             "  self = THREAD_SELF;",
-            "  if (key >= PTHREAD_KEY_2NDLEVEL_SIZE && __gw_trial_self_slot () >= 0)\n"
+            "  if (key >= PTHREAD_KEY_2NDLEVEL_SIZE && __gw_trial_self_slot () != NULL)\n"
             "    return key >= PTHREAD_KEYS_MAX ? EINVAL : ENOTSUP;\n"
             "  self = THREAD_SELF;",
         )
@@ -83,7 +77,7 @@ extern int __gw_trial_self_slot (void) attribute_hidden;
     replace(
         "stdlib/cxa_thread_atexit_impl.c",
         "  PTR_MANGLE (func);",
-        "  int i = __gw_trial_self_slot ();\n"
-        "  if (i >= 0) return trial_register_dtor (i, func, obj, dso_symbol);\n"
+        "  struct trial_lifetime *slot = __gw_trial_self_slot ();\n"
+        "  if (slot) return trial_register_dtor (slot, func, obj, dso_symbol);\n"
         "  PTR_MANGLE (func);",
     )

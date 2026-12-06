@@ -78,9 +78,6 @@ _dl_update_slotinfo (unsigned long int req_modid, size_t new_gen)
         "(char *) pd - the_map->l_tls_offset",
     )
     anchor = "static struct link_map *\n__attribute_noinline__\nupdate_get_addr"
-    file = (fragments / "rtld-owner.inc").read_text()
-    if not arm64:
-        file = file.replace("(struct pthread *) tp - 1", "tp")
     replace(
         mod,
         anchor,
@@ -91,7 +88,7 @@ tls_get_addr_tail (tls_index *ti, dtv_t *dtv, struct link_map *the_map)
 }
 
 """
-        + file
+        + (fragments / "rtld-owner.inc").read_text()
         + "\n"
         + anchor,
     )
@@ -115,19 +112,14 @@ tls_get_addr_tail (tls_index *ti, dtv_t *dtv, struct link_map *the_map)
         install_arm64_assembly(replace, fragments)
     replace(
         "elf/Versions",
-        "__gw_trial_slots;",
-        "__gw_trial_tls_prepare; __gw_trial_tls_check; __gw_trial_slots;",
+        "__gw_trial_blocks;",
+        "__gw_trial_tls_prepare; __gw_trial_tls_check; __gw_trial_blocks;",
     )
     apply_owner(replace, fragments)
 
 
 def install_arm64_assembly(replace, fragments):
     asm = "sysdeps/aarch64/dl-tlsdesc.S"
-    replace(
-        asm,
-        "__gw_trial_slots:\n.Ltrial_slots:",
-        "__gw_trial_slots:\n\t.hidden __gw_trial_local_slots\n\t.global __gw_trial_local_slots\n__gw_trial_local_slots:\n.Ltrial_slots:",
-    )
     replace(
         asm,
         "\tldr\tx0, [x4, TCBHEAD_DTV]",

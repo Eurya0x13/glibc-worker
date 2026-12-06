@@ -3,6 +3,7 @@
 #include <string.h>
 #include "host_internal.h"
 #include "jni_signature.h"
+#include "typed_native.h"
 #include "binding_table.h"
 #include "slot_store.h"
 #include "resource_limits.h"
@@ -49,34 +50,36 @@ static void pack_native_arguments(struct host_context *c,
   }
 
   for (int i = 0; i < b->nargs; i++) {
+    jvalue *arg = &args[i + 1];
+    const void *value = values[i + 2];
     switch (b->types[i]) {
       case 'Z':
-        args[i + 1].z = *(jboolean *)values[i + 2];
+        *arg = (jvalue){.z = *(const jboolean *)value};
         break;
       case 'B':
-        args[i + 1].b = *(jbyte *)values[i + 2];
+        *arg = (jvalue){.b = *(const jbyte *)value};
         break;
       case 'C':
-        args[i + 1].c = *(jchar *)values[i + 2];
+        *arg = (jvalue){.c = *(const jchar *)value};
         break;
       case 'S':
-        args[i + 1].s = *(jshort *)values[i + 2];
+        *arg = (jvalue){.s = *(const jshort *)value};
         break;
       case 'I':
-        args[i + 1].i = *(jint *)values[i + 2];
+        *arg = (jvalue){.i = *(const jint *)value};
         break;
       case 'J':
-        args[i + 1].j = *(jlong *)values[i + 2];
+        *arg = (jvalue){.j = *(const jlong *)value};
         break;
       case 'F':
-        args[i + 1].f = *(jfloat *)values[i + 2];
+        *arg = (jvalue){.f = *(const jfloat *)value};
         break;
       case 'D':
-        args[i + 1].d = *(jdouble *)values[i + 2];
+        *arg = (jvalue){.d = *(const jdouble *)value};
         break;
       default:
-        args[i + 1].l = *(jobject *)values[i + 2];
-        if (args[i + 1].l) {
+        *arg = (jvalue){.l = *(jobject const *)value};
+        if (arg->l) {
           slots[count++] = i + 1;
         }
         break;
@@ -176,7 +179,7 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
      PopLocalFrame below keeps only the returned object alive. Tokens minted
      here are tagged with local_depth so fh_drop_locals retires exactly this
      frame. */
-  jvalue a[FB_ARGS + 2] = {{0}};
+  jvalue a[FB_ARGS + 1];
 #if GW_ENTRY_LOCAL_REFERENCES
   struct entry_local_frame entry_ref;
   pack_native_arguments(c, b, values, a, b->entry_local ? &entry_ref : NULL);
@@ -202,7 +205,7 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
   if (!transferred) {
 #endif
     if (!c->marshal_error) {
-      out = fh_command(c, FB_NATIVE, b->guest, b->sig, a);
+      out = fh_native_command(c, b, a);
     }
 #ifdef GW_DOMAIN_NONLOCAL
   }
@@ -265,8 +268,11 @@ int fh_binding_prepare(struct binding *b, uint64_t module, uintptr_t guest,
 
   b->guest = guest;
   b->module = module;
+#ifndef GW_DOMAIN_NONLOCAL
+  b->native_shape = gw_native_shape(b->nargs, b->types, b->ret);
+#endif
 #if GW_ENTRY_LOCAL_REFERENCES
-  b->entry_local = b->ret != 'L' && gw_domain_borrowed();
+  b->entry_local = gw_domain_borrowed();
 #endif
   atomic_init(&b->active, 0);
   b->args[0] = b->args[1] = &ffi_type_pointer;

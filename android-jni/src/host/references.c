@@ -23,6 +23,7 @@ struct handle {
 };
 static struct gw_slot_store *handles;
 static pthread_mutex_t handles_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint64_t field_epoch;
 
 static struct handle *get_handle(jobject token) {
   return gw_slot_get(handles, (uint64_t)(uintptr_t)token);
@@ -368,12 +369,21 @@ jobject fh_add_id(struct host_context *c, void *value, int kind,
 void sweep_ids(JNIEnv *env, int all) {
   pthread_mutex_lock(&handles_lock);
 
+  int fields_invalidated = 0;
   size_t position = 0;
   uint64_t token;
   while ((token = gw_slot_index_at(handles, position))) {
     struct handle *h = gw_slot_get(handles, token);
     if (h && h->kind >= H_METHOD &&
         (all || (*env)->IsSameObject(env, h->clazz, NULL))) {
+      if (h->kind == H_FIELD && !fields_invalidated) {
+        uint64_t epoch =
+            atomic_load_explicit(&field_epoch, memory_order_relaxed);
+        if (epoch != UINT64_MAX) {
+          atomic_store_explicit(&field_epoch, epoch + 1, memory_order_release);
+        }
+        fields_invalidated = 1;
+      }
       (*env)->DeleteWeakGlobalRef(env, h->clazz);
       free(h->parameters);
       gw_slot_erase(handles, token);
@@ -451,9 +461,33 @@ jobject fh_ref(struct host_context *c, jobject token) {
 /* Token -> interned method/field pointer, requiring the exact kind; a
    mismatched or stale token yields NULL plus an error count. */
 void *fh_id(struct host_context *c, jobject t, int kind) {
+  struct field_cache_entry *entry = NULL;
+  if (c && kind == H_FIELD) {
+    uint64_t epoch = atomic_load_explicit(&field_epoch, memory_order_acquire);
+    size_t index = (uintptr_t)t % GW_FIELD_CACHE_SLOTS;
+
+    /* Only the calling carrier owns this cache. Never retain pointers into
+       the slot store or weak references across a class sweep. */
+    if (epoch != UINT64_MAX && epoch != c->field_cache_epoch) {
+      memset(c->field_cache, 0, sizeof c->field_cache);
+      c->field_cache_epoch = epoch;
+    }
+    if (epoch != UINT64_MAX) {
+      entry = &c->field_cache[index];
+      if (entry->value && entry->token == t) {
+        return entry->value;
+      }
+    }
+  }
+
   pthread_mutex_lock(&handles_lock);
   struct handle *h = get_handle(t);
   void *v = h && h->kind == kind ? h->value : NULL;
+  if (entry && v &&
+      c->field_cache_epoch ==
+          atomic_load_explicit(&field_epoch, memory_order_relaxed)) {
+    *entry = (struct field_cache_entry){t, v};
+  }
   pthread_mutex_unlock(&handles_lock);
 
   if (!v) {

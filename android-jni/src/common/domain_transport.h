@@ -14,7 +14,7 @@
 #include <ucontext.h>
 
 #define GW_DOMAIN_TRANSPORT_MAGIC UINT64_C(0x4757444f4d41494e)
-#define GW_DOMAIN_TRANSPORT_VERSION 26u
+#define GW_DOMAIN_TRANSPORT_VERSION 28u
 #define GW_DOMAIN_NOTE_OWNER "GWC"
 #define GW_DOMAIN_NOTE_TYPE UINT32_C(0x47574401)
 #define GW_DOMAIN_LIBC_CAPABILITIES UINT64_C(0x4757440100000012)
@@ -24,6 +24,7 @@
 #define GW_DOMAIN_CAP_WORKER_ASYNC UINT64_C(8)
 #define GW_DOMAIN_CAP_ADOPTED_ASYNC UINT64_C(16)
 #define GW_DOMAIN_CAP_BORROWED UINT64_C(32)
+#define GW_DOMAIN_CAP_BORROWED_CONCURRENT UINT64_C(64)
 #define GW_DOMAIN_ELF_UNCERTAIN (-1000)
 #define GW_DOMAIN_OWNER_NAME "gw-guest-owner"
 #define GW_DOMAIN_STOP_MASK \
@@ -70,7 +71,8 @@ enum {
   JNI_DOMAIN_ALLOC = 1,
   JNI_DOMAIN_FREE,
   JNI_DOMAIN_STOP,
-  JNI_DOMAIN_CHECK_STOP
+  JNI_DOMAIN_CHECK_STOP,
+  JNI_DOMAIN_LOOKUP
 };
 
 struct jni_domain_signal;
@@ -107,6 +109,12 @@ struct jni_domain_context {
   struct jni_domain_context *borrowed_next;
   int borrowed_retirement;
   int borrowed_stop_error;
+#ifndef GW_DOMAIN_NONLOCAL
+  /* Same OS thread on both stacks. The receiver takes and clears the frame
+     before invoking code that can reenter the other stack. */
+  struct fb_call *pending_call;
+  struct fb_rpc *pending_rpc;
+#endif
 };
 
 struct jni_domain_signal {
@@ -128,7 +136,12 @@ struct jni_domain_signal {
 struct jni_domain_session {
   struct shared shared;
   struct jni_domain_handshake handshake;
-  struct jni_domain_context *context;
+
+  union {
+    struct jni_domain_context *context;
+    struct fb_call *lookup;
+  };
+
   _Atomic int request, response, ready;
   int operation, error;
   int guest_notification;

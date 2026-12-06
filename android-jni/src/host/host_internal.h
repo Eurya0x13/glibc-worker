@@ -8,7 +8,7 @@
 #include "jni_capabilities.h"
 #pragma GCC visibility push(hidden)
 
-#if defined(__ANDROID__) && defined(__aarch64__) && defined(GW_DOMAIN_JNI) && \
+#if defined(__ANDROID__) && defined(GW_DOMAIN_JNI) && \
     !defined(GW_DOMAIN_NONLOCAL)
 #define GW_ENTRY_LOCAL_REFERENCES 1
 #else
@@ -40,10 +40,19 @@ struct entry_local_frame {
   jobject references[FB_ARGS + 1 + GW_ENTRY_CALLBACK_REFS];
 };
 
+#define GW_FIELD_CACHE_SLOTS 8
+
+struct field_cache_entry {
+  jobject token;
+  jfieldID value;
+};
+
 struct host_context {
   JNIEnv *env;
   int id, depth, local_depth, critical, command_error, marshal_error, emergency;
   uint64_t module;
+  uint64_t field_cache_epoch;
+  struct field_cache_entry field_cache[GW_FIELD_CACHE_SLOTS];
 #if GW_ENTRY_LOCAL_REFERENCES
   struct entry_local_frame *entry_ref;
 #endif
@@ -59,6 +68,7 @@ struct binding {
   uint64_t module;
   char sig[FB_SIG], types[FB_ARGS], ret;
   int nargs;
+  uint32_t native_shape;
 #if GW_ENTRY_LOCAL_REFERENCES
   int entry_local;
 #endif
@@ -88,6 +98,9 @@ jobject fh_ref(struct host_context *, jobject);
 void *fh_id(struct host_context *, jobject, int);
 void fh_throw(JNIEnv *, enum fb_failure, const char *);
 void fh_drop_token(jobject);
+
+enum { GW_DOMAIN_CONTEXT_BUSY = 1 };
+
 int gw_domain_context_start(struct host_context *);
 int gw_domain_context_stop(struct host_context *, int thread_exiting);
 void fh_drop_locals(struct host_context *, int);
@@ -100,6 +113,8 @@ void fh_service(struct host_context *, struct fb_rpc *);
 struct host_context *fh_context(JNIEnv *, struct gw_loader_error *);
 jvalue fh_command(struct host_context *, int, uintptr_t, const char *,
                   jvalue *);
+jvalue fh_native_command(struct host_context *, const struct binding *,
+                         const jvalue *);
 struct binding *make_binding(uint64_t, uintptr_t, const char *,
                              struct gw_loader_error *);
 void release_bindings(uint64_t);

@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include "host_internal.h"
 #include "dlopen_backend.h"
+#include "domain_runtime.h"
 
 /* The fake VM negotiates JNI 1.8; NDK's ART header omits this JRE constant. */
 #ifndef JNI_VERSION_1_8
@@ -34,6 +35,7 @@ static int fail_pages;
 static _Atomic int stall, published, returned;
 static int monitor_fd, lose_reply;
 static int complete_on_notify, host_polls, nested_callback;
+static int borrowed_lookup, owner_lookups;
 void *__real_mmap(void *, size_t, int, int, int, off_t);
 
 /* Complete a fake Guest reply inside the real command's notification boundary.
@@ -121,9 +123,62 @@ static const struct JNINativeInterface_ vm = {
     .ThrowNew = throw_new,
     .DeleteLocalRef = delete_local};
 static JNIEnv environment = &vm;
+__thread struct host_context *gw_host_current;
+
+int gw_domain_borrowed(void) {
+  return borrowed_lookup;
+}
+
+int gw_domain_call_begin(struct fb_context *context) {
+  (void)context;
+  assert(!borrowed_lookup);
+  return 0;
+}
+
+void gw_domain_call_end(void) {}
+
+int gw_domain_loader_begin(void) {
+  assert(!borrowed_lookup);
+  return 0;
+}
+
+int gw_domain_loader_wait(void) {
+  assert(!borrowed_lookup);
+  return 0;
+}
+
+void gw_domain_loader_end(void) {}
+
+int gw_domain_release_context(void) {
+  abort();
+}
+
+int gw_loader_on_retirement_thread(void) {
+  return 0;
+}
+
+int gw_domain_command(struct host_context *c, struct fb_call *call, int seq) {
+  (void)c;
+  (void)call;
+  (void)seq;
+  assert(!borrowed_lookup);
+  return 0;
+}
+
+int gw_domain_owner_lookup(struct fb_call *lookup) {
+  assert(borrowed_lookup && lookup->op == FB_LOOKUP && lookup->module == 17);
+  owner_lookups++;
+  if (!strcmp(lookup->sig, "symbol")) {
+    lookup->result.j = 31;
+  } else {
+    assert(!strcmp(lookup->sig, "host_symbol"));
+  }
+  return 0;
+}
 
 struct host_context *fh_context(JNIEnv *env, struct gw_loader_error *error) {
   (void)error;
+  assert(!borrowed_lookup);
   context.env = env;
   return &context;
 }
@@ -352,6 +407,23 @@ static void scenario(unsigned test) {
     assert(context.command_error == 9 && pending &&
            !strcmp(context.diagnostic, "controlled Guest failure"));
     return;
+  } else if (test == 17) {
+    borrowed_lookup = 1;
+    void *entry = NULL;
+    assert(fh_transport_find(&environment, 17, "host_symbol", "()I", &entry,
+                             &error) == GW_NOT_FOUND);
+    assert(!entry && !pending && !error.code && owner_lookups == 1);
+    assert(fh_transport_find(&environment, 17, "symbol", "()I", &entry,
+                             &error) == GW_OK);
+    assert(entry == binding.code && !pending && owner_lookups == 2);
+    assert(!gw_host_current && !operation_count);
+
+    entry = NULL;
+    gw_dlopen_quarantine();
+    assert(fh_transport_find(&environment, 17, "host_symbol", "()I", &entry,
+                             &error) == GW_ERROR);
+    assert(!entry && error.code == GW_E_QUARANTINED && owner_lookups == 2);
+    return;
   } else {
     assert(test == 10);
     void *entry = NULL;
@@ -466,7 +538,7 @@ static void pending_case(int lost) {
 }
 
 int main(void) {
-  for (unsigned test = 0; test < 17; test++) {
+  for (unsigned test = 0; test < 18; test++) {
     pid_t pid = fork();
     assert(pid >= 0);
     if (!pid) {
@@ -485,9 +557,9 @@ int main(void) {
   pending_case(1);
 
   puts(
-      "{\"result\":\"PASS\",\"scenarios\":19,\"cleanup_order\":true,"
+      "{\"result\":\"PASS\",\"scenarios\":20,\"cleanup_order\":true,"
       "\"completed_reply_skips_poll\":true,\"nested_callback\":true,"
       "\"quarantine\":true,\"exception_preserved\":true,"
       "\"pending_call_retained\":true,\"late_reply\":true,"
-      "\"supervisor_disposal\":true}");
+      "\"supervisor_disposal\":true,\"borrowed_lookup_without_carrier\":true}");
 }

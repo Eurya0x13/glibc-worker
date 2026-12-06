@@ -106,7 +106,7 @@ static int version_ok(jint v) {
 static jint fg_getenv(JavaVM *vm, void **env, jint version) {
   (void)vm;
   if (G) {
-    atomic_fetch_add(&G->hits[233], 1);
+    fb_record_hit(G, fb_context_at(G, gid), 233);
   }
 
   if (!env) {
@@ -128,7 +128,7 @@ static jint fg_attach_common(JavaVM *vm, JNIEnv **env, void *opaque,
                              int daemon) {
   (void)vm;
   if (G) {
-    atomic_fetch_add(&G->hits[daemon ? 234 : 231], 1);
+    fb_record_hit(G, fb_context_at(G, gid), daemon ? 234 : 231);
   }
   if (!env) {
     return JNI_ERR;
@@ -209,7 +209,7 @@ static jint fg_attach_daemon(JavaVM *vm, JNIEnv **env, void *args) {
 static jint fg_detach(JavaVM *vm) {
   (void)vm;
   if (G) {
-    atomic_fetch_add(&G->hits[232], 1);
+    fb_record_hit(G, fb_context_at(G, gid), 232);
   }
   if (gid < 0) {
     return JNI_OK;
@@ -243,7 +243,7 @@ static jint fg_detach(JavaVM *vm) {
 static jint fg_destroy(JavaVM *vm) {
   (void)vm;
   if (G) {
-    atomic_fetch_add(&G->hits[230], 1);
+    fb_record_hit(G, fb_context_at(G, gid), 230);
   }
   return JNI_ERR;
 }

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <jni.h>
+#include <errno.h>
 #include <ffi.h>
 #include <dlfcn.h>
 #include <link.h>
@@ -13,6 +14,7 @@
 #include "protocol.h"
 #include "full_bridge.h"
 #include "native_plan.h"
+#include "typed_native.h"
 #include "guest_internal.h"
 #ifdef GW_DOMAIN_NONLOCAL
 #include <setjmp.h>
@@ -158,10 +160,18 @@ void fg_elf_operation(struct fb_call *cmd) {
     return;
   }
   int index = fb_module_index(cmd->module);
+  if (index < 0) {
+    cmd->error = EINVAL;
+    return;
+  }
   struct guest_module *module = &modules[index];
   if (cmd->op == FB_LOAD) {
     open_image(cmd, module);
   } else if (cmd->op == FB_LOOKUP) {
+    if (module->id != cmd->module) {
+      cmd->error = EINVAL;
+      return;
+    }
     cmd->result.j =
         module->handle ? (jlong)(uintptr_t)dlsym(module->handle, cmd->sig) : 0;
   } else {
@@ -216,7 +226,7 @@ void fg_execute(struct fb_call *cmd) {
 #if GW_RPC_PROFILE
   unsigned handoff_depth = (unsigned)gdepth;
   struct gw_handoff_row *handoff = gw_rpc_peer_handoff((unsigned)gid);
-  if (cmd->op == FB_NATIVE && handoff_depth < GW_HANDOFF_DEPTH) {
+  if (fb_native_operation(cmd->op) && handoff_depth < GW_HANDOFF_DEPTH) {
     gw_handoff_dispatch(handoff, handoff_depth);
   }
 #endif
@@ -282,29 +292,30 @@ void fg_execute(struct fb_call *cmd) {
     } else if (cmd->op == FB_LOOKUP) {
       run_elf_operation(cmd);
 
-    } else if (cmd->op == FB_NATIVE) {
-      /* Call the guest function through libffi with the native-method
-         calling convention: args[0] is the receiver (jclass or jobject) and
-         args[1..] the declared parameters, mirroring the Host trampoline in
-         ffi_native. The Guest owns the prepared calling convention. */
+    } else if (fb_native_operation(cmd->op)) {
+      /* Both call paths use args[0] for the receiver and args[1..] for the
+         declared parameters. Only the general path needs a Guest CIF. */
       if (!handle) {
         cmd->error = 9;
         goto done;
       }
 
       GW_RPC_SCOPE(prepare, GW_RPC_GUEST_NATIVE_PREPARE, -1);
-      struct native_plan scratch, *plan;
-      cmd->error = lookup_native_plan(&native_plans, cmd->sig, &scratch, &plan);
-      if (cmd->error) {
-        GW_RPC_SCOPE_END(prepare);
-        goto done;
-      }
-
+      struct native_plan scratch, *plan = NULL;
       JNIEnv *env = &fg_env;
       void *args[FB_ARGS + 2];
-      args[0] = &env;
-      for (unsigned i = 1; i < plan->cif.nargs; i++) {
-        args[i] = &cmd->args[i - 1];
+      if (cmd->op == FB_NATIVE) {
+        cmd->error =
+            lookup_native_plan(&native_plans, cmd->sig, &scratch, &plan);
+        if (cmd->error) {
+          GW_RPC_SCOPE_END(prepare);
+          goto done;
+        }
+
+        args[0] = &env;
+        for (unsigned i = 1; i < plan->cif.nargs; i++) {
+          args[i] = &cmd->args[i - 1];
+        }
       }
 
       gdepth++;
@@ -317,13 +328,20 @@ void fg_execute(struct fb_call *cmd) {
 
       GW_RPC_SCOPE(execute, GW_RPC_GUEST_NATIVE_EXECUTE, -1);
 #ifdef GW_DOMAIN_NONLOCAL
-      call_native_with_checkpoint(cmd, &plan->cif, args);
+      if (plan) {
+        call_native_with_checkpoint(cmd, &plan->cif, args);
+      } else {
+        cmd->error = 4;
+      }
 #else
-      ffi_call(&plan->cif, (void (*)(void))cmd->function, &cmd->result, args);
+      if (plan) {
+        ffi_call(&plan->cif, (void (*)(void))cmd->function, &cmd->result, args);
+      } else if (!gw_invoke_typed_native(cmd, env)) {
+        cmd->error = 4;
+      }
 #endif
       GW_RPC_SCOPE_END(execute);
       gdepth--;
-      atomic_fetch_add(&G->native_calls, 1);
     } else {
       cmd->error = 10;
     }
@@ -336,7 +354,7 @@ done:
   }
 
 #if GW_RPC_PROFILE
-  if (cmd->op == FB_NATIVE && handoff_depth < GW_HANDOFF_DEPTH) {
+  if (fb_native_operation(cmd->op) && handoff_depth < GW_HANDOFF_DEPTH) {
     gw_handoff_complete(handoff, handoff_depth);
   }
 #endif

@@ -72,23 +72,29 @@ for i, (ret, name, ts) in enumerate(api):
     g.append(f"static {ret} fg_{name}(" + ",".join(params) + ") {")
     if name == "GetJavaVM":
         g.append(
-            f" if(a1){{*a1=NULL;}} if (!fg_valid(env)) {{ return JNI_ERR; }} atomic_fetch_add(&G->hits[{i}],1); if (!a1) {{ return JNI_ERR; }} *a1=&fg_vm; return JNI_OK; }}"
+            f" if(a1){{*a1=NULL;}} if (!fg_valid(env)) {{ return JNI_ERR; }} fb_record_hit(G,fb_context_at(G,gid),{i}); if (!a1) {{ return JNI_ERR; }} *a1=&fg_vm; return JNI_OK; }}"
         )
         h.append(f"case {i}: r->error=1; break;")
         continue
-    g.append(" jvalue a[8]={0};")
+    assert len(ts) <= 8
+    if ts:
+        g.append(f" jvalue a[{len(ts)}];")
     for k, t in enumerate(ts):
         if t == "...":
-            g.append(f" va_list va; va_start(va,a{k}); a[{k}].l=(jobject)&va;")
+            g.append(
+                f" va_list va; va_start(va,a{k}); a[{k}]=(jvalue){{.l=(jobject)&va}};"
+            )
         elif t == "va_list":
             g.append(
-                f" va_list va; va_copy(va,a{k + 1}); a[{k}].l=(jobject)&va;"
+                f" va_list va; va_copy(va,a{k + 1}); a[{k}]=(jvalue){{.l=(jobject)&va}};"
             )
         else:
             g.append(
-                f" a[{k}].{field(t)}=({'jobject' if field(t) == 'l' else t})a{k + 1};"
+                f" a[{k}]=(jvalue){{.{field(t)}=({'jobject' if field(t) == 'l' else t})a{k + 1}}};"
             )
-    g.append(f" jvalue result=fg_rpc(env,{i},a);")
+    g.append(
+        f" jvalue result=fg_rpc(env,{i},{'a' if ts else 'NULL'},{len(ts)});"
+    )
     if any(t in ("...", "va_list") for t in ts):
         g.append(" va_end(va);")
     if ret != "void":

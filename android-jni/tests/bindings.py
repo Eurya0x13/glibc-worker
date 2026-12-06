@@ -122,6 +122,8 @@ def main():
                         "src/host/binding_store.zig",
                         "src/host/bindings.c",
                         "src/guest/native_plan.h",
+                        "src/common/typed_native.h",
+                        "src/common/typed_native.inc",
                         "tests/native/binding_store_test.c",
                     )
                 },

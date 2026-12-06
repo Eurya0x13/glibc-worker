@@ -9,9 +9,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSIONS = {".c", ".h", ".java", ".py", ".sh", ".zig"}
-# Hand-maintained C fragments injected into the patched Guest runtime. Generated
+# Hand-maintained C fragments used by the bridge and Guest runtime. Generated
 # JNI .inc files are intentionally absent: their generators own their format.
 C_FRAGMENTS = {
+    "android-jni/src/common/typed_native.inc",
     "core/src/runtime/adopt-nptl.inc",
     "core/src/runtime/signal-guard.inc",
     "core/src/runtime/signal-send.inc",

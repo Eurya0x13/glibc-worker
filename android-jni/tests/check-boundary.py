@@ -33,6 +33,7 @@ with ZipFile(args.helpers) as jar:
         "dev/glibc/worker/BridgeTypes.class",
         "dev/glibc/worker/GuestImages$Configuration.class",
         "dev/glibc/worker/GuestImages.class",
+        "dev/glibc/worker/GuestLibraries.class",
     ], classes
 args.output.parent.mkdir(parents=True, exist_ok=True)
 result = {

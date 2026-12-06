@@ -88,6 +88,7 @@ static void *reserve(void *opaque) {
 
   assert(fb_call_at(c, 0) == first && first->args[0].i == job->id);
   assert(fb_rpc_at(c, FB_DEPTH) == early && early->result.i == job->id);
+  fb_record_hit(job->bridge, c, 14);
   int result = pthread_barrier_wait(job->ready);
   assert(!result || result == PTHREAD_BARRIER_SERIAL_THREAD);
 
@@ -112,6 +113,10 @@ static void concurrent_growth(void) {
 
   CHECK(!pthread_barrier_destroy(&ready));
   CHECK(fb_context_capacity(b) > 48);
+  fb_record_hit(b, NULL, 14);
+  CHECK(fb_total_hits(b, 14) == 49);
+  fb_context_reset(fb_context_at(b, jobs[0].id));
+  CHECK(fb_total_hits(b, 14) == 49);
   for (unsigned i = 0; i < 48; i++) {
     for (unsigned j = 0; j < i; j++) {
       CHECK(jobs[i].id != jobs[j].id);

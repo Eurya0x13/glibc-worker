@@ -14,7 +14,7 @@ def patch_signal_masks(replace, *, arm64):
         "typedef void (*gw_mask_observer)(uint64_t);",
         """extern void *__gw_trial_tp(void) attribute_hidden;
 extern struct pthread *__gw_trial_pd(void) attribute_hidden;
-extern int __gw_trial_self_slot(void) attribute_hidden;
+extern struct trial_lifetime *__gw_trial_self_slot(void) attribute_hidden;
 #undef THREAD_SELF
 #define THREAD_SELF (__gw_trial_pd())
 
@@ -37,13 +37,13 @@ gw_signal_tls_address(void *physical)
 static inline uint64_t
 gw_carrier_reserved_bits(uint64_t physical)
 {
-  return __gw_trial_self_slot() >= 0 ? physical : *gw_carrier_mask;
+  return __gw_trial_self_slot() != NULL ? physical : *gw_carrier_mask;
 }
 
 int __gw_trial_mask_unbind(void);
 int __gw_trial_mask_unbind(void)
 {
-  if (__gw_trial_self_slot() < 0 || !gw_logical_mask)
+  if (__gw_trial_self_slot() == NULL || !gw_logical_mask)
     return EINVAL;
 
   gw_logical_mask = NULL;

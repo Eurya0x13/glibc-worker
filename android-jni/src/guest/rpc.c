@@ -4,10 +4,12 @@
 #include <string.h>
 #include "guest_internal.h"
 #include "generated/guest-policy.inc"
+#if defined(GW_DOMAIN_JNI) || defined(GW_DOMAIN_NONLOCAL)
+extern int gw_domain_guest_active(void);
+#endif
 #ifdef GW_DOMAIN_NONLOCAL
 #include "nonlocal-mask.h"
 #include "domain_jump.h"
-extern int gw_domain_guest_active(void);
 extern uint64_t gw_domain_rpc_return_mask(uint64_t);
 #endif
 
@@ -19,14 +21,11 @@ int fg_valid(JNIEnv *env) {
   return G && gid >= 0 && gid < fb_context_capacity(G) && env == &fg_env;
 }
 
-/* Post one request on the chosen rpc slot and block for its reply, pumping
-   inbound Host work while waiting. Publishing the slot index into rpc_top is
-   what lets the owning Host context's full_host_poll route a nested
-   Guest->Host callback to this blocked thread; the saved top is restored so
-   a later exchange at the same depth reuses the slot. slot < 0 selects the
-   reserved emergency slot, which never touches rpc_top. A guest-side error
-   yields the canned failure value for this api. */
-static jvalue exchange(int api, jvalue *args, int slot) {
+/* Publish a request and service any nested Host commands before its reply.
+   The ordinary same-thread path hands the frame directly to its Host. The
+   polling paths use rpc_top to find the active frame and restore the previous
+   index on return. A negative slot selects the reserved emergency frame. */
+static jvalue exchange(int api, const jvalue *args, unsigned count, int slot) {
   jvalue zero = {0};
   uint64_t execution_mask = 0;
   (void)execution_mask;
@@ -42,15 +41,39 @@ static jvalue exchange(int api, jvalue *args, int slot) {
 #endif
 
   GW_RPC_SCOPE(pack, GW_RPC_GUEST_RPC_PACK, -1);
-  if (api >= 0) {
-    atomic_fetch_add(&G->hits[api], 1);
-  }
   struct fb_context *context = fb_context_at(G, gid);
+  if (api >= 0) {
+    fb_record_hit(G, context, api);
+  }
   struct fb_rpc *r = slot < 0 ? &context->emergency : fb_rpc_at(context, slot);
-  int previous_top =
-      atomic_load_explicit(&context->rpc_top, memory_order_relaxed);
+  int publish_top = slot >= 0;
+#if defined(GW_DOMAIN_JNI) && !defined(GW_DOMAIN_NONLOCAL)
+  /* A same-thread handoff carries the exact frame to Host dispatch. */
+  publish_top = publish_top && !gw_domain_guest_active();
+#endif
+  int previous_top = 0;
   r->depth = slot;
-  memcpy(r->a, args, sizeof r->a);
+  /* The generated JNI table uses zero to four slots. Keep those copies inline
+     so shrinking a packet never adds a call to libc. */
+  switch (count) {
+    case 4:
+      r->a[3] = args[3];
+      __attribute__((fallthrough));
+    case 3:
+      r->a[2] = args[2];
+      __attribute__((fallthrough));
+    case 2:
+      r->a[1] = args[1];
+      __attribute__((fallthrough));
+    case 1:
+      r->a[0] = args[0];
+      __attribute__((fallthrough));
+    case 0:
+      break;
+    default:
+      memcpy(r->a, args, count * sizeof *args);
+      break;
+  }
   r->module = gmodule;
   r->api = api;
   r->error = 0;
@@ -62,7 +85,9 @@ static jvalue exchange(int api, jvalue *args, int slot) {
     gw_handoff_begin(&gw_rpc_current->handoff, (unsigned)slot);
   }
 #endif
-  if (slot >= 0) {
+  if (publish_top) {
+    previous_top =
+        atomic_load_explicit(&context->rpc_top, memory_order_relaxed);
     atomic_store_explicit(&context->rpc_top, slot, memory_order_release);
   }
   atomic_store_explicit(&r->request, seq, memory_order_release);
@@ -107,7 +132,7 @@ static jvalue exchange(int api, jvalue *args, int slot) {
   gw_rpc_end(metrics);
 #endif
   GW_RPC_SCOPE_END(boundary);
-  if (slot >= 0) {
+  if (publish_top) {
     atomic_store_explicit(&context->rpc_top, previous_top,
                           memory_order_release);
   }
@@ -127,7 +152,7 @@ static jvalue exchange(int api, jvalue *args, int slot) {
    one exchange at the current nesting depth. When the frame cannot grow,
    emergency APIs still go out on the reserved slot while ordinary ones report
    FB_FAILURE_MEMORY to the Host and return the canned failure value. */
-jvalue fg_rpc(JNIEnv *env, int api, jvalue *args) {
+jvalue fg_rpc(JNIEnv *env, int api, const jvalue *args, unsigned count) {
   if (!fg_valid(env)) {
     errno = EINVAL;
     if (G) {
@@ -144,12 +169,12 @@ jvalue fg_rpc(JNIEnv *env, int api, jvalue *args) {
 
   if (!fb_ensure_frame(fb_context_at(G, gid), gdepth)) {
     if (fg_emergency_api(api)) {
-      return exchange(api, args, -1);
+      return exchange(api, args, count, -1);
     }
-    jvalue failure[8] = {{.i = FB_FAILURE_MEMORY}};
-    exchange(FB_RPC_REPORT_FAILURE, failure, -1);
+    jvalue failure = {.i = FB_FAILURE_MEMORY};
+    exchange(FB_RPC_REPORT_FAILURE, &failure, 1, -1);
     return fg_failure_result(api);
   }
 
-  return exchange(api, args, gdepth);
+  return exchange(api, args, count, gdepth);
 }

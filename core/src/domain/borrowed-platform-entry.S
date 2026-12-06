@@ -1,3 +1,5 @@
+#include "borrowed-platform-layout.h"
+
 .text
 
 // Linux arm64 ucontext offsets and the shared carrier layout are checked by
@@ -38,12 +40,21 @@ gw_borrowed_platform_signal:
 .Lsave_mask:
     str x11, [x23, #48]
 
-    adrp x9, gw_borrowed_platform_carrier
-    add x9, x9, :lo12:gw_borrowed_platform_carrier
-    ldar x10, [x9]
+    adrp x9, gw_borrowed_platform_blocks
+    add x9, x9, :lo12:gw_borrowed_platform_blocks
+    ldar x9, [x9]
     mrs x11, tpidr_el0
+.Lcarrier_block:
+    cbz x9, .Lforward
+.rept GW_PLATFORM_BLOCK_SIZE
+    ldar x10, [x9]
     cmp x10, x11
-    b.ne .Lforward
+    b.eq .Lcarrier_found
+    add x9, x9, #GW_PLATFORM_CARRIER_SIZE
+.endr
+    ldar x9, [x9]
+    b .Lcarrier_block
+.Lcarrier_found:
 
     // A suspended Host stack and the signal alternate stack already carry
     // a live Host x18, except during the architectural switch window.
