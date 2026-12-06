@@ -31,8 +31,14 @@ the bionic/glibc layout difference with `EPROTO`.
 The Host validates each native method descriptor at binding time and selects
 a typed Guest call for common integer and reference signatures. The command
 populates only the receiver and declared parameters. Other signatures use the
-Guest libffi plan, as do calls in native-unwind builds. Both paths use the same
-Host closure, JNI frame, reference tokens, and exception handling.
+Guest libffi plan, as do calls in native-unwind builds. Both paths enter through
+the same Host closure. Zig owns ordinary forward entry. It counts the active
+trampoline, borrows the registration image and any independent provider, and
+keeps the VM local frame through Guest execution and reentry. The VM owns the
+JNI references. The Host promotes the return value, drops frame tokens, and
+restores the parent state before releasing the borrows. The caller's carrier
+stays attached until its thread-release operation. Native unwind and detailed
+profiling retain their instrumented entry.
 Guest callbacks pack only the slots their generated Host decoder consumes.
 Their arguments, including copied `va_list` state, stay live until the reply.
 

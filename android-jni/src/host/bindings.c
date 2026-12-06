@@ -5,6 +5,7 @@
 #include "jni_signature.h"
 #include "typed_native.h"
 #include "binding_table.h"
+#include "forward_entry.h"
 #include "slot_store.h"
 #include "resource_limits.h"
 #include "dlopen_backend.h"
@@ -103,6 +104,64 @@ static void pack_native_arguments(struct host_context *c,
   }
 }
 
+/* Preserve the Java exception and promote only the returned local
+   reference. The caller retires the image scopes after VM cleanup. */
+static void finish_native_frame(void *context, void *opaque, int depth,
+                                jvalue *out, void *result) {
+  struct host_context *c = context;
+  const struct binding *b = opaque;
+  JNIEnv *env = c->env;
+  (void)(*env)->ExceptionCheck(env);
+  jobject ref = b->ret == 'L' ? fh_ref(c, out->l) : NULL;
+  ref = (*env)->PopLocalFrame(env, ref);
+  fh_drop_locals(c, depth);
+
+  if (b->ret == 'L') {
+    out->l = ref;
+  }
+  if (b->ret != 'V') {
+    /* libffi returns sub-word integers in a word-sized slot. */
+    memcpy(result, out,
+           b->ret == 'F'   ? sizeof(jfloat)
+           : b->ret == 'D' ? sizeof(jdouble)
+                           : sizeof(ffi_arg));
+  }
+}
+
+#if !defined(GW_DOMAIN_NONLOCAL) && !GW_RPC_PROFILE
+static int push_native_frame(JNIEnv *env, struct gw_forward_frame *frame) {
+  struct host_context *c = fh_context(env, NULL);
+  if (!c || (*env)->PushLocalFrame(env, 512) != JNI_OK) {
+    return 0;
+  }
+
+  *frame = (struct gw_forward_frame){c, &c->module, &c->local_depth,
+                                     &c->marshal_error};
+  return 1;
+}
+
+static void invoke_native_frame(void *context, void *opaque, void **values,
+                                void *locals, jvalue *out) {
+  struct host_context *c = context;
+  struct binding *b = opaque;
+  jvalue args[FB_ARGS + 1];
+  pack_native_arguments(c, b, values, args, locals);
+  if (!c->marshal_error) {
+    *out = fh_native_command(c, b, args);
+  }
+  if (c->command_error) {
+    *out = (jvalue){0};
+  }
+}
+
+static const struct gw_forward_entry_ops forward_entry_ops = {
+    .scope_enter = gw_loader_scope_enter,
+    .scope_leave = gw_loader_scope_leave,
+    .push = push_native_frame,
+    .invoke = invoke_native_frame,
+    .pop = finish_native_frame,
+};
+#else
 static void end_binding_call(struct binding *b, uint64_t provider) {
   uint64_t module = b->module;
   atomic_fetch_sub(&b->active, 1);
@@ -111,6 +170,7 @@ static void end_binding_call(struct binding *b, uint64_t provider) {
   }
   gw_loader_scope_leave(module);
 }
+#endif
 
 /* The VM trampoline holds the registration owner and, when independently
    loaded, its code provider. JNI references stay in Host-managed tokens. */
@@ -132,6 +192,19 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
     }
     return; /* Do not reserve a context or start another Guest worker. */
   }
+  uint64_t provider =
+      b->origin.retention == FB_CODE_INDEPENDENT ? b->origin.module : 0;
+#if !defined(GW_DOMAIN_NONLOCAL) && !GW_RPC_PROFILE
+  void *locals = NULL;
+#if GW_ENTRY_LOCAL_REFERENCES
+  struct entry_local_frame entry_ref;
+  locals = b->entry_local ? &entry_ref : NULL;
+#endif
+  if (gw_host_forward_entry(&b->active, b->module, provider, env, b, values,
+                            locals, result, &forward_entry_ops)) {
+    fh_throw(env, FB_FAILURE_STATE, "Guest binding or its provider is retired");
+  }
+#else
   GW_RPC_SCOPE(boundary, GW_RPC_STAGE_COUNT, -1);
   GW_RPC_SCOPE(pre, GW_RPC_HOST_TRAMPOLINE_PRE, -1);
 
@@ -141,8 +214,6 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
 #endif
 
   atomic_fetch_add(&b->active, 1);
-  uint64_t provider =
-      b->origin.retention == FB_CODE_INDEPENDENT ? b->origin.module : 0;
   int owns = gw_loader_scope_enter(b->module);
   if (!owns || (provider && !gw_loader_scope_enter(provider))) {
     if (owns) {
@@ -220,27 +291,9 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
     out = (jvalue){0};
   }
   GW_RPC_SCOPE(post, GW_RPC_HOST_TRAMPOLINE_POST, -1);
-  /* Guest may return immediately after a Java callback. Check before the
-     bridge performs JNI frame cleanup; keep the exception pending so the
-     original Java caller still receives it. */
-  (void)(*env)->ExceptionCheck(env);
-  jobject ref = b->ret == 'L' ? fh_ref(c, out.l) : NULL;
-  ref = (*env)->PopLocalFrame(env, ref);
-  fh_drop_locals(c, prior + 1);
+  finish_native_frame(c, b, prior + 1, &out, result);
   c->local_depth = prior;
   c->marshal_error = previous_marshal_error;
-
-  if (b->ret == 'L') {
-    out.l = ref;
-  }
-  if (b->ret != 'V') {
-    /* libffi returns sub-word integers in a word-sized slot; only the
-       floating types have narrower representations. */
-    memcpy(result, &out,
-           b->ret == 'F'   ? sizeof(jfloat)
-           : b->ret == 'D' ? sizeof(jdouble)
-                           : sizeof(ffi_arg));
-  }
 
   c->module = previous;
   end_binding_call(b, provider);
@@ -252,6 +305,7 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
     gw_nonlocal_leave(&unwind);
     gw_nonlocal_mask_restore(cleanup_mask);
   }
+#endif
 #endif
 }
 

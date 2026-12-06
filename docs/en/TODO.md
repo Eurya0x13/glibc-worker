@@ -87,7 +87,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
   verified redundant publication and lookup. Start with field reads
   and writes and array borrow and release from the original Zstd
   workload, calling the real `JNIEnv` table.
-- [ ] **7. Consolidate forward JNI lifetime handling.** Document the
+- [x] **7. Consolidate forward JNI lifetime handling.** Document the
   owners and release conditions for trampolines, images, carriers, and
   VM local references. Common signatures can use prebound entries.
   Preserve JNI local frames, exceptions, and possible native reentry

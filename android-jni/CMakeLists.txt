@@ -49,6 +49,7 @@ add_custom_command(OUTPUT ${binding_objects}
   DEPENDS build.zig src/host/host_store.zig src/host/binding_store.zig src/host/binding_store.h
           src/host/close_transaction.zig src/host/close_transaction.h
           src/host/direct_handoff.zig src/common/handoff_frame.zig
+          src/host/forward_entry.zig src/host/forward_entry.h
           src/host/slot_store.zig src/host/slot_index.zig src/host/slot_store.h VERBATIM)
 set_source_files_properties(${binding_objects} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 add_custom_target(android_jni_binding_store DEPENDS ${binding_objects})
