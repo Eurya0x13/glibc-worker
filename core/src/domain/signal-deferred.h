@@ -18,6 +18,17 @@ struct gw_signal_deferred {
   int closed;
 };
 
+_Static_assert(sizeof(struct gw_signal_deferred) == 5240 &&
+                   offsetof(struct gw_signal_deferred, armed) == 5216,
+               "Zig deferred signal lane ABI");
+
+#pragma GCC visibility push(hidden)
+void gw_signal_deferred_setup(struct gw_signal_deferred *, const int *, pid_t,
+                              pid_t);
+int gw_signal_deferred_promote_raw(struct gw_signal_deferred *, uint64_t,
+                                   int *kernel_error);
+#pragma GCC visibility pop
+
 int gw_signal_deferred_init(struct gw_signal_deferred *, const int *);
 /* A notification error leaves the original queued. Retry with arm(), not put().
  * Standard fault signals coalesce, retaining the first original siginfo.

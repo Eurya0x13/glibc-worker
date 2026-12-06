@@ -527,8 +527,15 @@ static void native_wait_gateway(void) {
 }
 
 static void reclaim_waits(const struct sigaction *action) {
-  const int proof = 47;
-  assert(!gw_host_signal_reclaim_enable(proof));
+  int status = EBUSY;
+  int proof = SIGRTMIN;
+  for (; proof <= SIGRTMAX; ++proof) {
+    status = gw_host_signal_reclaim_enable(proof);
+    if (status != EBUSY) {
+      break;
+    }
+  }
+  assert(!status);
   hidden_mode = 1;
   const struct timespec short_wait = {.tv_nsec = 5000000};
   queued_reclaim = proof;

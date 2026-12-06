@@ -10,6 +10,9 @@ from pathlib import Path
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--ndk", type=Path)
 parser.add_argument("--serial")
+parser.add_argument(
+    "--abi", choices=("arm64-v8a", "x86_64"), default="arm64-v8a"
+)
 args = parser.parse_args()
 if bool(args.ndk) != bool(args.serial):
     parser.error("--ndk and --serial must be supplied together")
@@ -17,7 +20,7 @@ core = Path(__file__).resolve().parents[1]
 out = (
     core
     / "build/tests"
-    / ("signal-deferred-android" if args.ndk else "signal-deferred")
+    / (f"signal-deferred-android-{args.abi}" if args.ndk else "signal-deferred")
 )
 out.mkdir(parents=True, exist_ok=True)
 for name in ("summary.json", "failure.json"):
@@ -36,7 +39,7 @@ if args.ndk:
     configure += [
         "-DCMAKE_TOOLCHAIN_FILE="
         + str(args.ndk.resolve() / "build/cmake/android.toolchain.cmake"),
-        "-DANDROID_ABI=arm64-v8a",
+        f"-DANDROID_ABI={args.abi}",
         "-DANDROID_PLATFORM=android-29",
     ]
 run(configure)
@@ -61,10 +64,23 @@ targets = [
     "signal_restart_test",
     "signal_consume_test",
 ]
-run(["cmake", "--build", out / "sdk", "--target", *targets, "--parallel", "2"])
+run(
+    [
+        "cmake",
+        "--build",
+        out / "sdk",
+        "--target",
+        *targets,
+        "signal_bootstrap_foreign",
+        "--parallel",
+        "2",
+    ]
+)
+foreign = out / "sdk/libsigchain.so"
 inputs = [
     Path(__file__),
     core / "CMakeLists.txt",
+    core / "build.zig",
     core / "tests/signal_bootstrap.c",
     core / "tests/signal_private.c",
     core / "tests/signal_inbox.c",
@@ -88,9 +104,10 @@ inputs = [
     *[
         p
         for p in (core / "src/domain").iterdir()
-        if p.suffix in (".c", ".h", ".S", ".inc")
+        if p.suffix in (".c", ".h", ".S", ".inc", ".zig")
     ],
     *[out / "sdk" / target for target in targets],
+    foreign,
     out / "sdk/libsignal_close_backend.so",
 ]
 manifest = {
@@ -100,6 +117,8 @@ manifest = {
     },
 }
 cases, controls = [], []
+remote_paths = set()
+remote_dirs = set()
 try:
     for target, arguments in [
         *((target, []) for target in targets),
@@ -115,6 +134,7 @@ try:
                 "/data/local/tmp/gw-deferred-"
                 + manifest["sha256"][str(binary)][:16]
             )
+            remote_paths.add(remote)
             run(["adb", "-s", args.serial, "push", binary, remote])
             command = [
                 "adb",
@@ -132,10 +152,35 @@ try:
                     + manifest["sha256"][str(backend)][:16]
                     + ".so"
                 )
+                remote_paths.add(remote_backend)
                 run(["adb", "-s", args.serial, "push", backend, remote_backend])
                 command.insert(4, "LD_PRELOAD=" + remote_backend)
             else:
                 environment = {**os.environ, "LD_PRELOAD": str(backend)}
+        if target == "signal_bootstrap_test":
+            if args.serial:
+                foreign_dir = (
+                    "/data/local/tmp/gw-sigchain-"
+                    + manifest["sha256"][str(foreign)][:16]
+                )
+                run(
+                    [
+                        "adb",
+                        "-s",
+                        args.serial,
+                        "shell",
+                        "mkdir",
+                        "-p",
+                        foreign_dir,
+                    ]
+                )
+                remote_dirs.add(foreign_dir)
+                foreign_remote = foreign_dir + "/libsigchain.so"
+                remote_paths.add(foreign_remote)
+                run(["adb", "-s", args.serial, "push", foreign, foreign_remote])
+                command.append(foreign_remote)
+            else:
+                command.append(foreign)
         command = list(map(str, command)) + arguments
         commands.append(
             ["env", "LD_PRELOAD=" + str(backend), *command]
@@ -236,6 +281,20 @@ except Exception as error:
     raise
 finally:
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    if remote_paths:
+        run(
+            [
+                "adb",
+                "-s",
+                args.serial,
+                "shell",
+                "rm",
+                "-f",
+                *sorted(remote_paths),
+            ]
+        )
+    if remote_dirs:
+        run(["adb", "-s", args.serial, "shell", "rmdir", *sorted(remote_dirs)])
 (out / "summary.json").write_text(
     json.dumps(
         {"result": "PASS", "cases": cases, "native_controls": controls},

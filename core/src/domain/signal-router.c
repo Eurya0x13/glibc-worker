@@ -4,6 +4,7 @@
 #include "signal-stack.h"
 #include "nonlocal-mask.h"
 #include "signal-deferred.h"
+#include "signal_dispositions.h"
 #include "signal-quiescence.h"
 #include "signal_channel.h"
 #include <dlfcn.h>
@@ -42,15 +43,18 @@ extern uint64_t gw_signal_wait_entry_mask(const ucontext_t *, uint64_t)
     __attribute__((weak));
 
 struct disposition {
+  struct gw_signal_disposition ownership;
   struct sigaction action;
   uint64_t ignore_generation;
-  uint64_t prefix_mask;
   _Atomic int fired;
-  int internal, guarded, ordinary, exposed_context;
-  void *entry;
-  size_t entry_size;
-  struct disposition *next;
+  int internal;
 };
+
+_Static_assert(offsetof(struct disposition, ownership) == 0 &&
+                   sizeof(struct gw_signal_disposition) == 48 &&
+                   offsetof(struct gw_signal_disposition, guarded) == 32 &&
+                   offsetof(struct gw_signal_dispositions, retained) == 16,
+               "Zig disposition ownership ABI");
 
 /* A kernel frame can reference an immutable generation before its first
  * instruction executes. A fully masked entry excludes the probe until it
@@ -58,7 +62,7 @@ struct disposition {
  * generations that a nested handler can expose to another continuation.
  * https://github.com/torvalds/linux/blob/v6.12/kernel/signal.c
  * https://github.com/torvalds/linux/blob/v6.12/arch/arm64/kernel/signal.c */
-static _Atomic(struct disposition *) current[NSIG];
+static _Atomic(struct gw_signal_disposition *) current[NSIG];
 /* The low bit is the ignored disposition. Pending readers need a value
  * snapshot, without borrowing a pointer from current[]. */
 static _Atomic uint64_t ignore_state[NSIG];
@@ -71,9 +75,8 @@ static struct disposition *initial;
 static unsigned char managed[NSIG];
 static uint64_t host_reservations;
 static _Atomic uint64_t guest_private;
-static _Atomic unsigned records, retained;
-static struct disposition *allocations;
-static struct disposition *reclaim_batch;
+static _Atomic unsigned records;
+static struct gw_signal_dispositions generations;
 static _Atomic int routing_complete;
 static atomic_flag writer = ATOMIC_FLAG_INIT;
 static atomic_flag reclaimer = ATOMIC_FLAG_INIT;
@@ -128,7 +131,7 @@ static int kernel_mask_is_full(const struct sigaction *action) {
 
 static struct sigaction notification_action(struct disposition *record) {
   struct sigaction action = {
-      .sa_sigaction = record->entry,
+      .sa_sigaction = record->ownership.entry,
       .sa_flags =
           SA_SIGINFO | SA_ONSTACK | (record->action.sa_flags & SA_RESTART)};
   wide_fault_mask(&action);
@@ -160,9 +163,13 @@ const int *signal_router_fault_notifications(void) {
              : NULL;
 }
 
+static struct disposition *load_disposition(int number) {
+  return (struct disposition *)atomic_load_explicit(&current[number],
+                                                    memory_order_acquire);
+}
+
 static struct disposition *current_token(int number) {
-  struct disposition *record =
-      atomic_load_explicit(&current[number], memory_order_acquire);
+  struct disposition *record = load_disposition(number);
   return record ? record : &initial[number];
 }
 
@@ -240,7 +247,7 @@ int signal_router_defer_faults(const int *notifications) {
   int installed = 0, result = 0;
   for (; installed < GW_SIGNAL_FAULT_LANES; ++installed) {
     struct disposition *record = current_token(faults[installed]);
-    if (!record->entry && make_entry(record)) {
+    if (!record->ownership.entry && make_entry(record)) {
       result = errno;
       break;
     }
@@ -309,9 +316,8 @@ static int widen_host_fault_routes(void) {
   unsigned changed = 0;
   int error = 0;
   for (int i = 0; i < GW_SIGNAL_FAULT_LANES; ++i) {
-    struct disposition *record =
-        atomic_load_explicit(&current[faults[i]], memory_order_acquire);
-    if (!record || !record->entry ||
+    struct disposition *record = load_disposition(faults[i]);
+    if (!record || !record->ownership.entry ||
         (!fault_routed(faults[i]) && (record->action.sa_handler == SIG_DFL ||
                                       record->action.sa_handler == SIG_IGN))) {
       continue;
@@ -320,7 +326,7 @@ static int widen_host_fault_routes(void) {
       error = errno;
       break;
     }
-    if (before[i].sa_sigaction != record->entry) {
+    if (before[i].sa_sigaction != record->ownership.entry) {
       if ((record->action.sa_flags & SA_RESETHAND) &&
           before[i].sa_handler == SIG_DFL) {
         continue;
@@ -385,12 +391,12 @@ static void lock_writer(uint64_t *previous) {
  * here. They can execute before Host TLS or the ARM64 platform register is
  * restored. Keep this lookup free of libc and thread-local storage. */
 static inline __attribute__((always_inline)) struct disposition *find_prefix(
-    struct disposition *records, uintptr_t pc, uintptr_t token) {
-  for (struct disposition *record = records; record; record = record->next) {
-    uintptr_t entry = (uintptr_t)record->entry;
+    struct gw_signal_disposition *records, uintptr_t pc, uintptr_t token) {
+  for (struct gw_signal_disposition *r = records; r; r = r->next) {
+    uintptr_t entry = (uintptr_t)r->entry;
     if (entry &&
-        (token ? token == (uintptr_t)record : pc >= entry && pc - entry < 32)) {
-      return record;
+        (token ? token == (uintptr_t)r : pc >= entry && pc - entry < 32)) {
+      return (struct disposition *)r;
     }
   }
   return NULL;
@@ -458,18 +464,18 @@ static __attribute__((no_stack_protector)) int inspect_prefix(
     uintptr_t token = shared ? prefix_token(frame, pc) : 0;
     while (atomic_flag_test_and_set_explicit(&writer, memory_order_acquire)) {
     }
-    struct disposition *record = find_prefix(reclaim_batch, pc, token);
+    struct disposition *record = find_prefix(generations.frozen, pc, token);
     if (!record) {
-      record = find_prefix(allocations, pc, token);
+      record = find_prefix(generations.live, pc, token);
     }
     int before_binding = shared || record;
     if (entry_mask && record) {
       /* The nested handler can save its interrupted ucontext. The owning
        * native continuation barrier decides when that saved PC is dead. */
-      if (record->ordinary) {
-        record->exposed_context = 1;
+      if (record->ownership.ordinary) {
+        record->ownership.exposed_context = 1;
       }
-      added |= record->prefix_mask;
+      added |= record->ownership.prefix_mask;
       requested |= mask_bits(&record->action.sa_mask);
     }
     atomic_flag_clear_explicit(&writer, memory_order_release);
@@ -513,7 +519,7 @@ signal_router_probe_prefix(void *frame) {
 __attribute__((no_stack_protector)) uint64_t
 signal_router_entry_mask(void *token, uint64_t mask, uint64_t interrupted) {
   const struct disposition *record = token;
-  uint64_t extra = record ? record->prefix_mask : 0;
+  uint64_t extra = record ? record->ownership.prefix_mask : 0;
   return (mask & ~extra) | (interrupted & extra);
 }
 
@@ -648,7 +654,7 @@ int signal_router_lease_guest_nptl(void) {
     unlock_writer(mask);
     return 0;
   }
-  if (reclaim_batch) {
+  if (generations.frozen) {
     unlock_writer(mask);
     return EBUSY;
   }
@@ -849,8 +855,8 @@ static int make_entry(struct disposition *record) {
     errno = error;
     return -1;
   }
-  record->entry = code;
-  record->entry_size = page;
+  record->ownership.entry = code;
+  record->ownership.entry_size = page;
   return 0;
 }
 
@@ -912,18 +918,16 @@ static int install_setxid(void) {
 
   native_setxid = action;
   routed_setxid = action;
-  routed_setxid.handler = (uintptr_t)record->entry;
+  routed_setxid.handler = (uintptr_t)record->ownership.entry;
   error = setxid_action(&routed_setxid, NULL);
   if (error) {
-    munmap(record->entry, record->entry_size);
+    munmap(record->ownership.entry, record->ownership.entry_size);
     munmap(record, sizeof *record);
     return error;
   }
 
-  record->next = allocations;
-  allocations = record;
-  atomic_fetch_add_explicit(&retained, 1, memory_order_relaxed);
-  atomic_store_explicit(&current[GW_GNU_HOST_SETXID], record,
+  gw_signal_dispositions_keep(&generations, &record->ownership);
+  atomic_store_explicit(&current[GW_GNU_HOST_SETXID], &record->ownership,
                         memory_order_release);
   atomic_store_explicit(&host_setxid_active, 1, memory_order_release);
   return 0;
@@ -1000,8 +1004,7 @@ static int router_action(int number, const struct sigaction *action,
   }
   uint64_t mask;
   lock_writer(&mask);
-  struct disposition *old =
-      atomic_load_explicit(&current[number], memory_order_acquire);
+  struct disposition *old = load_disposition(number);
   if (number == signal_router_reclaim_signal() || (old && old->internal) ||
       (internal && (old || original[number].sa_handler != SIG_DFL))) {
     unlock_writer(mask);
@@ -1082,7 +1085,7 @@ static int router_action(int number, const struct sigaction *action,
     }
     if (fault_routed(number) ||
         (action->sa_handler != SIG_DFL && action->sa_handler != SIG_IGN)) {
-      installed.sa_sigaction = next->entry;
+      installed.sa_sigaction = next->ownership.entry;
       installed.sa_flags |= SA_SIGINFO;
     }
     if (fault_routed(number)) {
@@ -1093,29 +1096,31 @@ static int router_action(int number, const struct sigaction *action,
       installed.sa_flags |= SA_ONSTACK;
     }
   }
-  if (lane >= 0 && next->entry && installed.sa_sigaction == next->entry) {
+  if (lane >= 0 && next->ownership.entry &&
+      installed.sa_sigaction == next->ownership.entry) {
     wide_fault_mask(&installed);
   }
 
-  if (next->entry && !internal && lane < 0 &&
+  if (next->ownership.entry && !internal && lane < 0 &&
       atomic_load_explicit(&routing_complete, memory_order_acquire) &&
       !kernel_mask_is_full(&installed)) {
     /* Any nested public handler comes through the entry inspection. Native
      * libc-private handlers have their own gateways and must wait until the
      * entry snapshot. This changes only private bits while binding the entry.
      */
-    next->prefix_mask = native_prefix_mask();
+    next->ownership.prefix_mask = native_prefix_mask();
     uint64_t bits;
     memcpy(&bits, &installed.sa_mask, sizeof bits);
-    bits |= next->prefix_mask;
+    bits |= next->ownership.prefix_mask;
     memcpy(&installed.sa_mask, &bits, sizeof bits);
-    next->ordinary = 1;
+    next->ownership.ordinary = 1;
   }
 
   struct sigaction replaced;
   int status = system_action(number, &installed, &replaced);
   int error = errno;
-  int exposed = !status && next->entry && installed.sa_sigaction == next->entry;
+  int exposed = !status && next->ownership.entry &&
+                installed.sa_sigaction == next->ownership.entry;
   int guarded = !exposed || kernel_mask_is_full(&installed);
   if (!status && lane >= 0) {
     struct sigaction helper = notification_action(next);
@@ -1128,29 +1133,29 @@ static int router_action(int number, const struct sigaction *action,
       status = -1;
     }
   }
-  if (!status && next->entry && guarded && !internal) {
+  if (!status && next->ownership.entry && guarded && !internal) {
     /* The approved bottom backend must actually publish the outer masks.
      * SA_RESETHAND can consume the PC during this query, leaving its mask. */
     struct sigaction actual;
-    next->guarded =
+    next->ownership.guarded =
         (!exposed || (!system_action(number, NULL, &actual) &&
                       kernel_mask_is_full(&actual))) &&
         (lane < 0 || (!system_action(notifications[lane], NULL, &actual) &&
                       kernel_mask_is_full(&actual)));
   }
-  if (!status && next->ordinary && next->prefix_mask) {
+  if (!status && next->ownership.ordinary && next->ownership.prefix_mask) {
     struct sigaction actual = {0};
     uint64_t mask;
     int read = system_action(number, NULL, &actual);
     memcpy(&mask, &actual.sa_mask, sizeof mask);
-    next->ordinary = !read && (mask & next->prefix_mask) == next->prefix_mask;
+    next->ownership.ordinary = !read && (mask & next->ownership.prefix_mask) ==
+                                            next->ownership.prefix_mask;
   }
   if (!status) {
-    next->next = allocations;
-    allocations = next;
-    atomic_fetch_add_explicit(&retained, 1, memory_order_relaxed);
+    gw_signal_dispositions_keep(&generations, &next->ownership);
     atomic_fetch_add_explicit(&records, 1, memory_order_relaxed);
-    atomic_store_explicit(&current[number], next, memory_order_release);
+    atomic_store_explicit(&current[number], &next->ownership,
+                          memory_order_release);
     uint64_t ignored = action->sa_handler == SIG_IGN;
     atomic_store_explicit(&ignore_state[number],
                           (next->ignore_generation << 1) | ignored,
@@ -1175,12 +1180,10 @@ static int router_action(int number, const struct sigaction *action,
       /* A kernel frame can retain the transient first installation even after
        * rollback. Pin it until the same explicit quiescence as other records.
        */
-      next->next = allocations;
-      allocations = next;
-      atomic_fetch_add_explicit(&retained, 1, memory_order_relaxed);
+      gw_signal_dispositions_keep(&generations, &next->ownership);
     } else {
-      if (next->entry) {
-        munmap(next->entry, next->entry_size);
+      if (next->ownership.entry) {
+        munmap(next->ownership.entry, next->ownership.entry_size);
       }
       munmap(next, sizeof *next);
     }
@@ -1523,7 +1526,7 @@ static int verify_locked(void) {
       }
       const int faults[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGSYS};
       struct disposition *record = current_token(faults[i]);
-      if (action.sa_sigaction != record->entry ||
+      if (action.sa_sigaction != record->ownership.entry ||
           !(action.sa_flags & SA_SIGINFO) || (action.sa_flags & SA_RESETHAND) ||
           ((action.sa_flags ^ record->action.sa_flags) & SA_RESTART) ||
           !kernel_mask_is_full(&action)) {
@@ -1533,8 +1536,7 @@ static int verify_locked(void) {
   }
 
   for (int number = 1; number < NSIG; ++number) {
-    struct disposition *record =
-        atomic_load_explicit(&current[number], memory_order_acquire);
+    struct disposition *record = load_disposition(number);
     if (!managed[number] || number == proof) {
       continue;
     }
@@ -1557,12 +1559,12 @@ static int verify_locked(void) {
     int custom = fault_routed(number) ||
                  (!consumed && record->action.sa_handler != SIG_DFL &&
                   record->action.sa_handler != SIG_IGN);
-    if (custom ? (void *)actual.sa_sigaction != record->entry
+    if (custom ? (void *)actual.sa_sigaction != record->ownership.entry
                : actual.sa_handler !=
                      (consumed ? SIG_DFL : record->action.sa_handler)) {
       return EBUSY;
     }
-    if (record->entry && (custom || consumed)) {
+    if (record->ownership.entry && (custom || consumed)) {
       const unsigned flags = SA_RESTART | SA_ONSTACK | SA_NODEFER |
                              SA_RESETHAND | SA_SIGINFO | SA_NOCLDSTOP |
                              SA_NOCLDWAIT;
@@ -1582,7 +1584,8 @@ static int verify_locked(void) {
         for (int blocked = 1; blocked < NSIG; ++blocked) {
           if (blocked != SIGKILL && blocked != SIGSTOP &&
               sigismember(&actual.sa_mask, blocked) !=
-                  ((record->prefix_mask & (UINT64_C(1) << (blocked - 1)))
+                  ((record->ownership.prefix_mask &
+                    (UINT64_C(1) << (blocked - 1)))
                        ? 1
                        : sigismember(&record->action.sa_mask, blocked))) {
             return EBUSY;
@@ -1696,7 +1699,7 @@ int signal_router_restore(void) {
   /* A dispatcher owns the router from before pthread_create until after
    * join. Serialize that admission with restoration, including both windows
    * in which the dispatcher cannot yet accept requests. */
-  if (reclaim_batch ||
+  if (generations.frozen ||
       (signal_host_relay_active && signal_host_relay_active())) {
     unlock_writer(previous);
     return EBUSY;
@@ -1755,7 +1758,7 @@ int signal_router_restore(void) {
 
   atomic_store_explicit(&deferred_faults, 0, memory_order_release);
   atomic_store_explicit(&routing_complete, 0, memory_order_release);
-  for (struct disposition *record = allocations; record;
+  for (struct gw_signal_disposition *record = generations.live; record;
        record = record->next) {
     record->ordinary = 0;
   }
@@ -1800,67 +1803,22 @@ int signal_router_enabled(void) {
 }
 
 unsigned signal_router_retained(void) {
-  return atomic_load_explicit(&retained, memory_order_relaxed);
+  return atomic_load_explicit(&generations.retained, memory_order_relaxed);
 }
 
-static struct disposition *detach_retired(int online) {
+static struct gw_signal_disposition *detach_retired(int online) {
   int live = atomic_load_explicit(&enabled, memory_order_acquire);
-  uint64_t native = native_prefix_mask();
-  struct disposition *batch = NULL;
-  struct disposition **link = &allocations;
-  while (*link) {
-    struct disposition *record = *link;
-    int published = 0;
-    if (live) {
-      for (int number = 1; number < NSIG; ++number) {
-        if (atomic_load_explicit(&current[number], memory_order_acquire) ==
-            record) {
-          published = 1;
-          break;
-        }
-      }
-    }
-    int ordinary = record->ordinary && !record->exposed_context &&
-                   (record->prefix_mask & native) == native;
-    if (published ||
-        (online && record->entry && !record->guarded && !ordinary)) {
-      link = &record->next;
-      continue;
-    }
-    *link = record->next;
-    record->next = batch;
-    batch = record;
-  }
-  if (!live && !online) {
-    for (int number = 1; number < NSIG; ++number) {
-      atomic_store_explicit(&current[number], NULL, memory_order_relaxed);
-    }
-  }
-  return batch;
+  return gw_signal_dispositions_detach(&generations, current + 1, NSIG - 1,
+                                       live, online, native_prefix_mask());
 }
 
-static unsigned release_retired(struct disposition *batch) {
-  unsigned count = 0;
-  while (batch) {
-    struct disposition *record = batch;
-    batch = record->next;
-    if (record->entry) {
-      if (syscall(SYS_munmap, record->entry, record->entry_size)) {
-        record->next = allocations;
-        allocations = record;
-        continue;
-      }
-      record->entry = NULL;
-    }
-    if (syscall(SYS_munmap, record, sizeof *record)) {
-      record->next = allocations;
-      allocations = record;
-      continue;
-    }
-    ++count;
-  }
-  atomic_fetch_sub_explicit(&retained, count, memory_order_relaxed);
-  return count;
+static long unmap_disposition(void *address, size_t size) {
+  return syscall(SYS_munmap, address, size);
+}
+
+static unsigned release_retired(struct gw_signal_disposition *batch) {
+  return gw_signal_dispositions_reclaim(
+      &generations, batch, sizeof(struct disposition), unmap_disposition);
 }
 
 int signal_router_reclaim(const struct signal_router_quiescence *gate,
@@ -1913,8 +1871,8 @@ int gw_host_signal_reclaim(unsigned timeout_ms, unsigned *reclaimed) {
   if (!error) {
     error = signal_router_enabled() ? verify_locked() : ENOTSUP;
   }
-  struct disposition *batch = error ? NULL : detach_retired(1);
-  reclaim_batch = batch;
+  struct gw_signal_disposition *batch = error ? NULL : detach_retired(1);
+  generations.frozen = batch;
   /* Freeze this batch, then let pending deliveries select their actions and
    * leave the masked prefix. They can need the writer to reach that point. */
   unlock_writer(UINT64_MAX);
@@ -1924,24 +1882,13 @@ int gw_host_signal_reclaim(unsigned timeout_ms, unsigned *reclaimed) {
 
   uint64_t masked;
   lock_writer(&masked);
-  reclaim_batch = NULL;
   if (!error) {
     error = signal_router_error();
   }
   if (!error && batch && signal_host_relay_busy && signal_host_relay_busy()) {
     error = EBUSY;
   }
-  struct disposition **link = &batch;
-  while (*link) {
-    struct disposition *record = *link;
-    if (error || record->exposed_context) {
-      *link = record->next;
-      record->next = allocations;
-      allocations = record;
-    } else {
-      link = &record->next;
-    }
-  }
+  batch = gw_signal_dispositions_thaw(&generations, error);
   if (!error) {
     *reclaimed = release_retired(batch);
   }

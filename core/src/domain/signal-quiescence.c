@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "signal-quiescence.h"
+#include "signal_quiescence_state.h"
 #include "signal-router.h"
 #include "../bootstrap/raw_syscall.h"
 #include <errno.h>
@@ -20,12 +21,8 @@ _Static_assert(ATOMIC_LONG_LOCK_FREE == 2 && ATOMIC_INT_LOCK_FREE == 2,
 
 /* One process-owned collector. A timed-out packet can still reach its task;
  * its cookie is never reused and it carries no pointer into the snapshot. */
-static uint64_t next_cookie;
-static _Atomic uint64_t pending;
-static _Atomic int recipient;
-static _Atomic unsigned progress;
+static struct gw_signal_probe probe;
 extern void gw_signal_quiescence_hide_wait(void *) __attribute__((weak));
-#define ACK_PREFIX (UINT64_C(1) << 63)
 
 __attribute__((no_stack_protector)) void gw_signal_quiescence_ack(
     int number, siginfo_t *info, void *context) {
@@ -40,17 +37,8 @@ __attribute__((no_stack_protector)) void gw_signal_quiescence_ack(
     gw_signal_quiescence_hide_wait(context);
   }
   uint64_t cookie = (uintptr_t)info->si_value.sival_ptr;
-  if (cookie &&
-      atomic_load_explicit(&pending, memory_order_acquire) == cookie &&
-      atomic_load_explicit(&recipient, memory_order_relaxed) ==
-          gw_raw3(SYS_gettid, 0, 0, 0)) {
-    uint64_t reply = signal_router_probe_prefix(context) ? ACK_PREFIX : 0;
-    if (atomic_compare_exchange_strong_explicit(&pending, &cookie, reply,
-                                                memory_order_release,
-                                                memory_order_relaxed)) {
-      atomic_fetch_add_explicit(&progress, 1, memory_order_release);
-      gw_raw3(SYS_futex, (long)&progress, FUTEX_WAKE_PRIVATE, 1);
-    }
+  if (gw_signal_probe_matches(&probe, cookie)) {
+    gw_signal_probe_ack(&probe, cookie, signal_router_probe_prefix(context));
   }
 }
 
@@ -219,29 +207,29 @@ static int acknowledge_task(int process, int number, const struct task *task,
       (now.tv_sec == deadline->tv_sec && now.tv_nsec >= deadline->tv_nsec)) {
     return EBUSY;
   }
-  if (next_cookie == ACK_PREFIX - 1) {
+  uint64_t cookie = gw_signal_probe_next(&probe);
+  if (!cookie) {
     return EOVERFLOW;
   }
-  uint64_t cookie = ++next_cookie;
+
   siginfo_t info = {.si_signo = number, .si_code = SI_QUEUE};
   info.si_pid = process;
   info.si_uid = getuid();
   info.si_value.sival_ptr = (void *)(uintptr_t)cookie;
-  atomic_store_explicit(&recipient, task->tid, memory_order_relaxed);
-  atomic_store_explicit(&pending, cookie, memory_order_release);
+  gw_signal_probe_publish(&probe, cookie, task->tid);
   if (syscall(SYS_rt_tgsigqueueinfo, process, task->tid, number, &info)) {
     int error = errno;
     return error == ESRCH ? EBUSY : error;
   }
 
   for (;;) {
-    unsigned observed = atomic_load_explicit(&progress, memory_order_acquire);
-    uint64_t reply = atomic_load_explicit(&pending, memory_order_acquire);
-    if (reply != cookie) {
-      return reply == ACK_PREFIX ? -1 : 0;
+    struct gw_signal_probe_sample sample =
+        gw_signal_probe_sample(&probe, cookie);
+    if (sample.state != GW_SIGNAL_PROBE_WAIT) {
+      return sample.state == GW_SIGNAL_PROBE_RETRY ? -1 : 0;
     }
-    if (syscall(SYS_futex, &progress, FUTEX_WAIT_BITSET_PRIVATE, observed,
-                deadline, NULL, FUTEX_BITSET_MATCH_ANY) &&
+    if (syscall(SYS_futex, &probe.progress, FUTEX_WAIT_BITSET_PRIVATE,
+                sample.progress, deadline, NULL, FUTEX_BITSET_MATCH_ANY) &&
         errno != EAGAIN && errno != EINTR) {
       return errno == ETIMEDOUT ? EBUSY : errno;
     }
@@ -280,7 +268,7 @@ int gw_signal_quiescence_check(int number, unsigned timeout_ms) {
     }
   }
 
-  atomic_store_explicit(&pending, 0, memory_order_release);
+  gw_signal_probe_clear(&probe);
   for (size_t i = 0; i < tasks.count; ++i) {
     syscall(SYS_close, tasks.items[i].stat_fd);
   }

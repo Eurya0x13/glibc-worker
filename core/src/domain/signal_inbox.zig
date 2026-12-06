@@ -200,6 +200,10 @@ comptime {
     _ = @import("signal_target_index.zig");
     _ = @import("signal_registry.zig");
     _ = @import("guest_fd_lease.zig");
+    _ = @import("guest_epoll_registry.zig");
+    _ = @import("signal_quiescence_state.zig");
+    _ = @import("signal_dispositions.zig");
+    _ = @import("signal_deferred.zig");
     if (@sizeOf(Inbox) != 5224 or @offsetOf(Inbox, "reserved") != 5192 or
         @sizeOf(Receiver) != 5208 or @offsetOf(Receiver, "blocked") != 5192) @compileError("C signal inbox layout mismatch");
 

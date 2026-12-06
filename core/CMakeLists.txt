@@ -40,6 +40,8 @@ add_custom_command(OUTPUT "${core_runtime_object}" "${gnu_owner_archive}" "${sig
     src/domain/signal_pending.zig src/domain/signal_inbox.zig
     src/domain/signal_target_index.zig src/domain/signal_registry.zig
     src/domain/guest_fd_lease.zig
+    src/domain/guest_epoll_registry.zig src/domain/signal_quiescence_state.zig
+    src/domain/signal_dispositions.zig src/domain/signal_deferred.zig
     src/domain/borrowed_carrier_owner.zig
   VERBATIM)
 add_custom_target(core_zig_artifacts DEPENDS "${core_runtime_object}" "${gnu_owner_archive}"
@@ -246,6 +248,14 @@ if(BUILD_TESTING)
     -Wl,--wrap=mmap -Wl,--wrap=munmap)
   add_test(NAME guest_fd_leases COMMAND guest_fd_leases_test)
   set_tests_properties(guest_fd_leases PROPERTIES TIMEOUT 10)
+  add_executable(guest_epoll_registry_test tests/native/guest_epoll_registry.c
+    src/domain/guest-epoll.c)
+  target_include_directories(guest_epoll_registry_test PRIVATE src/runtime)
+  target_link_libraries(guest_epoll_registry_test PRIVATE domains)
+  target_compile_options(guest_epoll_registry_test PRIVATE -UNDEBUG)
+  target_link_options(guest_epoll_registry_test PRIVATE -Wl,--wrap=mmap)
+  add_test(NAME guest_epoll_registry COMMAND guest_epoll_registry_test)
+  set_tests_properties(guest_epoll_registry PROPERTIES TIMEOUT 10)
   set_tests_properties(signal_actions PROPERTIES TIMEOUT 20)
   set_tests_properties(signal_targets PROPERTIES TIMEOUT 20)
   set_tests_properties(signal_inbox PROPERTIES TIMEOUT 20)

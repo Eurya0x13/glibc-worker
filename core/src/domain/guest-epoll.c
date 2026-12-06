@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "guest-epoll.h"
+#include "guest-epoll-registry.h"
 #include "guest-fd-state.h"
 #include "guest-signalfd.h"
 #include "nonlocal-mask.h"
@@ -7,24 +8,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-
-struct epoll_source {
-  struct epoll_file *child;
-  uint64_t cookie, generation, observed, revision;
-  struct epoll_event event;
-  int number, probe, seen, disabled;
-};
-
-struct epoll_file {
-  struct epoll_file *next;
-  struct epoll_source *watches;
-  off_t label;
-  size_t count, capacity, cursor;
-  int normal_first;
-};
 
 static int label(int fd, int command, off_t offset) {
   struct flock lock = {
@@ -101,133 +86,76 @@ int gw_guest_epoll_known(int fd) {
   return find(fd) != NULL;
 }
 
-static int attach(int fd, struct epoll_file **output) {
+static const struct gw_epoll_registry_ops registry_ops;
+
+static int allocate(size_t size, void **out) {
+  void *memory = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (memory == MAP_FAILED) {
+    return -errno;
+  }
+
+  *out = memory;
+  return 0;
+}
+
+static void unmap(void *memory, size_t size) {
+  munmap(memory, size);
+}
+
+static void close_probe(int fd) {
+  syscall(SYS_close, fd);
+}
+
+static int claim_label(int fd, int64_t *claimed) {
   struct gw_guest_fd_state *state = gw_guest_fds_state();
+  int status;
+  int64_t candidate;
+  do {
+    if (state->epoll_label == INT64_MAX - 1) {
+      return -EOVERFLOW;
+    }
+    candidate = ++state->epoll_label;
+    status = label(state->monitor, F_OFD_GETLK, candidate);
+  } while (status == F_WRLCK || status == F_RDLCK);
+
+  if (status < 0) {
+    return status;
+  }
+  status = label(fd, F_OFD_SETLK, candidate);
+  if (status < 0) {
+    return status;
+  }
+  *claimed = candidate;
+  return 0;
+}
+
+static int signal_exists(uint64_t cookie) {
+  uint64_t mask;
+  return gw_guest_signalfd_mask(cookie, &mask);
+}
+
+static int copy_event(struct epoll_event *out,
+                      const struct epoll_event *event) {
+  return gw_signal_user_copy_in(out, event, sizeof *out);
+}
+
+static int attach(int fd, struct epoll_file **output) {
   struct epoll_file *file = find(fd);
   if (file) {
     *output = file;
     return 0;
   }
 
-  file = mmap(NULL, sizeof *file, PROT_READ | PROT_WRITE,
-              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (file == MAP_FAILED) {
-    return -errno;
-  }
-
-  int status;
-  do {
-    if (state->epoll_label == INT64_MAX - 1) {
-      status = -EOVERFLOW;
-      break;
-    }
-    file->label = ++state->epoll_label;
-    status = label(state->monitor, F_OFD_GETLK, file->label);
-  } while (status == F_WRLCK || status == F_RDLCK);
-
-  if (status >= 0) {
-    status = label(fd, F_OFD_SETLK, file->label);
-  }
-  if (status < 0) {
-    munmap(file, sizeof *file);
-    return status;
-  }
-
-  file->next = state->epolls;
-  state->epolls = file;
-  atomic_fetch_add_explicit(&state->epoll_count, 1, memory_order_release);
-  *output = file;
-  return 0;
-}
-
-static void erase(struct epoll_file *file, size_t index) {
-  int probe = file->watches[index].probe;
-  if (probe >= 0) {
-    syscall(SYS_close, probe);
-  }
-
-  --file->count;
-  memmove(file->watches + index, file->watches + index + 1,
-          (file->count - index) * sizeof *file->watches);
-  if (file->cursor > index) {
-    --file->cursor;
-  }
-  if (file->cursor >= file->count) {
-    file->cursor = 0;
-  }
-}
-
-static void destroy(struct epoll_file *file) {
-  for (size_t i = 0; i < file->count; ++i) {
-    if (file->watches[i].probe >= 0) {
-      syscall(SYS_close, file->watches[i].probe);
-    }
-  }
-  if (file->watches) {
-    munmap(file->watches, file->capacity * sizeof *file->watches);
-  }
-  munmap(file, sizeof *file);
+  struct gw_guest_fd_state *state = gw_guest_fds_state();
+  return gw_epoll_registry_attach(&state->epolls, &state->epoll_count, fd,
+                                  output, &registry_ops);
 }
 
 int gw_guest_epoll_reap(void) {
   struct gw_guest_fd_state *state = gw_guest_fds_state();
-  int removed = 0;
-  for (struct epoll_file **link = &state->epolls; *link;) {
-    struct epoll_file *file = *link;
-    if (present(file)) {
-      link = &file->next;
-      continue;
-    }
-
-    *link = file->next;
-    atomic_fetch_sub_explicit(&state->epoll_count, 1, memory_order_release);
-    removed = 1;
-    for (struct epoll_file *parent = state->epolls; parent;
-         parent = parent->next) {
-      for (size_t i = parent->count; i; --i) {
-        if (parent->watches[i - 1].child == file) {
-          erase(parent, i - 1);
-        }
-      }
-    }
-    destroy(file);
-  }
-  return removed;
-}
-
-static void prune_signals(struct epoll_file *file) {
-  for (size_t i = file->count; i; --i) {
-    uint64_t mask;
-    uint64_t cookie = file->watches[i - 1].cookie;
-    if (cookie && !gw_guest_signalfd_mask(cookie, &mask)) {
-      erase(file, i - 1);
-    }
-  }
-}
-
-static int reserve(struct epoll_file *file) {
-  if (file->count < file->capacity) {
-    return 0;
-  }
-  if (file->capacity > SIZE_MAX / 2 / sizeof *file->watches) {
-    return -EOVERFLOW;
-  }
-
-  size_t capacity = file->capacity ? file->capacity * 2 : 8;
-  struct epoll_source *array =
-      mmap(NULL, capacity * sizeof *array, PROT_READ | PROT_WRITE,
-           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (array == MAP_FAILED) {
-    return -errno;
-  }
-
-  if (file->watches) {
-    memcpy(array, file->watches, file->count * sizeof *array);
-    munmap(file->watches, file->capacity * sizeof *array);
-  }
-  file->watches = array;
-  file->capacity = capacity;
-  return 0;
+  return gw_epoll_registry_reap(&state->epolls, &state->epoll_count,
+                                &registry_ops);
 }
 
 static int native_ctl(int epfd, int op, int fd, const struct epoll_event *ev) {
@@ -274,65 +202,15 @@ static int update_probe(int epfd, int op, struct epoll_source *watch) {
   return result;
 }
 
-static int change_watch(int epfd, struct epoll_file *file, int op,
-                        struct epoll_source source,
-                        const struct epoll_event *user) {
-  struct gw_guest_fd_state *state = gw_guest_fds_state();
-  prune_signals(file);
-  size_t index = 0;
-  while (index < file->count && (file->watches[index].number != source.number ||
-                                 file->watches[index].cookie != source.cookie ||
-                                 file->watches[index].child != source.child)) {
-    ++index;
-  }
-
-  int exists = index < file->count;
-  if (op != EPOLL_CTL_DEL && op != EPOLL_CTL_MOD && op != EPOLL_CTL_ADD) {
-    return -EINVAL;
-  }
-  if (op != EPOLL_CTL_DEL) {
-    int error =
-        gw_signal_user_copy_in(&source.event, user, sizeof source.event);
-    if (error) {
-      return -error;
-    }
-    const uint32_t exclusive_bits = EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLHUP |
-                                    EPOLLWAKEUP | EPOLLET | EPOLLEXCLUSIVE;
-    if ((source.event.events & EPOLLEXCLUSIVE) &&
-        (op != EPOLL_CTL_ADD || source.child ||
-         (source.event.events & ~exclusive_bits))) {
-      return -EINVAL;
-    }
-  }
-  if (op == EPOLL_CTL_ADD ? exists : !exists) {
-    return exists ? -EEXIST : -ENOENT;
-  }
-  if (exists && op == EPOLL_CTL_MOD &&
-      (file->watches[index].event.events & EPOLLEXCLUSIVE)) {
-    return -EINVAL;
-  }
-
-  int status = 0;
-  if (op == EPOLL_CTL_ADD) {
-    status = reserve(file);
-  } else {
-    source.probe = file->watches[index].probe;
-  }
-  if (!status) {
-    status = update_probe(epfd, op, &source);
-  }
-  if (status) {
-    return status;
-  }
-  if (op == EPOLL_CTL_DEL) {
-    erase(file, index);
-  } else {
-    source.revision = ++state->epoll_revision;
-    file->watches[index] = source;
-    file->count += !exists;
-  }
-  return 0;
-}
+static const struct gw_epoll_registry_ops registry_ops = {
+    .allocate = allocate,
+    .unmap = unmap,
+    .close_probe = close_probe,
+    .claim_label = claim_label,
+    .present = present,
+    .signal_exists = signal_exists,
+    .copy_event = copy_event,
+    .update_probe = update_probe};
 
 static int control(int epfd, int op, int fd, const struct epoll_event *event) {
   uint64_t cookie = gw_guest_signalfd_cookie(fd);
@@ -362,7 +240,9 @@ static int control(int epfd, int op, int fd, const struct epoll_event *event) {
 
   struct epoll_source source = {
       .child = child, .cookie = cookie, .number = fd, .probe = -1};
-  return change_watch(epfd, file, op, source, event);
+  struct gw_guest_fd_state *state = gw_guest_fds_state();
+  return gw_epoll_watch_change(file, &state->epoll_revision, epfd, op, &source,
+                               event, &registry_ops);
 }
 
 int gw_guest_epoll_ctl(struct gw_signal_targets *targets, int epfd, int op,
@@ -549,19 +429,12 @@ size_t gw_guest_epoll_probes(int fd, struct pollfd *out, size_t capacity) {
 
 int gw_guest_epoll_stop(void) {
   struct gw_guest_fd_state *state = gw_guest_fds_state();
-  gw_guest_epoll_reap();
-  for (struct epoll_file *file = state->epolls; file; file = file->next) {
-    prune_signals(file);
-    if (file->count) {
-      return EBUSY;
-    }
+  int error = gw_epoll_registry_stop(&state->epolls, &state->epoll_count,
+                                     &registry_ops);
+  if (error) {
+    return error;
   }
-  while (state->epolls) {
-    struct epoll_file *file = state->epolls;
-    state->epolls = file->next;
-    destroy(file);
-  }
-  atomic_store_explicit(&state->epoll_count, 0, memory_order_release);
+
   if (state->monitor >= 0) {
     syscall(SYS_close, state->monitor);
     state->monitor = -1;

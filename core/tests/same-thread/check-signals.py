@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -32,6 +33,25 @@ compiler = (
 core = domain.parents[1]
 contract = domain / "signal_contract.zig"
 runtime = output / "signal_contract.o"
+target = "aarch64-linux-android.28" if args.ndk else "native"
+subprocess.run(
+    [
+        os.environ.get("ZIG", "zig"),
+        "build",
+        "--build-file",
+        str(core / "build.zig"),
+        "signal-queue",
+        "--prefix",
+        str(output),
+        "--cache-dir",
+        str(output / "zig-cache"),
+        "--global-cache-dir",
+        str(core / "build/zig-global-cache"),
+        f"-Dtarget={target}",
+        "-Dcpu=baseline",
+    ],
+    check=True,
+)
 subprocess.run(
     [
         "zig",
@@ -57,6 +77,7 @@ files = [
     domain / "signal-quiescence.c",
     domain / "signal-interpose.c",
     domain / "signal-stack.S",
+    output / "signal_queue.o",
     runtime,
 ]
 command = [
@@ -109,6 +130,7 @@ result = subprocess.run(
                     *files,
                     contract,
                     domain / "signal-router.h",
+                    *sorted(domain.glob("signal_*.zig")),
                     domain / "signal-stack.h",
                     domain / "nonlocal-mask.h",
                     Path(__file__),

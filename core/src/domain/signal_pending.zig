@@ -193,6 +193,10 @@ pub const Pending = extern struct {
         return self.select(eligible, info, true);
     }
 
+    pub fn peek(self: *Pending, eligible: u64, info: *Info) ?Number {
+        return self.select(eligible, info, false);
+    }
+
     pub fn bits(self: *const Pending) u64 {
         return @atomicLoad(u64, &self.present, .acquire);
     }
@@ -249,7 +253,7 @@ fn take(self: *Pending, eligible: u64, info: *Info) callconv(.c) c_int {
 }
 
 fn peek(self: *Pending, eligible: u64, info: *Info) callconv(.c) c_int {
-    return numberOrZero(self.select(eligible, info, false));
+    return numberOrZero(self.peek(eligible, info));
 }
 
 fn bits(self: *const Pending) callconv(.c) u64 {
