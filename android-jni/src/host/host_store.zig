@@ -16,6 +16,7 @@ comptime {
     _ = @import("direct_handoff.zig");
     _ = @import("entry_references.zig");
     _ = @import("forward_entry.zig");
+    _ = @import("load_transaction.zig");
     _ = @import("registration_store.zig");
     _ = @import("retirement.zig");
     _ = @import("id_intern.zig");

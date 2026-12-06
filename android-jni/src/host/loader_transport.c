@@ -4,16 +4,12 @@
 #include <errno.h>
 #include "host_internal.h"
 #include "binding_store.h"
+#include "load_transaction.h"
 #include "close_transaction.h"
 #include "dlopen_backend.h"
 #ifdef GW_DOMAIN_JNI
 #include "domain_runtime.h"
 #endif
-
-struct load_frame {
-  uint64_t module;
-  int local_depth;
-};
 
 /* Open a loader transaction on the calling context: quarantine gate, then a
    fresh 1024-local frame with the module and depth saved. Fails before
@@ -98,81 +94,133 @@ static int quarantine(struct gw_loader_error *error, const char *reason) {
   return gw_loader_fail(error, GW_E_QUARANTINED, reason);
 }
 
-static void rollback_load(struct host_context *c, uint64_t id,
-                          struct gw_loader_error *error) {
-  if (gw_dlopen_begin_load_rollback(id, error) != GW_OK) {
-    if (!gw_dlopen_is_quarantined()) {
-      quarantine(error, "Guest rollback lost initialization ownership");
-    }
-    return;
-  }
+struct load_request {
+  struct host_context *context;
+  JNIEnv *env, *rollback_env;
+  const char *image;
+  uint64_t module;
+  struct gw_loader_error *error;
+  struct gw_loader_error rollback_error;
+};
 
-  JNIEnv *env = c->env;
-  jthrowable pending = take_exception(env);
-  if (release_registrations(env, id) != JNI_OK) {
-    quarantine(error,
-               "Load rollback cannot unregister VM entries; resources "
-               "retained; discard process");
-  } else if (fh_rollback_bindings(id) != GW_BINDING_OK) {
-    quarantine(error, "Load rollback cannot retire private native bindings");
-  } else {
-    fh_command(c, FB_ABORT_LOAD, 0, NULL, NULL);
-    merge_exception(env, &pending);
-    if (c->command_error) {
-      quarantine(error,
-                 "Guest rollback failed; resources retained; discard process");
-    } else {
-      sweep_ids(env, 0);
-    }
-  }
-  restore_exception(env, pending);
+static int load_enter(void *opaque, struct load_frame *frame) {
+  struct load_request *load = opaque;
+  return enter_frame(load->context, load->module, frame, load->error) == GW_OK;
 }
 
-/* Guest load transaction: run JNI_OnLoad and commit on an accepted version;
-   on rejection close admission before withdrawing native entries and ELF.
-   Any uncertain rollback quarantines the process rather than freeing
-   resources that may still be reachable. */
+static void load_leave(void *opaque, const struct load_frame *frame) {
+  struct load_request *load = opaque;
+  leave_frame(load->context, *frame);
+}
+
+static jint open_image(void *opaque) {
+  struct load_request *load = opaque;
+  struct host_context *c = load->context;
+  JNIEnv *env = load->env;
+  jvalue args[] = {{.l = (jobject)load->image}};
+  jint version = fh_command(c, FB_LOAD, 0, NULL, args).i;
+
+  return !c->command_error && gw_jni_accepts(gw_host_jni_version, version) &&
+                 !(*env)->ExceptionCheck(env)
+             ? version
+             : JNI_ERR;
+}
+
+static int load_step(void *opaque, enum fh_load_step step) {
+  struct load_request *load = opaque;
+  struct host_context *c = load->context;
+
+  switch (step) {
+    case FH_LOAD_COMMIT:
+      fh_command(c, FB_COMMIT_LOAD, 0, NULL, NULL);
+      return !c->command_error;
+    case FH_LOAD_STOP_ADMISSION:
+      if (gw_dlopen_begin_load_rollback(load->module, &load->rollback_error) !=
+          GW_OK) {
+        return 0;
+      }
+      load->rollback_env = c->env;
+      return 1;
+    case FH_LOAD_UNBIND:
+      return release_registrations(load->rollback_env, load->module) == JNI_OK;
+    case FH_LOAD_RETIRE_BINDINGS:
+      return fh_rollback_bindings(load->module) == GW_BINDING_OK;
+    case FH_LOAD_ABORT:
+      fh_command(c, FB_ABORT_LOAD, 0, NULL, NULL);
+      return !c->command_error;
+    case FH_LOAD_SWEEP:
+      sweep_ids(load->rollback_env, 0);
+      return 1;
+    case FH_LOAD_COPY_ROLLBACK_ERROR:
+      if (load->rollback_error.code && load->error) {
+        *load->error = load->rollback_error;
+      }
+      return 1;
+  }
+  return 0;
+}
+
+static void reject_load(void *opaque) {
+  struct load_request *load = opaque;
+  struct host_context *c = load->context;
+  int code = c->diagnostic[0] ? GW_E_LOAD : GW_E_VERSION;
+  if (c->command_error == ENOTSUP || c->command_error == ENOEXEC) {
+    code = GW_E_IMAGE;
+  } else if (c->command_error) {
+    code = GW_E_BRIDGE;
+  }
+
+  gw_loader_fail(
+      load->error, code,
+      c->diagnostic[0]
+          ? c->diagnostic
+          : "Guest JNI_OnLoad version rejected or exception pending");
+}
+
+static void quarantine_load(void *opaque, const char *message, int rollback) {
+  struct load_request *load = opaque;
+  quarantine(rollback ? &load->rollback_error : load->error,
+             message ? message : load->context->diagnostic);
+}
+
+static jthrowable take_load_exception(void *opaque) {
+  struct load_request *load = opaque;
+  return take_exception(load->rollback_env);
+}
+
+static void discard_load_exception(void *opaque, jthrowable exception) {
+  struct load_request *load = opaque;
+  JNIEnv *env = load->rollback_env;
+  (*env)->DeleteLocalRef(env, exception);
+}
+
+static void restore_load_exception(void *opaque, jthrowable exception) {
+  struct load_request *load = opaque;
+  restore_exception(load->rollback_env, exception);
+}
+
+static const struct fh_load_operations load_operations = {
+    .enter = load_enter,
+    .leave = load_leave,
+    .open = open_image,
+    .step = load_step,
+    .is_quarantined = gw_dlopen_is_quarantined,
+    .reject = reject_load,
+    .quarantine = quarantine_load,
+    .take_exception = take_load_exception,
+    .discard_exception = discard_load_exception,
+    .restore_exception = restore_load_exception};
+
 jint fh_transport_load(JNIEnv *env, uint64_t id, const char *image,
                        struct gw_loader_error *error) {
   struct host_context *c = fh_context(env, error);
-  struct load_frame saved;
-  if (!c || enter_frame(c, id, &saved, error) != GW_OK) {
+  if (!c) {
     return JNI_ERR;
   }
 
-  jvalue args[] = {{.l = (jobject)image}};
-  jvalue out = fh_command(c, FB_LOAD, 0, NULL, args);
-  int accepted = !c->command_error &&
-                 gw_jni_accepts(gw_host_jni_version, out.i) &&
-                 !(*env)->ExceptionCheck(env);
-  if (accepted) {
-    fh_command(c, FB_COMMIT_LOAD, 0, NULL, NULL);
-    if (c->command_error) {
-      quarantine(error,
-                 "Guest commit failed; resources retained; discard process");
-      accepted = 0;
-    }
-  } else if (gw_dlopen_is_quarantined()) {
-    quarantine(error, c->diagnostic);
-  } else {
-    gw_loader_fail(
-        error,
-        c->command_error == ENOTSUP || c->command_error == ENOEXEC ? GW_E_IMAGE
-        : c->command_error                                         ? GW_E_BRIDGE
-        : c->diagnostic[0]                                         ? GW_E_LOAD
-                           : GW_E_VERSION,
-        c->diagnostic[0]
-            ? c->diagnostic
-            : "Guest JNI_OnLoad version rejected or exception pending");
-    /* Keep the original load diagnostic after safe rollback. */
-    struct gw_loader_error rollback_error = {0};
-    rollback_load(c, id, &rollback_error);
-    if (rollback_error.code && error) {
-      *error = rollback_error;
-    }
-  }
-  leave_frame(c, saved);
-  return accepted ? out.i : JNI_ERR;
+  struct load_request load = {
+      .context = c, .env = env, .image = image, .module = id, .error = error};
+  return gw_host_load_transaction(&load, &load_operations);
 }
 
 struct close_transaction {

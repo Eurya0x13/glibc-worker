@@ -323,6 +323,11 @@ static jint JNICALL wide(JNIEnv *env, jclass cls, jint a0, jint a1, jint a2,
   return (*env)->CallStaticIntMethodA(env, cls, callback, args);
 }
 
+static jobject JNICALL echo_for_load(JNIEnv *env, jclass cls, jobject value) {
+  (void)cls;
+  return (*env)->NewLocalRef(env, value);
+}
+
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
   (void)reserved;
   JNIEnv *env = NULL;
@@ -337,14 +342,38 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
   JNINativeMethod natives[] = {
       {"registered", "(Ljava/lang/String;)I", registered},
       {"wide", (char *)wide_descriptor, wide},
+      {"echoForLoad", "(Ljava/lang/Object;)Ljava/lang/Object;", echo_for_load},
   };
-  if ((*env)->RegisterNatives(env, methods, natives, 2) != JNI_OK) {
+  if ((*env)->RegisterNatives(env, methods, natives,
+                              sizeof natives / sizeof natives[0]) != JNI_OK) {
     return JNI_ERR;
   }
 
   jclass payload = (*env)->FindClass(env, "probe/borrowed/Payload");
-  jmethodID on_load =
-      payload ? (*env)->GetStaticMethodID(env, payload, "onLoad", "()I") : NULL;
+  jmethodID descriptor = payload ? (*env)->GetStaticMethodID(
+                                       env, payload, "reportDescriptor", "()I")
+                                 : NULL;
+  if (!descriptor) {
+    return JNI_ERR;
+  }
+  /* A mistaken OnUnload during rollback must still reach the unload witness. */
+  report = (*env)->CallStaticIntMethodA(env, payload, descriptor, NULL);
+  if ((*env)->ExceptionCheck(env) || report < 0) {
+    return JNI_ERR;
+  }
+
+  jmethodID verify =
+      (*env)->GetStaticMethodID(env, methods, "verifyOnLoad", "()V");
+  if (!verify) {
+    return JNI_ERR;
+  }
+  (*env)->CallStaticVoidMethodA(env, methods, verify, NULL);
+  if ((*env)->ExceptionCheck(env)) {
+    /* The pending exception must reject even a supported version. */
+    return JNI_VERSION_1_6;
+  }
+
+  jmethodID on_load = (*env)->GetStaticMethodID(env, payload, "onLoad", "()I");
   if (!on_load) {
     return JNI_ERR;
   }

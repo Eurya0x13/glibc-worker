@@ -30,6 +30,8 @@ static struct host_context context;
 static int pending, pushed, popped, dropped, released, swept, fail_unregister;
 static int fail_command, reject_load, throw_load, throw_prepare, throw_close;
 static int hold_load_scope, fail_retire, rollback_attempts;
+static int nested_load, throw_abort, discarded_abort_exception;
+static uint64_t nested_module;
 static int fail_check, fail_release, checked, hook_unbind_fail;
 static uint64_t transaction_id;
 static jint load_version = JNI_VERSION_1_8;
@@ -111,7 +113,9 @@ static jint throw_new(JNIEnv *env, jclass cls, const char *message) {
 
 static void delete_local(JNIEnv *env, jobject object) {
   (void)env;
-  (void)object;
+  if (object == (jobject)(uintptr_t)43) {
+    discarded_abort_exception++;
+  }
 }
 #ifdef __ANDROID__
 static const struct JNINativeInterface vm = {
@@ -199,8 +203,7 @@ int gw_loader_fail(struct gw_loader_error *error, int code, const char *text) {
 }
 
 void fh_drop_locals(struct host_context *c, int depth) {
-  (void)c;
-  assert(depth == 1);
+  assert(depth > 0 && depth == c->local_depth);
   dropped++;
 }
 
@@ -291,6 +294,10 @@ static void complete_command(void) {
       pending = 42;
     }
   }
+  if (command->op == FB_ABORT_LOAD && throw_abort) {
+    assert(!pending);
+    pending = 43;
+  }
   if (command->op == FB_OWNER && context.depth == 2) {
     strcpy(command->diagnostic, "nested reply");
   }
@@ -329,8 +336,47 @@ static void command_notify(struct fb_event *event) {
   }
 }
 
+static void open_during_onload(void) {
+  struct fb_call *outer = fb_call_at(&bridge.ctx[0], 0);
+  assert(outer->op == FB_LOAD && outer->module == context.module &&
+         context.local_depth == 1 &&
+         atomic_load(&outer->request) != atomic_load(&outer->response));
+  uint64_t parent = outer->module;
+  assert(gw_dlopen_scope_enter(parent));
+
+  FILE *image = tmpfile();
+  assert(image);
+  char path[64];
+  snprintf(path, sizeof path, "/proc/self/fd/%d", fileno(image));
+  struct gw_loader_error error = {0};
+  struct gw_dlopen_library library = {0};
+  const struct gw_dlopen_api_v1 *loader =
+      gw_dlopen_query(GW_DLOPEN_ABI_V1, sizeof *loader);
+  assert(loader->open(&environment, path, GW_OPEN_GUEST, &library, &error) ==
+         GW_OK);
+  assert(!fclose(image));
+  assert(!error.code && library.metadata == JNI_VERSION_1_8);
+  nested_module = library.handle;
+
+  assert(nested_module != parent &&
+         loader->module_state(nested_module) == GW_MODULE_LIVE &&
+         loader->module_state(parent) == GW_MODULE_LOADING);
+  assert(context.module == parent && context.local_depth == 1 &&
+         context.depth == 1 &&
+         atomic_load(&outer->request) != atomic_load(&outer->response));
+  assert(gw_dlopen_scope_leave(parent));
+
+  /* The parent now rejects while the independently committed child stays
+     live. Abort may raise a second exception while cleaning up the parent. */
+  reject_load = throw_load = throw_abort = 1;
+}
+
 void full_host_poll(void) {
   host_polls++;
+  if (nested_load && context.depth == 1) {
+    nested_load = 0;
+    open_during_onload();
+  }
   if (nested_callback && context.depth == 1) {
     /* Simulate Java re-entering a native method while the outer Guest call
        awaits its synchronous JNI callback. The two frames must stay distinct.
@@ -358,7 +404,9 @@ static int resolve_image(void *unused, const char *path,
 
 static int load_transaction(void *env, uint64_t id, const char *image,
                             int32_t *version, struct gw_loader_error *error) {
-  transaction_id = id;
+  if (!context.local_depth) {
+    transaction_id = id;
+  }
   *version = fh_transport_load(env, id, image, error);
   return *version == JNI_ERR ? GW_ERROR : GW_OK;
 }
@@ -523,6 +571,23 @@ static void scenario(unsigned test) {
     if (hold_load_scope) {
       assert(gw_dlopen_scope_leave(transaction_id));
     }
+    return;
+  } else if (test == 23) {
+    nested_load = 1;
+    assert(open_image(&error) == JNI_ERR);
+    assert(error.code == GW_E_VERSION && pending == 42 &&
+           discarded_abort_exception == 1 && !gw_dlopen_is_quarantined());
+    assert(!nested_load && nested_module && rollback_attempts == 1 &&
+           swept == 1 && operation_count == 4 && operations[0] == FB_LOAD &&
+           operations[1] == FB_COMMIT_LOAD && operations[2] == FB_LOAD &&
+           operations[3] == FB_ABORT_LOAD);
+    assert(pushed == 2 && popped == 2 && dropped == 2 && !context.depth &&
+           !context.local_depth && !context.module);
+
+    const struct gw_dlopen_api_v1 *loader =
+        gw_dlopen_query(GW_DLOPEN_ABI_V1, sizeof *loader);
+    assert(loader->module_state(transaction_id) == GW_MODULE_STALE &&
+           loader->module_state(nested_module) == GW_MODULE_LIVE);
     return;
   } else if (test >= 20 && test <= 22) {
     fail_check = test == 20;
@@ -735,7 +800,7 @@ static void pending_case(int lost) {
 }
 
 int main(void) {
-  for (unsigned test = 0; test < 23; test++) {
+  for (unsigned test = 0; test < 24; test++) {
     pid_t pid = fork();
     assert(pid >= 0);
     if (!pid) {
@@ -754,7 +819,8 @@ int main(void) {
   pending_case(1);
 
   puts(
-      "{\"result\":\"PASS\",\"scenarios\":25,\"cleanup_order\":true,"
+      "{\"result\":\"PASS\",\"scenarios\":26,\"cleanup_order\":true,"
+      "\"nested_onload\":true,"
       "\"completed_reply_skips_poll\":true,\"nested_callback\":true,"
       "\"quarantine\":true,\"exception_preserved\":true,"
       "\"pending_call_retained\":true,\"late_reply\":true,"

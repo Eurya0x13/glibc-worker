@@ -2,11 +2,15 @@ package probe.borrowed;
 
 public final class NativeMethods {
   private static final int DEEP_REENTRY = 24;
+  private static final IllegalStateException LOAD_REJECTION =
+      new IllegalStateException("Reject this JNI_OnLoad");
+  private static boolean rejectLoad;
 
   private NativeMethods() {}
 
   private static native long export(int base, long offset, double weight, long tp, int tid);
   private static native int registered(String value);
+  private static native Object echoForLoad(Object value);
 
   private static native int wide(int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7,
       int a8, int a9, int a10, int a11, int a12, int a13, int a14, int a15, int a16, int a17,
@@ -138,10 +142,42 @@ public final class NativeMethods {
     }
   }
 
+  private static void verifyOnLoad() {
+    Object value = new Object();
+    if (echoForLoad(value) != value) {
+      throw new AssertionError("JNI_OnLoad did not return its reentrant reference");
+    }
+    if (rejectLoad) {
+      throw LOAD_REJECTION;
+    }
+  }
+
+  private static void verifyRejectedLoad() {
+    rejectLoad = true;
+    try {
+      System.loadLibrary("borrowed_probe");
+      throw new AssertionError("JNI_OnLoad with a pending exception was accepted");
+    } catch (IllegalStateException failure) {
+      if (failure != LOAD_REJECTION) {
+        throw failure;
+      }
+    } finally {
+      rejectLoad = false;
+    }
+
+    try {
+      checkRegistered();
+      throw new AssertionError("Rejected JNI_OnLoad left a native method registered");
+    } catch (UnsatisfiedLinkError expected) {
+      // The rejected image has no exported name for this registered method.
+    }
+  }
+
   public static long exercise(String image, boolean absolute, long tp, int tid) {
     if (absolute) {
       System.load(image);
     } else {
+      verifyRejectedLoad();
       System.loadLibrary("borrowed_probe");
     }
 
