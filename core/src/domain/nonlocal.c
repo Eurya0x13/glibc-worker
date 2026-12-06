@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include "nonlocal.h"
+#include "nonlocal-state.h"
 #include "signal-stack.h"
 #include <dlfcn.h>
 #include <errno.h>
@@ -12,12 +12,24 @@
 
 typedef void (*restore_fn)(void *, int);
 
-enum { CONTEXT_CAPTURE = 3, SWAP_CAPTURE, CAPTURE_COUNT };
+#define GW_SCOPE_STATE offsetof(struct gw_nonlocal_scope, previous)
 
-static void *captures[CAPTURE_COUNT];
+_Static_assert(offsetof(struct gw_nonlocal_scope, captures) ==
+                   GW_SCOPE_STATE + 8,
+               "checkpoint scope capture layout");
+_Static_assert(offsetof(struct gw_nonlocal_scope, generation) ==
+                   GW_SCOPE_STATE + 16,
+               "checkpoint scope generation layout");
+_Static_assert(offsetof(struct gw_nonlocal_scope, guarded) ==
+                   GW_SCOPE_STATE + 24,
+               "checkpoint scope guard layout");
+_Static_assert(sizeof(struct gw_nonlocal_checkpoint) == 64,
+               "checkpoint layout");
+_Static_assert(sizeof(struct gw_nonlocal_transfer) == 72,
+               "checkpoint transfer layout");
+
+static void *captures[GW_CAPTURE_COUNT];
 static restore_fn restores[4];
-static _Thread_local struct gw_nonlocal_scope *top;
-static _Thread_local uint64_t generation;
 extern int gw_nonlocal_interposed(void) __attribute__((weak));
 extern void signal_host_prune_notifications(void) __attribute__((weak));
 extern void gw_guest_fd_lease_end(const void *) __attribute__((weak));
@@ -45,33 +57,6 @@ int gw_nonlocal_ready(void) {
   return captures[0] && gw_nonlocal_interposed && gw_nonlocal_interposed();
 }
 
-struct gw_nonlocal_checkpoint {
-  const void *buffer;
-  struct gw_nonlocal_scope *scope;
-  struct gw_nonlocal_checkpoint *next;
-  /* The scope and its live records stay pinned while delivery is masked. */
-  struct gw_nonlocal_checkpoint *volatile *owner_link;
-  uint64_t generation;
-  uintptr_t sp, pc;
-  unsigned kind;
-  sig_atomic_t guarded;
-};
-
-/* Buffers remain opaque. Recording ownership before a tail call preserves
- * the libc's saved caller and its pointer/shadow-stack protection:
- * https://github.com/bminor/glibc/blob/glibc-2.41/sysdeps/x86_64/setjmp.S
- * https://android.googlesource.com/platform/bionic/+/main/libc/arch-arm64/bionic/setjmp.S
- * Slots from retired scopes are reused. An adopted Host thread keeps its
- * high-water pages until its exit hook releases them. */
-struct checkpoint_page {
-  struct checkpoint_page *next;
-  struct gw_nonlocal_checkpoint records[64];
-};
-static _Thread_local struct checkpoint_page *pages;
-static _Thread_local int thread_finished;
-
-static _Thread_local struct gw_nonlocal_transfer pending;
-
 int gw_nonlocal_init(void) {
   /* Bootstrap only, serialized before creating recipients. No resolution is
    * performed in a signal handler or while transferring a continuation. */
@@ -85,10 +70,10 @@ int gw_nonlocal_init(void) {
 #endif
 #ifndef __ANDROID__
   native_setcontext = dlsym(RTLD_NEXT, "setcontext");
-  captures[CONTEXT_CAPTURE] = dlsym(RTLD_NEXT, "getcontext");
-  captures[SWAP_CAPTURE] = dlsym(RTLD_NEXT, "swapcontext");
-  if (!native_setcontext || !captures[CONTEXT_CAPTURE] ||
-      !captures[SWAP_CAPTURE]) {
+  captures[GW_CONTEXT_CAPTURE] = dlsym(RTLD_NEXT, "getcontext");
+  captures[GW_SWAP_CAPTURE] = dlsym(RTLD_NEXT, "swapcontext");
+  if (!native_setcontext || !captures[GW_CONTEXT_CAPTURE] ||
+      !captures[GW_SWAP_CAPTURE]) {
     return ENOSYS;
   }
 #endif
@@ -120,85 +105,19 @@ int gw_nonlocal_init(void) {
   return 0;
 }
 
-static struct gw_nonlocal_checkpoint *find_checkpoint(const void *buffer,
-                                                      int create) {
-  struct gw_nonlocal_checkpoint *empty = NULL;
-  for (struct checkpoint_page *p = pages; p; p = p->next) {
-    for (unsigned i = 0; i < 64; ++i) {
-      struct gw_nonlocal_checkpoint *r = &p->records[i];
-      if (r->buffer == buffer) {
-        return r;
-      }
-      if (!r->buffer && !empty) {
-        empty = r;
-      }
-    }
-  }
-  if (!create) {
-    return NULL;
-  }
-  if (empty) {
-    return empty;
-  }
-  /* Direct kernel allocation avoids interrupting/reentering libc's allocator.
-   * syscall preserves the buffer's libc ABI; this code always has Host TLS. */
-  struct checkpoint_page *p =
-      (void *)syscall(SYS_mmap, NULL, sizeof *p, PROT_READ | PROT_WRITE,
-                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (p == MAP_FAILED) {
-    _exit(125);
-  }
-  p->next = pages;
-  pages = p;
-  return &p->records[0];
-}
-
-static void unlink_checkpoint(struct gw_nonlocal_checkpoint *record) {
-  if (record->owner_link) {
-    *record->owner_link = record->next;
-    if (record->next) {
-      record->next->owner_link = record->owner_link;
-    }
-  }
-}
-
-static void record_capture(void *buffer, unsigned kind, uintptr_t sp,
-                           uintptr_t pc) {
-  if (!top || buffer != (void *)top->landing || kind != 0) {
-    struct gw_nonlocal_checkpoint *r = find_checkpoint(buffer, 1);
-    unlink_checkpoint(r);
-    *r =
-        (struct gw_nonlocal_checkpoint){.buffer = buffer,
-                                        .scope = top,
-                                        .generation = top ? top->generation : 0,
-                                        .kind = kind,
-                                        .sp = sp,
-                                        .pc = pc,
-                                        .guarded = top ? top->guarded : 0};
-    if (kind >= CONTEXT_CAPTURE) {
-      r->kind = CONTEXT_CAPTURE;
-    }
-    if (top) {
-      r->next = top->captures;
-      if (r->next) {
-        r->next->owner_link = &r->next;
-      }
-      r->owner_link = &top->captures;
-      top->captures = r;
-    }
-  }
-}
-
 void *gw_nonlocal_capture(void *buffer, unsigned kind, uintptr_t sp,
                           uintptr_t pc) {
-  if (kind >= CAPTURE_COUNT || !captures[kind]) {
+  if (kind >= GW_CAPTURE_COUNT || !captures[kind]) {
     _exit(125);
   }
+
+  /* Never interpret or replace the libc's saved caller or pointer protection.
+   * https://github.com/bminor/glibc/blob/glibc-2.41/sysdeps/x86_64/setjmp.S
+   * https://android.googlesource.com/platform/bionic/+/main/libc/arch-arm64/bionic/setjmp.S
+   */
   int saved = errno;
   uint64_t mask = gw_nonlocal_mask_block();
-  if (!thread_finished || top) {
-    record_capture(buffer, kind, sp, pc);
-  }
+  gw_nonlocal_state_capture(buffer, kind, sp, pc, GW_SCOPE_STATE);
   gw_nonlocal_mask_restore(mask);
   errno = saved;
   return captures[kind];
@@ -206,41 +125,18 @@ void *gw_nonlocal_capture(void *buffer, unsigned kind, uintptr_t sp,
 
 void gw_nonlocal_enter(struct gw_nonlocal_scope *scope) {
   uint64_t mask = gw_nonlocal_mask_block();
-  if (++generation == 0) {
-    _exit(125);
-  }
-  scope->generation = generation;
-  scope->previous = top;
-  scope->captures = NULL;
-  scope->guarded = 0;
-  top = scope;
+  gw_nonlocal_state_enter(scope, GW_SCOPE_STATE);
   gw_nonlocal_mask_restore(mask);
 }
 
 int gw_nonlocal_pending(void) {
-  return pending.kind != GW_NONLOCAL_IDLE;
+  return gw_nonlocal_state_pending();
 }
 
 int gw_nonlocal_finish_thread(void) {
   int saved = errno;
   uint64_t mask = gw_nonlocal_mask_block();
-  int error = 0;
-  if (top || gw_nonlocal_pending()) {
-    error = EBUSY;
-  } else {
-    while (pages) {
-      struct checkpoint_page *page = pages;
-      struct checkpoint_page *next = page->next;
-      if (syscall(SYS_munmap, page, sizeof *page)) {
-        error = errno;
-        break;
-      }
-      pages = next;
-    }
-    if (!error) {
-      thread_finished = 1;
-    }
-  }
+  int error = gw_nonlocal_state_finish();
 
   gw_nonlocal_mask_restore(mask);
   errno = saved;
@@ -248,28 +144,20 @@ int gw_nonlocal_finish_thread(void) {
 }
 
 void gw_nonlocal_suspend_transfer(struct gw_nonlocal_transfer *saved) {
-  *saved = pending;
-  pending = (struct gw_nonlocal_transfer){0};
+  gw_nonlocal_state_suspend(saved);
 }
 
 void gw_nonlocal_restore_transfer(const struct gw_nonlocal_transfer *saved) {
-  if (gw_nonlocal_pending()) {
-    _exit(125);
-  }
-  pending = *saved;
+  gw_nonlocal_state_restore(saved);
 }
 
 const void *gw_nonlocal_scope_current(void) {
-  return top;
+  return gw_nonlocal_state_current();
 }
 
 int gw_nonlocal_select(struct gw_nonlocal_scope *from,
                        struct gw_nonlocal_scope *to) {
-  if (top != from || !to || !to->generation || gw_nonlocal_pending()) {
-    return EBUSY;
-  }
-  top = to;
-  return 0;
+  return gw_nonlocal_state_select(from, to, GW_SCOPE_STATE);
 }
 
 static void retire_jumped_descriptors(uintptr_t sp) {
@@ -285,10 +173,8 @@ static void retire_jumped_descriptors(uintptr_t sp) {
 }
 
 static _Noreturn void continue_transfer(void) {
-  if (top == pending.target &&
-      (!top || top->generation == pending.target_generation)) {
-    struct gw_nonlocal_transfer transfer = pending;
-    pending = (struct gw_nonlocal_transfer){0};
+  struct gw_nonlocal_transfer transfer;
+  if (gw_nonlocal_state_take(&transfer, GW_SCOPE_STATE)) {
     prepare_native_restore();
     if (transfer.kind == GW_NONLOCAL_RESUME) {
       transfer.resume(transfer.buffer);
@@ -303,55 +189,34 @@ static _Noreturn void continue_transfer(void) {
     retire_jumped_descriptors(transfer.jump_sp);
     gw_nonlocal_mask_restore(transfer.mask);
     transfer.restore(transfer.buffer, transfer.value);
-  } else if (top) {
-    restores[0](top->landing, 1);
+  } else {
+    struct gw_nonlocal_scope *top = gw_nonlocal_state_current();
+    if (top) {
+      restores[0](top->landing, 1);
+    }
   }
   _exit(125);
 }
 
 void gw_nonlocal_leave(struct gw_nonlocal_scope *scope) {
   uint64_t mask = gw_nonlocal_mask_block();
-  if (top != scope) {
+  if (gw_nonlocal_state_current() != scope) {
     _exit(125);
   }
   if (gw_guest_fd_lease_end) {
     gw_guest_fd_lease_end(scope);
   }
-  while (scope->captures) {
-    struct gw_nonlocal_checkpoint *r = scope->captures;
-    unlink_checkpoint(r);
-    *r = (struct gw_nonlocal_checkpoint){0};
-  }
-  top = scope->previous;
-  scope->generation = 0;
+  gw_nonlocal_state_leave(scope, GW_SCOPE_STATE);
   if (gw_nonlocal_pending()) {
     continue_transfer();
   }
   gw_nonlocal_mask_restore(mask);
 }
 
-static int can_unwind_to(const struct gw_nonlocal_scope *target) {
-  struct gw_nonlocal_scope *ancestor = top;
-  while (ancestor && ancestor != target) {
-    if (ancestor->guarded) {
-      return 0;
-    }
-    ancestor = ancestor->previous;
-  }
-  return ancestor == target;
-}
-
-static int live_checkpoint(const struct gw_nonlocal_checkpoint *record) {
-  const struct gw_nonlocal_scope *scope = record->scope;
-  return can_unwind_to(scope) &&
-         (!scope || (scope->generation == record->generation &&
-                     scope->guarded == record->guarded));
-}
-
 static _Noreturn void transfer(const struct gw_nonlocal_checkpoint *record,
                                void *buffer, int value, restore_fn restore,
                                uint64_t mask) {
-  pending = (struct gw_nonlocal_transfer){
+  const struct gw_nonlocal_transfer request = {
       .kind = GW_NONLOCAL_RESTORE,
       .buffer = buffer,
       .value = value,
@@ -359,7 +224,8 @@ static _Noreturn void transfer(const struct gw_nonlocal_checkpoint *record,
       .target = record->scope,
       .target_generation = record->generation,
       .mask = mask,
-      .jump_sp = record->kind == CONTEXT_CAPTURE ? 0 : record->sp};
+      .jump_sp = record->kind == GW_CONTEXT_CAPTURE ? 0 : record->sp};
+  gw_nonlocal_state_restore(&request);
   continue_transfer();
 }
 
@@ -368,9 +234,10 @@ _Noreturn void gw_nonlocal_jump(void *buffer, int value, unsigned kind) {
     _exit(125);
   }
   uint64_t mask = gw_nonlocal_mask_block();
-  struct gw_nonlocal_checkpoint *r = find_checkpoint(buffer, 0);
+  struct gw_nonlocal_scope *top = gw_nonlocal_state_current();
+  const struct gw_nonlocal_checkpoint *r = gw_nonlocal_state_lookup(buffer);
   if (!top ||
-      (r && r->kind != CONTEXT_CAPTURE && r->scope == top &&
+      (r && r->kind != GW_CONTEXT_CAPTURE && r->scope == top &&
        r->generation == top->generation && r->guarded == top->guarded)) {
     retire_jumped_descriptors(r ? r->sp : 0);
     prepare_native_restore();
@@ -380,8 +247,8 @@ _Noreturn void gw_nonlocal_jump(void *buffer, int value, unsigned kind) {
   }
   /* An unobserved capture cannot establish which live resources it skips.
    * This remains an integration failure, never a compatibility success. */
-  if (!r || r->kind == CONTEXT_CAPTURE || gw_nonlocal_pending() ||
-      !live_checkpoint(r)) {
+  if (!r || r->kind == GW_CONTEXT_CAPTURE || gw_nonlocal_pending() ||
+      !gw_nonlocal_state_live(r, GW_SCOPE_STATE)) {
     _exit(125);
   }
   transfer(r, buffer, value, restores[kind], mask);
@@ -394,32 +261,6 @@ struct host_context_copy {
   struct _libc_fpstate fp;
 #endif
 };
-
-static struct gw_nonlocal_checkpoint *find_context(const ucontext_t *context) {
-  struct gw_nonlocal_checkpoint *record = find_checkpoint(context, 0);
-  if (record && record->kind == CONTEXT_CAPTURE) {
-    return record;
-  }
-
-  uintptr_t sp = gw_signal_interrupted_sp(context);
-  uintptr_t pc = gw_signal_interrupted_pc(context);
-  struct gw_nonlocal_checkpoint *match = NULL;
-  for (struct checkpoint_page *p = pages; p; p = p->next) {
-    for (unsigned i = 0; i < 64; ++i) {
-      record = &p->records[i];
-      if (record->kind != CONTEXT_CAPTURE || record->sp != sp ||
-          record->pc != pc || !live_checkpoint(record)) {
-        continue;
-      }
-      if (match && (match->scope != record->scope ||
-                    match->generation != record->generation)) {
-        return NULL;
-      }
-      match = record;
-    }
-  }
-  return match;
-}
 
 static int restore_context(ucontext_t *context, uint64_t mask) {
   /* Saved makecontext stacks can still be resumed. Limit lease retirement to
@@ -465,12 +306,19 @@ int gw_nonlocal_setcontext(const ucontext_t *context) {
     return -1;
   }
   uint64_t mask = gw_nonlocal_mask_block();
-  struct gw_nonlocal_checkpoint *record = top ? find_context(context) : NULL;
-  if (!top || (record && record->scope == top && live_checkpoint(record))) {
+  struct gw_nonlocal_scope *top = gw_nonlocal_state_current();
+  const struct gw_nonlocal_checkpoint *record =
+      top ? gw_nonlocal_state_context(
+                context, gw_signal_interrupted_sp(context),
+                gw_signal_interrupted_pc(context), GW_SCOPE_STATE)
+          : NULL;
+  if (!top || (record && record->scope == top &&
+               gw_nonlocal_state_live(record, GW_SCOPE_STATE))) {
     ucontext_t direct = *context;
     return restore_context(&direct, mask);
   }
-  if (!record || gw_nonlocal_pending() || !live_checkpoint(record)) {
+  if (!record || gw_nonlocal_pending() ||
+      !gw_nonlocal_state_live(record, GW_SCOPE_STATE)) {
     gw_nonlocal_mask_restore(mask);
     errno = ENOTSUP;
     return -1;
@@ -498,8 +346,8 @@ int gw_nonlocal_setcontext(const ucontext_t *context) {
 
 static uint64_t begin_route(struct gw_nonlocal_scope *target) {
   uint64_t mask = gw_nonlocal_mask_block();
-  if (!target || !can_unwind_to(target) || !target->generation ||
-      gw_nonlocal_pending() || !gw_nonlocal_ready()) {
+  if (!target || !gw_nonlocal_state_reachable(target, GW_SCOPE_STATE) ||
+      !target->generation || gw_nonlocal_pending() || !gw_nonlocal_ready()) {
     _exit(125);
   }
   return mask;
@@ -510,23 +358,25 @@ _Noreturn void gw_nonlocal_route(struct gw_nonlocal_scope *target) {
   if (target->guarded) {
     _exit(125);
   }
-  pending =
-      (struct gw_nonlocal_transfer){.kind = GW_NONLOCAL_ROUTE,
-                                    .target = target,
-                                    .target_generation = target->generation,
-                                    .mask = mask};
+  const struct gw_nonlocal_transfer request = {
+      .kind = GW_NONLOCAL_ROUTE,
+      .target = target,
+      .target_generation = target->generation,
+      .mask = mask};
+  gw_nonlocal_state_restore(&request);
   continue_transfer();
 }
 
 _Noreturn void gw_nonlocal_retire_to(struct gw_nonlocal_scope *target,
                                      void (*resume)(void *), void *argument) {
   uint64_t mask = begin_route(target);
-  pending =
-      (struct gw_nonlocal_transfer){.kind = GW_NONLOCAL_RESUME,
-                                    .target = target,
-                                    .target_generation = target->generation,
-                                    .resume = resume,
-                                    .buffer = argument,
-                                    .mask = mask};
+  const struct gw_nonlocal_transfer request = {
+      .kind = GW_NONLOCAL_RESUME,
+      .target = target,
+      .target_generation = target->generation,
+      .resume = resume,
+      .buffer = argument,
+      .mask = mask};
+  gw_nonlocal_state_restore(&request);
   continue_transfer();
 }

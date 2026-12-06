@@ -60,6 +60,22 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&queue_install.step);
     b.step("signal-queue", "Compile the libc-independent signal queue").dependOn(&queue_install.step);
 
+    const nonlocal_state = b.addObject(.{
+        .name = "nonlocal_state",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/domain/nonlocal_state.zig"),
+            .target = host,
+            .optimize = .ReleaseFast,
+            .pic = true,
+            .error_tracing = false,
+            .stack_check = false,
+            .stack_protector = false,
+        }),
+    });
+    nonlocal_state.bundle_compiler_rt = false;
+    const install_nonlocal_state = b.addInstallFileWithDir(nonlocal_state.getEmittedBin(), .prefix, "nonlocal_state.o");
+    b.step("nonlocal-state", "Compile Host unwind state for standalone fixtures").dependOn(&install_nonlocal_state.step);
+
     const gnu = b.resolveTargetQuery(.{
         .cpu_arch = host.result.cpu.arch,
         .cpu_model = .baseline,

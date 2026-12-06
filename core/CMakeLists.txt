@@ -36,6 +36,7 @@ add_custom_command(OUTPUT "${core_runtime_object}" "${gnu_owner_archive}" "${sig
     src/bootstrap/loader_backend.h src/bootstrap/loader_elf.zig
     src/bootstrap/loader_stack.zig
     src/domain/context.zig src/domain/signal_contract.zig
+    src/domain/nonlocal_state.zig src/domain/nonlocal-state.h
     src/domain/signal_pending.zig src/domain/signal_inbox.zig
     src/domain/signal_target_index.zig src/domain/signal_registry.zig
     src/domain/guest_fd_lease.zig

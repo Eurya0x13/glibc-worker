@@ -19,6 +19,7 @@ parser.add_argument("--runtime", type=Path)
 parser.add_argument("--output", type=Path)
 parser.add_argument("--host-source", type=Path, action="append", default=[])
 parser.add_argument("--host-flag", action="append", default=[])
+parser.add_argument("--nonlocal-state", action="store_true")
 parser.add_argument("--build-only", action="store_true")
 parser.add_argument(
     "--credential-guard",
@@ -109,6 +110,26 @@ subprocess.run(
     check=True,
 )
 
+if args.nonlocal_state:
+    subprocess.run(
+        [
+            os.environ.get("ZIG", "zig"),
+            "build",
+            "--build-file",
+            str(core / "build.zig"),
+            "nonlocal-state",
+            "--prefix",
+            str(output),
+            "--cache-dir",
+            str(output / "zig-cache"),
+            "--global-cache-dir",
+            str(core / "build/zig-global-cache"),
+            f"-Dtarget={bootstrap_target}",
+            "-Dcpu=baseline",
+        ],
+        check=True,
+    )
+
 
 def build(cc, name, sources, flags=()):
     command = [
@@ -144,6 +165,8 @@ if args.adopt:
     host_sources += [domain / "start.S", core / "src/bootstrap/clone.S"]
 host_flags = ["-pthread"] if args.adopt else []
 host_sources += [p.resolve() for p in args.host_source]
+if args.nonlocal_state:
+    host_sources.append(output / "nonlocal_state.o")
 host_flags += ["-I" + str(source), *args.host_flag]
 guest_flags = ["-ldl", "-pthread"]
 if args.credential_guard:
@@ -232,6 +255,12 @@ if args.adopt:
         core / "src/bootstrap/clone.S",
         runtime / "manifest.json",
         output / "libgcc_s.so.1",
+    ]
+if args.nonlocal_state:
+    files += [
+        domain / "nonlocal_state.zig",
+        domain / "nonlocal-state.h",
+        output / "nonlocal_state.o",
     ]
 if args.signals:
     files += [

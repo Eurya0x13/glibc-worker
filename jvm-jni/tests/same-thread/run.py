@@ -57,6 +57,7 @@ command = [
     str(core_probe / "run.py"),
     "--adopt",
     "--signals",
+    "--nonlocal-state",
     "--credential-guard",
     "--build-only",
     "--runtime",
