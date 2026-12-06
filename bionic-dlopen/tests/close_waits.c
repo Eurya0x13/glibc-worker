@@ -15,6 +15,14 @@ static unsigned checks, closes;
 static uint64_t probe_scope;
 static uint64_t probe_pin;
 
+struct blocked_probe {
+  pthread_barrier_t entered, resume;
+  uint64_t handle;
+  int result, error;
+};
+
+static void meet(pthread_barrier_t *);
+
 #define CHECK(expression)                                                     \
   do {                                                                        \
     checks++;                                                                 \
@@ -67,7 +75,11 @@ static int find(void *ctx, uint64_t id, const char *name, const char *sig,
 }
 
 static uint64_t current(void *ctx) {
-  (void)ctx;
+  if (ctx) {
+    struct blocked_probe *probe = ctx;
+    meet(&probe->entered);
+    meet(&probe->resume);
+  }
 
   if (probe_pin) {
     uint64_t id = probe_pin;
@@ -201,6 +213,37 @@ static void pinned_target(uint64_t owner, uint64_t target) {
   gw_dlopen_leave(target);
 }
 
+static void *probe_close(void *opaque) {
+  struct blocked_probe *probe = opaque;
+  struct gw_loader_error error;
+  probe->result = api->close(probe, probe->handle, &error);
+  probe->error = error.code;
+  return NULL;
+}
+
+static void stop_during_close_probe(const char *path) {
+  struct blocked_probe probe = {0};
+  struct gw_dlopen_library image;
+  struct gw_loader_error error;
+  CHECK(api->open(NULL, path, GW_OPEN_GUEST, &image, &error) == GW_OK);
+  probe.handle = image.handle;
+  CHECK(!pthread_barrier_init(&probe.entered, NULL, 2));
+  CHECK(!pthread_barrier_init(&probe.resume, NULL, 2));
+
+  pthread_t thread;
+  CHECK(!pthread_create(&thread, NULL, probe_close, &probe));
+  meet(&probe.entered);
+  CHECK(api->close(NULL, image.handle, &error) == GW_OK);
+  CHECK(api->module_state(image.handle) == GW_MODULE_STALE);
+  CHECK(gw_dlopen_stop(&error) == GW_ERROR && error.code == GW_E_BUSY);
+  meet(&probe.resume);
+
+  CHECK(!pthread_join(thread, NULL));
+  CHECK(probe.result == GW_ERROR && probe.error == GW_E_HANDLE);
+  CHECK(!pthread_barrier_destroy(&probe.entered));
+  CHECK(!pthread_barrier_destroy(&probe.resume));
+}
+
 int main(void) {
   api = gw_dlopen_query(GW_DLOPEN_ABI_V1, sizeof *api);
   CHECK(api);
@@ -211,9 +254,13 @@ int main(void) {
   CHECK(gw_dlopen_configure(&config, &error) == GW_OK);
   CHECK(gw_dlopen_activate(&error) == GW_OK);
 
-  char directory[] = "/tmp/gw-close-waits-XXXXXX";
+  const char *temp = getenv("TMPDIR");
+  char directory[256];
+  int length = snprintf(directory, sizeof directory, "%s/gw-close-waits-XXXXXX",
+                        temp ? temp : "/tmp");
+  CHECK(length > 0 && (size_t)length < sizeof directory);
   CHECK(mkdtemp(directory));
-  char paths[3][128];
+  char paths[3][sizeof directory + 16];
   struct gw_dlopen_library modules[3];
   for (unsigned i = 0; i < 3; i++) {
     snprintf(paths[i], sizeof paths[i], "%s/%u", directory, i);
@@ -249,6 +296,9 @@ int main(void) {
         error.code == GW_E_HANDLE);
   CHECK(closes == 3);
 
+  stop_during_close_probe(paths[2]);
+  CHECK(closes == 4);
+
   for (unsigned i = 0; i < 3; i++) {
     CHECK(!unlink(paths[i]));
   }
@@ -258,6 +308,6 @@ int main(void) {
   printf(
       "{\"result\":\"PASS\",\"checks\":%u,\"cycle_sizes\":[2,3],"
       "\"pin_wait_refused\":true,\"probe_rechecked\":true,"
-      "\"idle_close_allowed\":true}\n",
+      "\"idle_close_allowed\":true,\"stop_checks_probes\":true}\n",
       checks);
 }

@@ -52,7 +52,13 @@ Holding any execution scope while closing a target with active scopes/pins retur
 
 An allowed close blocks new borrows, waits for existing returns and calls transport unload. There is no full wait graph or automatic tracking of background work/cached entries. Caller duties cover pin-only cycles, teardown and arbitrary waits; see [execution scopes](EXECUTION_SCOPES.md).
 
-Stop cannot succeed with loading, live or closing modules. Observers execute under the backend lock for lightweight counting only; never reenter or block. Callers own error objects; paths/symbols are borrowed only during the call.
+Stop returns busy while modules are loading, live or closing, or an open
+or close probe still uses the transport. A blocked close probe keeps this
+lease even if another thread closes the last image. All observer events,
+including reservation failures, run under the module lock. Observers must
+return promptly and cannot call back into the loader. After successful
+stop, the caller can release the configuration contexts. Error objects
+belong to the caller, and paths and symbols are borrowed for the call.
 
 ## Unrecoverable cleanup
 

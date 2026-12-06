@@ -66,7 +66,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
   registrations. Propagate errors from VM unbinding, Zig trampoline
   retirement, and ELF close. Retain resources and quarantine when safe
   reclamation cannot be established.
-- [ ] **3. Cover concurrent close and stop.** Include probes and observers
+- [x] **3. Cover concurrent close and stop.** Include probes and observers
   in the lifetime of in-flight operations. Check observer locking so
   callers can safely release configuration context after stop returns.
 - [ ] **4. Separate registration ownership from code provenance.** Record

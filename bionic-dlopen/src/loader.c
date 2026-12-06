@@ -42,9 +42,9 @@ struct module {
 static struct module modules[FB_MODULES];
 static struct gw_dlopen_config config;
 static enum backend_state state;
-/* Opens past their READY check but not yet returned; stop() refuses to run
-   while this is nonzero. */
-static unsigned inflight_opens;
+/* Open transactions and synchronous close probes can use config even with
+   an empty module table. The lock protects their admission against stop. */
+static unsigned inflight_operations;
 static _Atomic int quarantined;
 /* Handle of the most recent committed open; 0 until the first success. */
 static uint64_t last_handle;
@@ -161,9 +161,7 @@ static int quarantine_error(struct gw_loader_error *error) {
                         "Guest bridge quarantined; discard process");
 }
 
-/* Forwards one lifecycle event to the observer, if installed. Keep it cheap:
-   it may run while the module lock is held, and FAILED may carry id 0 when
-   no slot was ever granted. */
+/* Called with lock held. FAILED may carry id 0 if reservation failed. */
 static void observe(int event, uint64_t id, int32_t metadata) {
   if (config.observe) {
     config.observe(event, id, metadata, config.observer_context);
@@ -376,7 +374,7 @@ int gw_dlopen_stop(struct gw_loader_error *error) {
     return gw_dlopen_fail(error, GW_E_NOT_READY, "Guest loader is not running");
   }
 
-  int busy = inflight_opens != 0;
+  int busy = inflight_operations != 0;
   for (int i = 0; i < FB_MODULES; i++) {
     if (modules[i].state) {
       busy = 1;
@@ -386,7 +384,7 @@ int gw_dlopen_stop(struct gw_loader_error *error) {
     pthread_mutex_unlock(&lock);
     return gw_dlopen_fail(
         error, GW_E_BUSY,
-        "Guest loader still owns live/loading/closing images");
+        "Guest loader still has active modules or in-flight operations");
   }
 
   state = STOPPED;
@@ -569,7 +567,7 @@ static int loader_open(void *context, const char *path, uint32_t flags,
   }
   /* Registered only after READY was confirmed, so stop() cannot pass while
      this open is between classification and commit. */
-  inflight_opens++;
+  inflight_operations++;
   pthread_mutex_unlock(&lock);
 
   char image[GW_LOADER_PATH] = {0};
@@ -587,7 +585,9 @@ static int loader_open(void *context, const char *path, uint32_t flags,
   }
   id = reserve(path, image, error);
   if (!id) {
+    pthread_mutex_lock(&lock);
     observe(GW_DLOPEN_FAILED, id, 0);
+    pthread_mutex_unlock(&lock);
     goto done;
   }
 
@@ -607,7 +607,7 @@ static int loader_open(void *context, const char *path, uint32_t flags,
 
 done:
   pthread_mutex_lock(&lock);
-  inflight_opens--;
+  inflight_operations--;
   pthread_mutex_unlock(&lock);
   return rc;
 }
@@ -644,7 +644,8 @@ static int loader_find(void *context, uint64_t id, const char *symbol,
   return rc;
 }
 
-/* Entered with the module lock held and returns with it released. */
+/* Entered with the module lock held and returns with it held. The CLOSING
+   slot pins the transport while its callback runs without the lock. */
 static int drain_close(void *context, struct module *m, int deferred,
                        struct gw_loader_error *error) {
   uint64_t id = m->id;
@@ -652,7 +653,6 @@ static int drain_close(void *context, struct module *m, int deferred,
     pthread_cond_wait(&quiescent, &lock);
   }
   if (quarantined) {
-    pthread_mutex_unlock(&lock);
     return quarantine_error(error);
   }
   pthread_mutex_unlock(&lock);
@@ -680,7 +680,6 @@ static int drain_close(void *context, struct module *m, int deferred,
     m->state = GW_MODULE_LIVE;
     atomic_fetch_or_explicit(&m->lifetime, MODULE_ADMIT, memory_order_release);
   }
-  pthread_mutex_unlock(&lock);
   return rc;
 }
 
@@ -721,7 +720,9 @@ int gw_dlopen_finish_close(void *context, uint64_t id,
   }
 
   m->deferred_close = CLOSE_EXECUTING;
-  return drain_close(context, m, 1, error);
+  int rc = drain_close(context, m, 1, error);
+  pthread_mutex_unlock(&lock);
+  return rc;
 }
 
 /* Synchronous close retains the caller's scope checks and error recovery. */
@@ -748,41 +749,38 @@ static int loader_close(void *context, uint64_t id,
     pthread_mutex_unlock(&lock);
     return GW_ERROR;
   }
+  inflight_operations++;
   pthread_mutex_unlock(&lock);
 
-  /* Self-unload guard: closing from the image's own active callback would
-     wait for the caller to leave, which it cannot do while blocked here. */
-  if (config.transport.current_module(context) == id) {
-    return gw_dlopen_fail(
-        error, GW_E_BUSY,
-        "Cannot unload a Guest image from its own active callback");
+  /* Probe without holding the lifecycle lock. Another close can remove
+     the last image while this callback still uses config and context. */
+  int self = config.transport.current_module(context) == id;
+
+  pthread_mutex_lock(&lock);
+  int rc = GW_ERROR;
+  m = get_module(id);
+  if (quarantined) {
+    rc = quarantine_error(error);
+  } else if (self) {
+    rc = gw_dlopen_fail(error, GW_E_BUSY,
+                        "Cannot unload a Guest image from its active callback");
+  } else if (!m || m->state != GW_MODULE_LIVE) {
+    rc = gw_dlopen_fail(error, GW_E_HANDLE,
+                        "Guest library handle is stale or closing");
+  } else if (check_close_scopes(m, error) != GW_ERROR) {
+    if (stop_admission(m, !any_scope_held())) {
+      m->state = GW_MODULE_CLOSING;
+      rc = drain_close(context, m, 0, error);
+    } else {
+      rc = gw_dlopen_fail(
+          error, GW_E_BUSY,
+          "Cannot wait for module borrows while holding an execution scope");
+    }
   }
 
-  /* Re-validate under the lock: the module may have been retired while the
-     current_module probe ran without it. */
-  pthread_mutex_lock(&lock);
-  if (quarantined) {
-    pthread_mutex_unlock(&lock);
-    return quarantine_error(error);
-  }
-  m = get_module(id);
-  if (!m || m->state != GW_MODULE_LIVE) {
-    pthread_mutex_unlock(&lock);
-    return gw_dlopen_fail(error, GW_E_HANDLE,
-                          "Guest library handle is stale or closing");
-  }
-  if (check_close_scopes(m, error) == GW_ERROR) {
-    pthread_mutex_unlock(&lock);
-    return GW_ERROR;
-  }
-  if (!stop_admission(m, !any_scope_held())) {
-    pthread_mutex_unlock(&lock);
-    return gw_dlopen_fail(
-        error, GW_E_BUSY,
-        "Cannot wait for module borrows while holding an execution scope");
-  }
-  m->state = GW_MODULE_CLOSING;
-  return drain_close(context, m, 0, error);
+  inflight_operations--;
+  pthread_mutex_unlock(&lock);
+  return rc;
 }
 /* The v1 function table handed out by gw_dlopen_query. Handles crossing it
    are logical ids with generations, never raw dlopen pointers. */

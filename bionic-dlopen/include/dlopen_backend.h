@@ -48,7 +48,8 @@ struct gw_dlopen_config {
                        void *image_context);
   /* Opaque context handed back as resolve_image's last argument. */
   void *image_context;
-  /* Called under the module lock. Must not reenter the loader. */
+  /* All events are dispatched under the module lock, including failures
+     before reservation. Must neither block nor reenter the loader. */
   void (*observe)(int event, uint64_t handle, int32_t metadata, void *);
   void *observer_context;
 };
@@ -82,8 +83,8 @@ int gw_dlopen_configure(const struct gw_dlopen_config *,
    GW_E_NOT_READY until then. */
 int gw_dlopen_activate(struct gw_loader_error *);
 /* Terminal STOPPED transition. Refuses GW_E_BUSY while any module is
-   loading/live/closing or an open is in flight; after GW_OK the config
-   pointers are released and no further opens are accepted. */
+   loading/live/closing or an open or close probe is in flight. After GW_OK
+   no transport or observer can use the supplied config or contexts. */
 int gw_dlopen_stop(struct gw_loader_error *);
 /* Transfer a one-shot unload to the adapter. Begin makes the handle closing
  * without waiting. Exactly one executor must finish it on a safe thread. A
