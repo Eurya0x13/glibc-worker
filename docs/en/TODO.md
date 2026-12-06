@@ -134,6 +134,26 @@ unload, and cleanup failures. Order the work by correctness dependencies.
   during borrowed-carrier admission. Identify instrumented and release
   artifacts separately and exercise the applicable SDK.
 
+## Zig refactor before chapter 4
+
+Migrate project-owned C by subsystem before starting the release and
+build work below. Preserve the public C ABI, error contracts, and the
+Host/Guest execution boundaries. Use typed ownership, slices, error
+sets, and scoped cleanup where they express the contract. Keep assembly
+and thin platform adapters at the ABI boundary.
+
+- [ ] **Core.** Move GNU carrier admission and TLS snapshot ownership
+  to Zig. Continue with ELF bootstrap, signal state, and native recovery.
+- [ ] **bionic-dlopen.** Move ELF routing to a bounded Zig parser, then
+  migrate module admission, dependency ownership, and retirement.
+- [ ] **android-jni.** Move primitive array leases to Zig, then migrate
+  the remaining call frames, JNI references, and loader coordination.
+- [ ] **jvm-jni.** Move reviewed profile and loader-family data to Zig,
+  then migrate the remaining adapter state around the VM calling ABI.
+- [ ] Validate each replaced entry point and remove its superseded C
+  implementation. Verify Linux and both Android SDK targets, with
+  runtime tests on ARM64 and x86_64 Android for changed platform paths.
+
 ## 4. Builds, artifacts, and adapters
 
 - [ ] **17. Unify build identity and publication.** Record Host and Guest
@@ -153,9 +173,6 @@ unload, and cleanup failures. Order the work by correctness dependencies.
 
 ## Other work
 
-- [ ] Migrate the remaining project-owned C implementations to Zig,
-  one module at a time. Keep the public C ABI and verify each migration
-  on the supported architectures.
 - [ ] Verify hardware `SIGFPE` on an ARM64 device with writable
   `FPCR.IOE`. [Conditional acceptance](../../core/docs/en/BORROWED_CARRIER.md#arm64-hardware-sigfpe)
 

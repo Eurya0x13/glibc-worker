@@ -44,6 +44,8 @@ jobs:
           apt_options=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2)
           sudo apt-get "${apt_options[@]}" update
           sudo apt-get "${apt_options[@]}" install -y --no-install-recommends clang libclang-rt-dev
+      - name: Install Zig 0.16.0
+        run: scripts/ci/install-zig.sh
       - name: Build native test targets
         id: native-build
         run: |
@@ -97,6 +99,8 @@ jobs:
           java-version: |
             11
             17
+      - name: Install Zig 0.16.0
+        run: scripts/ci/install-zig.sh
       - name: Test zstd timing-window validation
         run: python3 jvm-jni/tests/same-thread/test_zstd_roundtrip.py
       - name: Test result publishing and recovery
@@ -158,14 +162,7 @@ jobs:
       - name: Install Android NDK
         run: scripts/ci/install-android-ndk.sh
       - name: Install Zig 0.16.0
-        run: |
-          archive=zig-x86_64-linux-0.16.0.tar.xz
-          curl --fail --silent --show-error --location --retry 3 \
-            "https://ziglang.org/download/0.16.0/$archive" -o "$RUNNER_TEMP/$archive"
-          sha=70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
-          echo "$sha  $RUNNER_TEMP/$archive" | sha256sum --check
-          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/zig-x86_64-linux-0.16.0" >> "$GITHUB_PATH"
+        run: scripts/ci/install-zig.sh
       - name: Build Android SDK and runtime
         id: runtime-build
         env:
@@ -413,6 +410,8 @@ jobs:
         with:
           name: embedded-jni-release-jars
           path: ${{ runner.temp }}/embedded-jni-jars
+      - name: Install Zig 0.16.0
+        run: scripts/ci/install-zig.sh
       - name: Install Android NDK
         run: scripts/ci/install-android-ndk.sh
       - name: Install Android test tools and system image
