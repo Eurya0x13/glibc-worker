@@ -165,10 +165,10 @@ same outputs when measuring a performance change.
   - [x] Move carrier-local JNI references to Zig and avoid shared-table locks
     for their allocation, lookup, and cleanup.
   - [x] Move provisional load and ordered unload transactions to Zig.
-- [ ] **jvm-jni.**
+- [x] **jvm-jni.**
   - [x] Move reviewed profile and loader-family data to Zig.
   - [x] Move installation, residency, and hook restoration to Zig.
-  - [ ] Migrate per-call loading and lookup decisions behind the VM ABI.
+  - [x] Move per-call loading, lookup and retirement behind the VM ABI.
 - [ ] Validate each replaced entry point and remove its superseded C
   implementation. Verify Linux and both Android SDK targets, with
   runtime tests on ARM64 and x86_64 Android for changed platform paths.

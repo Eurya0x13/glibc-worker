@@ -198,7 +198,7 @@ if args.system_load:
         jvm / "system-load.c",
         *[
             root / "jvm-jni/src/native" / (n + ".c")
-            for n in ("adapter", "calls", "proxies", "vm_abi")
+            for n in ("adapter", "vm_abi")
         ],
     ]
     subprocess.run(
@@ -539,6 +539,9 @@ if args.system_load:
         jvm / "system-load-fixture.c",
         jvm / "SystemLoadFixture.java",
         jvm / "SystemLoadBenchmark.java",
+        root / "jvm-jni/build.zig",
+        root / "jvm-jni/src/native/adapter_internal.h",
+        *sorted((root / "jvm-jni/src/native").glob("*.zig")),
         *dependency_fixtures,
         *[
             out / name

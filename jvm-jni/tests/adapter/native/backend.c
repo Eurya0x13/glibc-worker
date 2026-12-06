@@ -15,6 +15,7 @@ static _Thread_local uint64_t current;
 static const struct gw_jni_vm_adapter_v1 *adapter;
 static _Atomic int loads, closes, rejected, lookups;
 static const struct gw_dlopen_api_v1 *base;
+static _Thread_local jthrowable publish_fault, close_fault;
 static unsigned fail_registrations, registration_count;
 static int throw_on_registration;
 static int wrong_vm;
@@ -202,6 +203,15 @@ static int resolve_image(void *context, const char *path,
   return GW_OK;
 }
 
+static void throw_once(JNIEnv *env, jthrowable *pending) {
+  jthrowable exception = *pending;
+  if (exception) {
+    *pending = NULL;
+    (*env)->Throw(env, exception);
+    (*env)->DeleteGlobalRef(env, exception);
+  }
+}
+
 static int open_library(JNIEnv *env, const char *path, uint32_t flags,
                         struct gw_loader_library *library,
                         struct gw_loader_error *error) {
@@ -215,6 +225,9 @@ static int open_library(JNIEnv *env, const char *path, uint32_t flags,
   int rc = base->open(env, path, GW_OPEN_GUEST, &result, error);
   library->handle = result.handle;
   library->jni_version = result.metadata;
+  if (rc == GW_OK) {
+    throw_once(env, &publish_fault);
+  }
   return rc;
 }
 
@@ -226,7 +239,11 @@ static int find_library(JNIEnv *env, uint64_t id, const char *symbol,
 
 static int close_library(JNIEnv *env, uint64_t id,
                          struct gw_loader_error *error) {
-  return base->close(env, id, error);
+  int rc = base->close(env, id, error);
+  if (rc == GW_OK) {
+    throw_once(env, &close_fault);
+  }
+  return rc;
 }
 
 static int owns(uint64_t id) {
@@ -236,12 +253,29 @@ static int owns(uint64_t id) {
 static int state(uint64_t id) {
   return base->module_state(id);
 }
+
+static int unpublished_retire(JNIEnv *env, uint64_t id,
+                              struct gw_loader_error *error) {
+  (void)env;
+  (void)id;
+  (void)error;
+  abort();
+}
+
+/* The launcher accepts the original v1 prefix. Memory after that prefix
+ * cannot be used as a retirement entry even when it looks like one. */
 static const struct gw_loader_api_v1 api = {
-    GW_LOADER_ABI_V1, sizeof api, open_library, find_library,
-    close_library,    owns,       state,        NULL};
+    GW_LOADER_ABI_V1,
+    offsetof(struct gw_loader_api_v1, retire),
+    open_library,
+    find_library,
+    close_library,
+    owns,
+    state,
+    unpublished_retire};
 
 const struct gw_loader_api_v1 *gw_loader_query(uint32_t version, size_t size) {
-  return version == GW_LOADER_ABI_V1 && size <= sizeof api ? &api : NULL;
+  return version == GW_LOADER_ABI_V1 && size <= api.struct_size ? &api : NULL;
 }
 
 JNIEXPORT jint JNICALL Java_AdapterTest_installProfile(JNIEnv *env, jclass cls,
@@ -337,6 +371,23 @@ JNIEXPORT void JNICALL Java_AdapterTest_throwingFaults(JNIEnv *env, jclass cls,
   (void)cls;
   fail_registrations = (unsigned)mask;
   throw_on_registration = 1;
+}
+
+JNIEXPORT void JNICALL Java_AdapterTest_publicationFault(JNIEnv *env,
+                                                         jclass cls,
+                                                         jthrowable publication,
+                                                         jthrowable cleanup) {
+  (void)cls;
+  publish_fault = (*env)->NewGlobalRef(env, publication);
+  if (!publish_fault) {
+    return;
+  }
+
+  close_fault = (*env)->NewGlobalRef(env, cleanup);
+  if (!close_fault) {
+    (*env)->DeleteGlobalRef(env, publish_fault);
+    publish_fault = NULL;
+  }
 }
 
 JNIEXPORT jstring JNICALL Java_AdapterTest_error(JNIEnv *env, jclass cls) {

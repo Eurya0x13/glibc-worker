@@ -105,7 +105,7 @@ void *gw_jvm_original(void *, const char *,
 
 jclass gw_jvm_get_class(JNIEnv *, const char *);
 jclass gw_jvm_pin_class(JNIEnv *, const char *);
-void gw_jvm_drop_local_class(JNIEnv *, jclass);
+void gw_jvm_drop_local(JNIEnv *, jobject);
 void gw_jvm_drop_global_class(JNIEnv *, jclass);
 jfieldID gw_jvm_field(JNIEnv *, jclass, const char *, const char *);
 jmethodID gw_jvm_method(JNIEnv *, jclass, const char *, const char *, int);
@@ -117,19 +117,19 @@ jthrowable gw_jvm_capture_exception(JNIEnv *);
 int gw_jvm_has_exception(JNIEnv *);
 void gw_jvm_clear_exception(JNIEnv *);
 void gw_jvm_rethrow(JNIEnv *, jthrowable);
+jobject gw_jvm_static_object(JNIEnv *, jclass, jmethodID, const jvalue *);
+void gw_jvm_static_void(JNIEnv *, jclass, jmethodID, const jvalue *);
+jobject gw_jvm_object_field(JNIEnv *, jobject, jfieldID);
+jlong gw_jvm_long_field(JNIEnv *, jobject, jfieldID);
+void gw_jvm_store_library(JNIEnv *, jobject, jfieldID handle, jfieldID version,
+                          jfieldID loaded, jlong, jint);
+jbyteArray gw_jvm_new_bytes(JNIEnv *, const char *);
+int gw_jvm_read_path(JNIEnv *, jbyteArray, char *, size_t);
+const char *gw_jvm_utf_chars(JNIEnv *, jstring);
+void gw_jvm_release_utf(JNIEnv *, jstring, const char *);
+void gw_jvm_log_load(const char *, uint64_t, jint);
+void gw_jvm_log_failed_retirement(uint64_t);
 void gw_jvm_log_installed(const struct gw_jvm_profile_v2 *);
 void gw_jvm_log_restore(int rollback, int restored);
 #pragma GCC visibility pop
-
-/* Raises UnsatisfiedLinkError unless an exception is already pending. */
-void gw_jvm_throw(JNIEnv *, const struct gw_loader_error *);
-/* GW_OK: published into the impl object. GW_PASS: not a Guest image, caller
- * uses the original path. GW_ERROR: failed; throw_if_fail only decides the
- * loader-not-found policy. */
-int gw_jvm_open(JNIEnv *, jobject, jstring, int throw_if_fail);
-/* GW_PASS when the handle is not backend-owned; errors throw. */
-int gw_jvm_close(JNIEnv *, uint64_t);
-/* Host trampoline address for a JNI export, or 0 when the lookup failed;
- * requires a live Guest handle. */
-jlong gw_jvm_find(JNIEnv *, uint64_t, jstring);
 #endif

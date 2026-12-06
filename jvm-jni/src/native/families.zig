@@ -1,23 +1,6 @@
-//! Reviewed JVM method recipes. The JNI calls themselves use their exact
-//! foreign prototypes in proxies.c.
+//! Reviewed method names, owners and descriptors for each HotSpot ABI.
 const std = @import("std");
-
-const JniPointer = ?*anyopaque;
-const JBoolean = u8;
-const JLong = i64;
-
-extern fn gw_jvm_proxy_load8(JniPointer, JniPointer, JniPointer, JBoolean) void;
-extern fn gw_jvm_proxy_load10(JniPointer, JniPointer, JniPointer, JBoolean) JBoolean;
-extern fn gw_jvm_proxy_load10_throw(JniPointer, JniPointer, JniPointer, JBoolean, JBoolean) JBoolean;
-extern fn gw_jvm_proxy_load15(JniPointer, JniPointer, JniPointer, JniPointer, JBoolean, JBoolean) JBoolean;
-extern fn gw_jvm_proxy_load18(JniPointer, JniPointer, JniPointer, JniPointer, JBoolean, JBoolean, JBoolean) JBoolean;
-extern fn gw_jvm_proxy_load19(JniPointer, JniPointer, JniPointer, JniPointer, JBoolean, JBoolean) JBoolean;
-extern fn gw_jvm_proxy_unload8(JniPointer, JniPointer, JniPointer, JBoolean) void;
-extern fn gw_jvm_proxy_unload10(JniPointer, JniPointer, JniPointer, JBoolean, JLong) void;
-extern fn gw_jvm_proxy_unload15(JniPointer, JniPointer, JniPointer, JBoolean, JBoolean, JLong) void;
-extern fn gw_jvm_proxy_find8(JniPointer, JniPointer, JniPointer) JLong;
-extern fn gw_jvm_proxy_find15(JniPointer, JniPointer, JniPointer, JniPointer) JLong;
-extern fn gw_jvm_proxy_find19(JniPointer, JniPointer, JLong, JniPointer) JLong;
+const proxies = @import("proxies.zig");
 
 const Name = [:0]const u8;
 pub const Receiver = enum(c_int) { instance, static };
@@ -68,10 +51,10 @@ const library = Owner{
 const library_impl = libraries.class ++ "$NativeLibraryImpl";
 const library_load = "(L" ++ library_impl ++ ";Ljava/lang/String;";
 const static_unload = "(Ljava/lang/String;ZJ)V";
-const classloader_unload = classloader.method("unload", static_unload, .static, &gw_jvm_proxy_unload10);
-const classloader_find = classloader.method("findEntry", "(Ljava/lang/String;)J", .instance, &gw_jvm_proxy_find8);
-const libraries_unload = libraries.method("unload", "(Ljava/lang/String;ZZJ)V", .static, &gw_jvm_proxy_unload15);
-const libraries_find = libraries.method("findEntry0", library_load ++ ")J", .static, &gw_jvm_proxy_find15);
+const classloader_unload = classloader.method("unload", static_unload, .static, &proxies.unload10);
+const classloader_find = classloader.method("findEntry", "(Ljava/lang/String;)J", .instance, &proxies.find8);
+const libraries_unload = libraries.method("unload", "(Ljava/lang/String;ZZJ)V", .static, &proxies.unload15);
+const libraries_find = libraries.method("findEntry0", library_load ++ ")J", .static, &proxies.find15);
 
 fn recipe(implementation: Name, has_loaded_field: bool, load: Hook, unload: Hook, find: Hook) Shape {
     return .{
@@ -98,44 +81,44 @@ pub const Family = enum(u32) {
             .classloader_8 => &comptime recipe(
                 classloader.class,
                 true,
-                classloader.method("load", "(Ljava/lang/String;Z)V", .instance, &gw_jvm_proxy_load8),
-                classloader.method("unload", "(Ljava/lang/String;Z)V", .instance, &gw_jvm_proxy_unload8),
-                classloader.method("find", "(Ljava/lang/String;)J", .instance, &gw_jvm_proxy_find8),
+                classloader.method("load", "(Ljava/lang/String;Z)V", .instance, &proxies.load8),
+                classloader.method("unload", "(Ljava/lang/String;Z)V", .instance, &proxies.unload8),
+                classloader.method("find", "(Ljava/lang/String;)J", .instance, &proxies.find8),
             ),
             .classloader_10 => &comptime recipe(
                 classloader.class,
                 false,
-                classloader.method("load0", "(Ljava/lang/String;Z)Z", .instance, &gw_jvm_proxy_load10),
+                classloader.method("load0", "(Ljava/lang/String;Z)Z", .instance, &proxies.load10),
                 classloader_unload,
                 classloader_find,
             ),
             .classloader_10_throw => &comptime recipe(
                 classloader.class,
                 false,
-                classloader.method("load0", "(Ljava/lang/String;ZZ)Z", .instance, &gw_jvm_proxy_load10_throw),
+                classloader.method("load0", "(Ljava/lang/String;ZZ)Z", .instance, &proxies.load10Throw),
                 classloader_unload,
                 classloader_find,
             ),
             .native_libraries_15 => &comptime recipe(
                 library_impl,
                 false,
-                libraries.method("load", library_load ++ "ZZ)Z", .static, &gw_jvm_proxy_load15),
+                libraries.method("load", library_load ++ "ZZ)Z", .static, &proxies.load15),
                 libraries_unload,
                 libraries_find,
             ),
             .native_libraries_18 => &comptime recipe(
                 library_impl,
                 false,
-                libraries.method("load", library_load ++ "ZZZ)Z", .static, &gw_jvm_proxy_load18),
+                libraries.method("load", library_load ++ "ZZZ)Z", .static, &proxies.load18),
                 libraries_unload,
                 libraries_find,
             ),
             .native_libraries_19 => &comptime recipe(
                 library_impl,
                 false,
-                libraries.method("load", library_load ++ "ZZ)Z", .static, &gw_jvm_proxy_load19),
-                libraries.method("unload", static_unload, .static, &gw_jvm_proxy_unload10),
-                library.method("findEntry0", "(JLjava/lang/String;)J", .static, &gw_jvm_proxy_find19),
+                libraries.method("load", library_load ++ "ZZ)Z", .static, &proxies.load19),
+                libraries.method("unload", static_unload, .static, &proxies.unload10),
+                library.method("findEntry0", "(JLjava/lang/String;)J", .static, &proxies.find19),
             ),
         };
     }

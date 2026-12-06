@@ -1,21 +1,22 @@
 //! Own the verified libjava reference and JNI roots while any proxy can run.
 const std = @import("std");
+const jni = @import("jni.zig");
 const families = @import("families.zig");
 const profiles = @import("profiles.zig");
 
-const Env = opaque {};
-const Backend = opaque {};
+const Env = jni.Env;
+const Backend = @import("backend.zig").Backend;
 const Image = opaque {};
-const Class = opaque {};
-const Field = opaque {};
-const Method = opaque {};
-const Throwable = opaque {};
-const Path = [*:0]const u8;
+const Class = jni.Object;
+const Field = jni.Field;
+const Method = jni.Method;
+const Throwable = jni.Object;
+const Path = jni.Path;
 
 const Identity = extern struct { device: u64, inode: u64 };
 const Hook = extern struct { owner: ?*Class = null, original: ?*anyopaque = null };
 
-const Runtime = extern struct {
+pub const Runtime = extern struct {
     shape: ?*const families.Shape = null,
     backend: ?*const Backend = null,
     helper: ?*Class = null,
@@ -86,7 +87,7 @@ const Prepared = struct {
         const shape = self.runtime.shape.?;
         {
             const impl = gw_jvm_get_class(env, shape.implementation) orelse return error.Hooks;
-            defer gw_jvm_drop_local_class(env, impl);
+            defer jni.gw_jvm_drop_local(env, impl);
 
             self.runtime.handle = gw_jvm_field(env, impl, "handle", "J") orelse return error.Hooks;
             self.runtime.version = gw_jvm_field(env, impl, "jniVersion", "I") orelse return error.Hooks;
@@ -143,7 +144,6 @@ extern fn gw_jvm_identify_image(Path, *Identity) c_int;
 extern fn gw_jvm_original(*Image, Path, *const Identity) ?*anyopaque;
 extern fn gw_jvm_get_class(*Env, Path) ?*Class;
 extern fn gw_jvm_pin_class(*Env, Path) ?*Class;
-extern fn gw_jvm_drop_local_class(*Env, *Class) void;
 extern fn gw_jvm_drop_global_class(*Env, *Class) void;
 extern fn gw_jvm_field(*Env, *Class, Path, Path) ?*Field;
 extern fn gw_jvm_method(*Env, *Class, Path, Path, c_int) ?*Method;

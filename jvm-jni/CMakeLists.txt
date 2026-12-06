@@ -31,7 +31,8 @@ add_custom_command(OUTPUT "${adapter_object}"
     --global-cache-dir "${CMAKE_CURRENT_SOURCE_DIR}/build/zig-global-cache"
     -Dtarget=${zig_target} -Dcpu=baseline
   DEPENDS build.zig src/native/jvm_adapter.zig src/native/families.zig
-    src/native/profiles.zig src/native/lifecycle.zig
+    src/native/profiles.zig src/native/lifecycle.zig src/native/backend.zig
+    src/native/jni.zig src/native/calls.zig src/native/proxies.zig
   VERBATIM)
 set_source_files_properties("${adapter_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
 add_custom_target(jvm_jni_adapter_object DEPENDS "${adapter_object}")
@@ -45,7 +46,7 @@ else()
 #define GW_JVM_PROFILE_FAMILY GW_JVM_NATIVE_LIBRARIES_15
 ]=])
 endif()
-add_library(jvm_jni_objects OBJECT src/native/adapter.c src/native/calls.c src/native/proxies.c src/native/vm_abi.c)
+add_library(jvm_jni_objects OBJECT src/native/adapter.c src/native/vm_abi.c)
 target_include_directories(jvm_jni_objects PRIVATE include src/native ${CMAKE_CURRENT_BINARY_DIR} ${GW_JNI_INCLUDE_DIR})
 target_link_libraries(jvm_jni_objects PUBLIC glibc_worker::android_jni)
 add_library(jvm_jni SHARED $<TARGET_OBJECTS:jvm_jni_objects> "${adapter_object}")

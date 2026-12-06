@@ -19,6 +19,7 @@ public final class AdapterTest {
   static native int stop();
   static native void faults(int mask);
   static native void throwingFaults(int mask);
+  static native void publicationFault(Throwable publication, Throwable cleanup);
   static native String error();
   static final Map<String, Boolean> checks = new LinkedHashMap<>();
 
@@ -102,6 +103,31 @@ public final class AdapterTest {
     loader.close();
     check("onload_rejection", rejected);
   }
+
+  static WeakReference<ClassLoader> publicationRollback(String jar, String image) throws Exception {
+    int[] before = metrics();
+    try (URLClassLoader loader = loader(jar)) {
+      Class<?> cls = loader.loadClass("AdapterFixture");
+      IllegalStateException cause = new IllegalStateException("before JVM publication");
+      publicationFault(cause, new IllegalStateException("after rollback close"));
+      boolean preserved = false;
+      try {
+        call(cls, "load", new Class<?>[] {String.class}, image);
+      } catch (IllegalStateException thrown) {
+        preserved = thrown == cause;
+      }
+      check("publication_preserves_exception_identity", preserved);
+
+      int[] after = metrics();
+      check("publication_retires_unpublished_image",
+          after[0] == before[0] + 1 && after[1] == before[1] + 1);
+      call(cls, "load", new Class<?>[] {String.class}, image);
+      check("publication_retry_same_class_loader",
+          (Long) call(cls, "echo", new Class<?>[] {long.class}, 35L) == 42);
+      return new WeakReference<ClassLoader>(loader);
+    }
+  }
+
   static boolean wrongFamily(String library, String digest, int family) {
     try {
       return install(library, digest, family) == -1;
@@ -182,6 +208,7 @@ public final class AdapterTest {
     check("two_loads_two_unloads", metrics[0] == 2 && metrics[1] == 2);
     check("rejection_rollback", metrics[2] == 1);
     check("descriptor_lookup", metrics[3] >= 6);
+    awaitUnload(publicationRollback(args[4], args[5]), metrics[1] + 2);
 
     throwingFaults((1 << 0) | (1 << 2));
     boolean firstFailure = false;
