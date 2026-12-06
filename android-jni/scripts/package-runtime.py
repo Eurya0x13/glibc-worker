@@ -117,6 +117,11 @@ def package(
     if base.get("domain_abi") != 1 or base.get("abi") != abi:
         raise ValueError("Matching domain runtime manifest required")
 
+    flags = output / "generated/abi-flags.txt"
+    profiled = (
+        flags.is_file()
+        and "-DGW_RPC_PROFILE=1" in flags.read_text().splitlines()
+    )
     machine = {"x86_64": 62, "arm64-v8a": 183}[abi]
     images = {
         "libguest_loader.so": (runtime / loader, loader),
@@ -225,6 +230,7 @@ def package(
                 "native_unwind": os.environ.get("GW_NATIVE_UNWIND_INTEGRATION")
                 == "1",
                 "fixture_hooks": False,
+                "rpc_profile": profiled,
             },
             "runtime": base,
             "sha256": sha256,

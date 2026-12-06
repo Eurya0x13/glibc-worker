@@ -103,8 +103,11 @@ GNU owner 串行执行 ELF 修改及后续 TLS 发布，每次只枚举一遍 TL
 | 收养 TLS 的 SDK | 切换至 GNU TLS。用 `GW_NATIVE_UNWIND_INTEGRATION=1` 为 Host 和 Guest 一起显式启用原生展开。 |
 | 独立兼容测试构建 | 使用收养服务，Host 启用测试信号钩子。 |
 
-SDK 清单记录后端、原生展开和测试钩子的选项。生产装载器调用 DSO 的 JNI
-生命周期入口。兼容夹具通过 JNI 和各自的断言验收装载行为。
+SDK 清单记录后端、原生展开、测试钩子和 `capabilities.rpc_profile`。设置
+`GW_RPC_PROFILE=1` 可以构建匹配的 Host 和 Guest 诊断制品。GNU owner 在载体
+准入前准备计数表，Guest 服务将其绑定到自己的 TLS 后才发布就绪状态，并在回收
+前清除绑定。诊断构建使用带探针的请求路径，计时对应这一制品。生产装载器调用
+DSO 的 JNI 生命周期入口。测试核对清单和实际可用的快照入口，并检查两侧均记录调用。
 
 借用载体执行 ELF 事务时，GNU owner 在刷新 DTV 前核对装载事务序号、各载体的
 物理线程指针和当前租约。提交载体等待 owner 的回执，其他活跃载体由事务准入

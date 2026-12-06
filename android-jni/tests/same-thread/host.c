@@ -250,6 +250,13 @@ int main(int argc, char **argv) {
   }
   free(tasks);
   REQUIRE(atomic_load(&domains_created) == atomic_load(&domains_finished));
+#if GW_RPC_PROFILE
+  struct gw_rpc_breakdown profile;
+  REQUIRE(!gw_rpc_breakdown_snapshot(&profile, sizeof profile));
+  REQUIRE(profile.enabled && profile.host[GW_RPC_HOST_COMMAND_PACK].calls > 0 &&
+          profile.guest[GW_RPC_GUEST_NATIVE_EXECUTE].calls > 0 &&
+          profile.guest[GW_RPC_GUEST_RPC_PACK].calls > 0);
+#endif
   jfieldID unloaded =
       (*env)->GetStaticFieldID(env, bench_class, "unloads", "I");
   REQUIRE(unloaded &&

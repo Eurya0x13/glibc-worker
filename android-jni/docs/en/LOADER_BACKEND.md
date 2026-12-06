@@ -118,9 +118,14 @@ Deploy the Host and Guest from the same build.
 | Adopted SDK | Switches to GNU TLS. Native unwind is enabled explicitly on both sides with `GW_NATIVE_UNWIND_INTEGRATION=1`. |
 | Standalone conformance build | Uses the adopted service and enables test signal hooks in its Host. |
 
-The SDK manifest records the selected backend, native unwind and fixture
-hooks. The production loader calls a DSO's JNI lifecycle entrypoints. Tests
-verify loader behavior through JNI and their own assertions.
+The SDK manifest records the selected backend, native unwind, fixture hooks,
+and `capabilities.rpc_profile`. Set `GW_RPC_PROFILE=1` to build a matched
+diagnostic Host and Guest. The GNU owner prepares a row before carrier
+admission. A service binds the row to its own TLS before publishing readiness
+and clears the binding before retirement. Diagnostic builds use the measured
+request path, so their timings describe that build. The production loader
+calls a DSO's JNI lifecycle entrypoints. Tests verify the manifest against
+the available snapshot entry and confirm that both domains record calls.
 
 During a borrowed-carrier ELF transaction, the GNU owner checks the writer's
 epoch, the physical thread pointer, and the current ticket for every admitted

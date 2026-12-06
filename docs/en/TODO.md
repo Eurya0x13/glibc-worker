@@ -130,7 +130,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
   Host/Guest fault contract for `SIGTRAP`, `SIGSYS`, and switch
   windows. Give Host integration ownership of signal registration,
   x18 protection, and invalidation.
-- [ ] **16. Repair the diagnostic path.** Verify diagnostic initialization
+- [x] **16. Repair the diagnostic path.** Verify diagnostic initialization
   during borrowed-carrier admission. Identify instrumented and release
   artifacts separately and exercise the applicable SDK.
 

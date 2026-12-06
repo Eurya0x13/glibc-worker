@@ -15,5 +15,10 @@ void gw_guest_elf_operation(struct fb_call *);
 int fg_valid(JNIEnv *);
 jvalue fg_rpc(JNIEnv *, int, const jvalue *, unsigned count);
 void fg_pump(void);
+#if GW_RPC_PROFILE
+int fg_profile_prepare(struct fb_context *);
+int fg_profile_enter(struct fb_context *);
+void fg_profile_leave(void);
+#endif
 #pragma GCC visibility pop
 #endif

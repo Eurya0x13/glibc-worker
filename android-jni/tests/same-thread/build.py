@@ -21,6 +21,7 @@ parser.add_argument("--ndk", type=Path, required=True)
 parser.add_argument("--jdk", type=Path, required=True)
 parser.add_argument("--runtime", type=Path, required=True)
 parser.add_argument("--system-load", action="store_true")
+parser.add_argument("--profile", action="store_true")
 parser.add_argument(
     "--android", action="store_true", help="Build a bionic Host on x86_64"
 )
@@ -40,6 +41,8 @@ out = (
     if args.system_load
     else project / "build/tests/same-thread"
 ) / ("android-x86_64" if android and not arm else args.abi)
+if args.profile:
+    out = out.with_name(out.name + "-profile")
 out.mkdir(parents=True, exist_ok=True)
 subprocess.run(
     [
@@ -107,7 +110,7 @@ flags = [
     "-DGW_DOMAIN_CHAIN",
     "-DGW_DOMAIN_SIGNALS",
     "-DGW_RPC_SPIN_NS=20000",
-    "-DGW_RPC_PROFILE=0",
+    f"-DGW_RPC_PROFILE={int(args.profile)}",
     *["-I" + str(p) for p in includes],
 ]
 host_cc = (
@@ -537,7 +540,11 @@ manifest = {
     "runtime": str(runtime),
     "loader": loader,
     "commands": commands,
-    "capabilities": {"native_unwind": False, "fixture_hooks": True},
+    "capabilities": {
+        "native_unwind": False,
+        "fixture_hooks": True,
+        "rpc_profile": args.profile,
+    },
     "jre_artifact": profile,
     "jre_build": str(args.jre_build.resolve()) if android else None,
     "sha256": {

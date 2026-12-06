@@ -109,7 +109,7 @@ static void run_elf_operation(struct fb_call *cmd) {
   }
 }
 
-static int allocate_context(struct jni_domain_context *c) {
+static int allocate_borrowed_context(struct jni_domain_context *c) {
   c->borrowed_physical = c->exchange.guest.tp;
   int error = gw_borrowed_carrier_admit(&c->borrowed, c->borrowed_physical,
                                         c->exchange.host_tid, NULL, 0, 262144);
@@ -185,6 +185,34 @@ static int (*run_domain)(void (*)(void *), void *);
 static int (*finish_domain)(void);
 static int (*free_domain)(void *);
 static int (*reserve_signals)(uint64_t);
+
+static int allocate_context(struct jni_domain_context *context) {
+  if (context->fail_allocate) {
+    return ENOMEM;
+  }
+#if GW_RPC_PROFILE
+  int profile_error = fg_profile_prepare(fb_context_at(G, context->id));
+  if (profile_error) {
+    return profile_error;
+  }
+#endif
+
+#ifdef GW_JNI_BORROWED_SERVICE
+  return allocate_borrowed_context(context);
+#else
+  struct exchange *exchange = &context->exchange;
+  void *tp, *top;
+  int error = allocate_domain((void *)exchange->stack_low,
+                              exchange->stack_high - exchange->stack_low,
+                              &context->token, &tp, &top);
+  if (!error) {
+    exchange->guest.tp = (uintptr_t)tp;
+    exchange->guest.sp = (uintptr_t)top & ~(uintptr_t)15;
+  }
+  return error;
+#endif
+}
+
 #ifdef GW_DOMAIN_NONLOCAL
 static int (*bind_mask)(uint64_t *, const uint64_t *, const int *, uint64_t);
 static int (*install_sigaction_hook)(int (*)(int, const void *, void *, int *));
@@ -454,6 +482,15 @@ int gw_domain_rpc(struct fb_rpc *rpc, int sequence, uint64_t execution_mask) {
 
 static void serve(void *argument) {
   struct jni_domain_context *c = argument;
+  struct fb_context *w = fb_context_at(G, c->id);
+#if GW_RPC_PROFILE
+  int profile_error = fg_profile_enter(w);
+  if (profile_error) {
+    atomic_store_explicit(&c->ready, -profile_error, memory_order_release);
+    return;
+  }
+#endif
+
   current = c;
 #ifdef GW_DOMAIN_NONLOCAL
   c->abort_entry = abort_native;
@@ -472,7 +509,6 @@ static void serve(void *argument) {
   gid = c->id;
   gdepth = 0;
   gmodule = 0;
-  struct fb_context *w = fb_context_at(G, gid);
 #if GW_DIRECT_HANDOFF
   c->direct_context = w;
 #endif
@@ -489,6 +525,9 @@ static void serve(void *argument) {
     _exit(126);
   }
   gw_domain_jump_finish();
+#endif
+#if GW_RPC_PROFILE
+  fg_profile_leave();
 #endif
   gid = -1;
   current = NULL;
@@ -725,22 +764,7 @@ const unsigned kind = GW_JNI_SERVICE_ADOPTED;
       int operation = session->operation;
       session->error = 0;
       if (operation == JNI_DOMAIN_ALLOC) {
-        struct jni_domain_context *c = session->context;
-#ifdef GW_JNI_BORROWED_SERVICE
-        session->error = c->fail_allocate ? ENOMEM : allocate_context(c);
-#else
-        void *tp, *top;
-        session->error = c->fail_allocate
-                             ? ENOMEM
-                             : allocate_domain((void *)c->exchange.stack_low,
-                                               c->exchange.stack_high -
-                                                   c->exchange.stack_low,
-                                               &c->token, &tp, &top);
-        if (!session->error) {
-          c->exchange.guest.tp = (uintptr_t)tp;
-          c->exchange.guest.sp = (uintptr_t)top & ~(uintptr_t)15;
-        }
-#endif
+        session->error = allocate_context(session->context);
       } else if (operation == JNI_DOMAIN_FREE) {
         struct jni_domain_context *c = session->context;
 #ifdef GW_JNI_BORROWED_SERVICE

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <android/log.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
@@ -12,6 +13,7 @@
 #include "dlopen_backend.h"
 #include "loader_backend.h"
 #include "runtime_bridge.h"
+#include "rpc_metrics.h"
 #include "jvm_adapter.h"
 #include "profile.h"
 #include "vm-start.h"
@@ -249,6 +251,26 @@ static int runtime_start(const struct trial *t, JNIEnv *env,
   return rc == GW_OK ? gw_host_runtime_start(env, &runtime) : EPROTO;
 }
 
+static int verify_rpc_profile(void) {
+  int (*snapshot)(struct gw_rpc_breakdown *, size_t) =
+      dlsym(RTLD_DEFAULT, "gw_rpc_breakdown_snapshot");
+#if GW_TEST_RPC_PROFILE
+  struct gw_rpc_breakdown profile;
+  if (!snapshot || snapshot(&profile, sizeof profile) ||
+      profile.abi_version != GW_RPC_BREAKDOWN_ABI || !profile.enabled ||
+      !profile.host[GW_RPC_HOST_COMMAND_PACK].calls ||
+      !profile.guest[GW_RPC_GUEST_NATIVE_EXECUTE].calls ||
+      !profile.guest[GW_RPC_GUEST_RPC_PACK].calls) {
+    return EPROTO;
+  }
+#else
+  if (snapshot) {
+    return EPROTO;
+  }
+#endif
+  return 0;
+}
+
 static void *run(void *opaque) {
   struct trial *t = opaque;
   char log_path[4096];
@@ -310,6 +332,10 @@ static void *run(void *opaque) {
   if (!t->error) {
     t->failed = "invoke and retire Guest library";
     t->error = run_payload(env, jar, image);
+  }
+  if (!t->error) {
+    t->failed = "verify SDK diagnostic capability";
+    t->error = verify_rpc_profile();
   }
   if (!t->error) {
     t->failed = "shutdown SDK runtime";

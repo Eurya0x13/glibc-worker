@@ -218,6 +218,7 @@ def stage_native(args, workspace, lib, target, profile, ndk):
         "-I" + str(vm),
         "-I" + str(ROOT / "jvm-jni/tests/native/harness"),
         HERE / "host.c",
+        f"-DGW_TEST_RPC_PROFILE={int(manifest['capabilities'].get('rpc_profile', False))}",
         *(
             [
                 "-DDEBUG",

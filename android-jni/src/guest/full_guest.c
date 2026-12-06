@@ -35,24 +35,29 @@ _Thread_local struct gw_rpc_row *gw_rpc_current
 _Thread_local struct gw_rpc_scope *gw_rpc_scope_current
     __attribute__((visibility("hidden")));
 
-/* The context slot outlives individual attachments and owns its metrics. */
-static struct gw_rpc_row *guest_metrics(struct fb_context *c) {
-  uintptr_t value =
-      atomic_load_explicit(&c->guest_metrics, memory_order_acquire);
-  if (!value) {
-    struct gw_rpc_row *fresh = calloc(1, sizeof *fresh);
-    if (!fresh) {
-      return NULL;
-    }
-    if (atomic_compare_exchange_strong_explicit(
-            &c->guest_metrics, &value, (uintptr_t)fresh, memory_order_acq_rel,
-            memory_order_acquire)) {
-      value = (uintptr_t)fresh;
-    } else {
-      free(fresh);
-    }
+extern int gw_guest_profile_prepare(_Atomic(uintptr_t) *, size_t);
+extern struct gw_rpc_row *gw_guest_profile_row(const _Atomic(uintptr_t) *);
+
+/* The context slot outlives individual attachments and owns its row. */
+int fg_profile_prepare(struct fb_context *context) {
+  return gw_guest_profile_prepare(&context->guest_metrics,
+                                  sizeof(struct gw_rpc_row));
+}
+
+int fg_profile_enter(struct fb_context *context) {
+  struct gw_rpc_row *row = gw_guest_profile_row(&context->guest_metrics);
+  if (!row || gw_rpc_current || gw_rpc_scope_current ||
+      !atomic_load_explicit(&context->host_metrics, memory_order_acquire)) {
+    return EPROTO;
   }
-  return (struct gw_rpc_row *)value;
+
+  gw_rpc_current = row;
+  return 0;
+}
+
+void fg_profile_leave(void) {
+  gw_rpc_scope_current = NULL;
+  gw_rpc_current = NULL;
 }
 
 static struct gw_rpc_stage_cost guest_clock_floor;
@@ -66,27 +71,33 @@ struct gw_handoff_row *gw_rpc_peer_handoff(unsigned context) {
 }
 
 static int metrics_connect(void) {
-  struct fb_call *hello = &fb_context_at(G, 0)->call[0];
+  struct fb_context *owner = fb_context_at(G, 0);
+  struct fb_call *hello = &owner->call[0];
 
   if (hello->op != FB_RPC_PROFILE_HELLO ||
       hello->args[0].j != GW_RPC_METRICS_ABI ||
       hello->args[1].j != (jlong)sizeof *G || hello->args[2].j != FB_CONTEXTS ||
       hello->args[3].j != GW_RPC_SPIN_NS ||
       hello->args[4].j != (jlong)sizeof(struct gw_rpc_row) ||
-      hello->args[5].j != GW_RPC_BREAKDOWN_ABI || !hello->args[9].j) {
+      hello->args[5].j != GW_RPC_BREAKDOWN_ABI || !hello->args[9].j ||
+      (uintptr_t)hello->args[9].j !=
+          atomic_load_explicit(&owner->host_metrics, memory_order_acquire)) {
     dprintf(2,
             "RPC_PROFILE_MISMATCH Guest requires matching Host/context/spin "
             "layout\n");
     return EPROTO;
   }
 
-  gw_rpc_calibrate(&guest_clock_floor);
-
-  hello->args[6].j = (jlong)(uintptr_t)&guest_clock_floor;
-  gw_rpc_current = guest_metrics(fb_context_at(G, 0));
-  if (!gw_rpc_current) {
-    return ENOMEM;
+  int error = fg_profile_prepare(owner);
+  if (!error) {
+    error = fg_profile_enter(owner);
   }
+  if (error) {
+    return error;
+  }
+
+  gw_rpc_calibrate(&guest_clock_floor);
+  hello->args[6].j = (jlong)(uintptr_t)&guest_clock_floor;
   hello->result.j = (jlong)(uintptr_t)gw_rpc_current;
   hello->error = FB_RPC_PROFILE_ACK;
   return 0;
@@ -149,11 +160,12 @@ static jint fg_attach_common(JavaVM *vm, JNIEnv **env, void *opaque,
   int i = fb_reserve_context(G, &c);
   if (i >= 0) {
 #if GW_RPC_PROFILE
-    gw_rpc_current = guest_metrics(c);
-    if (!gw_rpc_current) {
+    if (fg_profile_prepare(c)) {
       atomic_store_explicit(&c->state, FB_FREE, memory_order_release);
       return JNI_ENOMEM;
     }
+    /* The Host helper publishes its row when it receives this attach. */
+    gw_rpc_current = gw_guest_profile_row(&c->guest_metrics);
 #endif
     fb_context_reset(c);
     c->origin = 1;
@@ -176,7 +188,7 @@ static jint fg_attach_common(JavaVM *vm, JNIEnv **env, void *opaque,
 #if GW_RPC_PROFILE
         /* Retire the writer before the controller can recycle this
          * slot. The final control wake has no context metrics row. */
-        gw_rpc_current = NULL;
+        fg_profile_leave();
 #endif
         atomic_store_explicit(&c->guest_done, 1, memory_order_release);
         fb_event_notify(&G->host_control);
@@ -227,7 +239,7 @@ static jint fg_detach(JavaVM *vm) {
 #if GW_RPC_PROFILE
   /* guest_done permits immediate slot reuse by an unrelated thread. Do not
    * update that slot's counters after publishing it, including the wake. */
-  gw_rpc_current = NULL;
+  fg_profile_leave();
 #endif
   atomic_store_explicit(&c->guest_done, 1, memory_order_release);
   fb_event_notify(&G->host_control);

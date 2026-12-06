@@ -730,20 +730,24 @@ int gw_domain_context_start(struct host_context *host) {
 #endif
   switch_to_guest(e);
   gw_domain_call_end();
+  int ready = atomic_load_explicit(&c->ready, memory_order_acquire);
 #ifdef GW_DOMAIN_NONLOCAL
   gw_signal_stack_set(&e->host_altstack);
-  if (session.guest_notification) {
+  if (ready > 0 && session.guest_notification) {
     REQUIRE(!signal_guest_carrier_attach(current_signal));
     e->guest_execution_mask = signal_carrier_mask(current_signal, host_mask, 1);
     host_mask = signal_host_physical_mask(signal_host_logical_mask(host_mask));
   }
   gw_nonlocal_mask_restore(host_mask);
 #endif
-  if (borrowed && c->borrowed_stop_error) {
+  if (ready < 0 || (borrowed && c->borrowed_stop_error)) {
+    if (ready < 0) {
+      fprintf(stderr, "Guest carrier diagnostic binding failed (%d)\n", -ready);
+    }
     gw_dlopen_quarantine();
     return JNI_ERR;
   }
-  REQUIRE(atomic_load(&c->ready));
+  REQUIRE(ready > 0);
   atomic_fetch_add(&domains_created, 1);
   return JNI_OK;
 fail:

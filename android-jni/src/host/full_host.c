@@ -275,15 +275,11 @@ int gw_rpc_breakdown_snapshot(struct gw_rpc_breakdown *out, size_t size) {
   return 0;
 }
 
-static void metrics_prepare(void) {
+static void metrics_prepare(struct host_slot *owner, struct fb_context *wire) {
   gw_rpc_calibrate(&host_clock_floor);
-  struct host_slot *owner = host_slot(0, 1);
-  if (!owner) {
-    return;
-  }
   gw_rpc_current = &owner->metrics;
 
-  struct fb_call *hello = &fb_context_at(gw_host_bridge, 0)->call[0];
+  struct fb_call *hello = &wire->call[0];
   hello->op = FB_RPC_PROFILE_HELLO;
   hello->args[0].j = GW_RPC_METRICS_ABI;
   hello->args[1].j = sizeof *gw_host_bridge;
@@ -662,10 +658,6 @@ static int start_bridge(struct full_bridge **bridge, JNIEnv *env,
     return JNI_ERR;
   }
 
-#if GW_RPC_PROFILE
-  metrics_prepare();
-#endif
-
   if ((*env)->GetJavaVM(env, &gw_host_vm) != JNI_OK) {
     return JNI_ERR;
   }
@@ -681,6 +673,9 @@ static int start_bridge(struct full_bridge **bridge, JNIEnv *env,
     return JNI_ERR;
   }
   fb_context_reset(owner_wire);
+#if GW_RPC_PROFILE
+  metrics_prepare(owner, owner_wire);
+#endif
   owner->context = (struct host_context){.env = env, .id = 0};
   gw_host_current = &owner->context;
   if (pthread_setspecific(context_key, gw_host_current)) {
