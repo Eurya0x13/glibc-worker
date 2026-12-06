@@ -631,10 +631,13 @@ static int loader_find(void *context, uint64_t id, const char *symbol,
   if (gw_dlopen_is_quarantined()) {
     return quarantine_error(error);
   }
-  if (!symbol || !symbol[0] || strlen(symbol) >= GW_LOADER_SIGNATURE ||
-      !entry) {
+  if (!symbol || !symbol[0] || !entry) {
     return gw_dlopen_fail(error, GW_E_ARGUMENT,
                           "Valid symbol and output are required");
+  }
+  if (strnlen(symbol, GW_LOADER_SYMBOL_CAPACITY) == GW_LOADER_SYMBOL_CAPACITY) {
+    return gw_dlopen_fail(error, GW_E_CAPACITY,
+                          "Guest symbol exceeds loader capacity");
   }
   if (!gw_dlopen_scope_enter(id)) {
     return gw_dlopen_fail(error, GW_E_HANDLE,

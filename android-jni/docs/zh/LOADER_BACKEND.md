@@ -39,7 +39,9 @@ const struct gw_loader_api_v1 *api =
 
 AUTO 分类损坏或不支持的 ELF 返回 IMAGE，分类器资源上限返回 CAPACITY，均属于 ERROR。只有成功解析且未发现 GNU 标记才允许 PASS，不能把“无法判断”解释为“原平台可加载”。
 
-路径、符号和描述符只在调用期间借用。描述符限制为 32 个参数/256 字节；完整性检查不证明它与任意 ELF 函数原型一致，宿主必须传递真实方法 metadata。函数指针只在库保持打开时有效。宿主负责同步方法调用与卸载，不得在 close 后继续使用缓存跳板。
+路径、符号和描述符只在调用期间借用。宿主必须传递 VM 中实际的方法描述符，
+因为桥无法核对任意 ELF 函数的原型。宿主负责同步方法调用与卸载，并在关闭后
+停止使用缓存的跳板。
 
 ## 启动和停止顺序
 
@@ -88,13 +90,22 @@ GNU owner 串行执行 ELF 修改及后续 TLS 发布，每次只枚举一遍 TL
 
 桥实现 JNI1.6 基础表及 GetModule，最高声明 JNI10。Host 启动时取真实 VM 的 GetVersion，与桥上限协商；在空闲启动槽 10..12 中交换能力并等待 Guest 确认。未确认的 Guest 不能 ready，Host 与 Guest 必须成套部署，即使关闭诊断和通知过滤也不能跳过此握手。
 
-私有装载协议版本为 7：在同一空闲启动槽的 13..23 项确认协议、共享结构与调用帧大小、初始上下文/帧容量、页宽及固定模块上限 64，确认后才激活 loader。Host 和 Guest 必须一起部署匹配的 v7 制品。
+私有装载协议 v10 在启动槽的第 13 至 23 项确认协议、共享结构与调用帧大小、
+初始上下文和帧容量、页宽，以及固定模块上限 64。借用载体传输协议版本为 30。
+请一起部署同次构建的 Host 和 Guest 制品。
 
 Guest GetVersion 返回协商值，GetEnv 和 AttachCurrentThread 拒绝更高或未知的版本并清空输出指针。JNI_OnLoad 的返回值也在提交装载前按同一能力检查，失败走正常回滚。JRE8 宿主最高 JNI1.8，较新 Host 最高 JNI10；这不限制宿主 Java 字节码版本，但不提供 JNI19 及以后新增槽位。
 
 低于 JNI9 的宿主收到 GetModule 请求时抛 UnsupportedOperationException；不会读取宿主 JNI 表的第 233 槽。完整 ART 行为仍需独立验证。
 
-方法/字段描述符最多 255 字节正文。反射、ID 缓存、注册和命令入口检查长度后完整复制，拒绝超长类型信息；反射和命令路径抛 `IllegalArgumentException`。上下文和调用帧动态增长，扩容失败保留原异常或抛 `OutOfMemoryError`；实际 VM 的栈溢出异常继续保留。返回码、回滚和应急槽的完整契约见 [JNI 失败处理](FAILURES.md)。
+符号名最多 255 字节。JVM 描述符独立存放，最多 65,535 字节。方法解析器支持
+最多 255 个形参槽，`long` 和 `double` 分别占两个。实例方法的接收者由 VM 计入
+该上限。单次 `RegisterNatives` 最多支持 65,535 项。原生绑定复用已解析的 JNI
+布局，相同布局在 Guest 内共享 libffi 调用计划。
+
+Guest 装载查找中，符号或描述符超限返回 `GW_E_CAPACITY`，描述符格式错误返回
+`GW_E_ARGUMENT`。JNI 超限抛 `IllegalArgumentException`，分配失败抛
+`OutOfMemoryError`，已有待处理异常会原样保留。见 [JNI 失败处理](FAILURES.md)。
 
 ## 配置和兼容边界
 

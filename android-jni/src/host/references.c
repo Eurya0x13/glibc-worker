@@ -3,7 +3,6 @@
 #include <string.h>
 #include "host_internal.h"
 #include "id_intern.h"
-#include "jni_signature.h"
 #include "slot_store.h"
 #include "resource_limits.h"
 
@@ -78,7 +77,7 @@ static int valid_local_owner(struct host_context *c) {
 #define ENTRY_TAG UINT32_C(0xffffffe0)
 #define ENTRY_LIMIT (UINT64_C(1) << 37)
 #define ENTRY_LEASE UINT64_C(4096)
-#define ENTRY_ARGS (FB_ARGS + 1)
+#define ENTRY_ARGS (FB_INLINE_ARGS + 1)
 #define CALLBACK_MASK ((1u << GW_ENTRY_CALLBACK_REFS) - 1)
 _Static_assert(ENTRY_LIMIT % ENTRY_LEASE == 0, "Whole entry token leases");
 _Static_assert(ENTRY_ARGS <= ENTRY_LEASE, "One lease covers a native entry");
@@ -284,14 +283,13 @@ void fh_add_local_args(struct host_context *c, jvalue *args, const int *slots,
 
 /* Keep an ID usable for identity/reflection even if its descriptor cannot
    be marshalled. Decoding such an ID reports the error at invocation. */
-static struct method_parameters *method_parameters_create(const char *sig) {
-  char types[FB_ARGS], ret;
-  int count = 0;
-  int valid = sig_types(sig, types, &count, &ret);
+static struct method_parameters *method_parameters_create(
+    const struct gw_jni_plan *plan) {
+  unsigned count = plan->result ? plan->count : 0;
   struct method_parameters *params = malloc(sizeof *params + count);
   if (params) {
-    params->count = valid ? count : -1;
-    memcpy(params->types, types, count);
+    params->count = plan->result ? (int)count : -1;
+    memcpy(params->types, plan->types, count);
   }
   return params;
 }
@@ -325,20 +323,22 @@ static jobject lookup_id(JNIEnv *env, void *value, int kind, jclass clazz,
 
 jobject fh_cached_id(struct host_context *c, void *value, int kind,
                      const char *sig, jclass clazz) {
-  if (!value || !clazz || (sig && strnlen(sig, FB_SIG) >= FB_SIG)) {
+  if (!value || !clazz ||
+      (sig &&
+       strnlen(sig, GW_JNI_DESCRIPTOR_MAX + 1) > GW_JNI_DESCRIPTOR_MAX)) {
     return NULL;
   }
   return lookup_id(c->env, value, kind, clazz, NULL);
 }
 
-static int prepare_id(JNIEnv *env, int kind, const char *sig, jclass clazz,
+static int prepare_id(JNIEnv *env, const struct gw_jni_plan *plan, jclass clazz,
                       struct gw_id_metadata *metadata) {
   metadata->clazz = (*env)->NewWeakGlobalRef(env, clazz);
   if (!metadata->clazz) {
     return 0;
   }
-  if (kind == H_METHOD && sig && sig[0]) {
-    metadata->parameters = method_parameters_create(sig);
+  if (plan) {
+    metadata->parameters = method_parameters_create(plan);
     return metadata->parameters != NULL;
   }
   return 1;
@@ -391,23 +391,43 @@ static const struct gw_id_ops id_ops = {
     .discard = discard_id_metadata,
 };
 
+static jobject intern_id(struct host_context *c, void *value, int kind,
+                         const struct gw_jni_plan *plan, jclass clazz) {
+  jobject token = gw_id_intern(c->env, value, kind, plan, clazz, &id_ops);
+  if (!token) {
+    handle_error(c, FB_FAILURE_MEMORY, "Cannot allocate bridge ID token");
+  }
+  return token;
+}
+
 jobject fh_add_id(struct host_context *c, void *value, int kind,
                   const char *sig, jclass clazz) {
   if (!value || !clazz) {
     return NULL;
   }
-  if ((kind != H_METHOD && kind != H_FIELD) ||
-      (sig && strnlen(sig, FB_SIG) >= FB_SIG)) {
+  if (kind != H_METHOD && kind != H_FIELD) {
+    handle_error(c, FB_FAILURE_ARGUMENT, "Invalid bridge ID kind");
+    return NULL;
+  }
+  struct gw_jni_plan plan;
+  int status = GW_JNI_VALID;
+  int has_plan = kind == H_METHOD && sig && *sig;
+  if (has_plan) {
+    status = gw_jni_parse(sig, &plan);
+    if (status == GW_JNI_INVALID) {
+      plan.result = 0;
+    }
+  } else if (sig &&
+             strnlen(sig, GW_JNI_DESCRIPTOR_MAX + 1) > GW_JNI_DESCRIPTOR_MAX) {
+    status = GW_JNI_CAPACITY;
+  }
+  if (status == GW_JNI_CAPACITY) {
     handle_error(c, FB_FAILURE_ARGUMENT,
-                 "Invalid bridge ID kind or descriptor");
+                 "Guest JNI descriptor exceeds VM limits");
     return NULL;
   }
 
-  jobject token = gw_id_intern(c->env, value, kind, sig, clazz, &id_ops);
-  if (!token) {
-    handle_error(c, FB_FAILURE_MEMORY, "Cannot allocate bridge ID token");
-  }
-  return token;
+  return intern_id(c, value, kind, has_plan ? &plan : NULL, clazz);
 }
 
 /* Drop ID-cache entries whose declaring class was collected — a cleared
@@ -644,36 +664,37 @@ void fh_drop_locals(struct host_context *c, int level) {
   pthread_mutex_unlock(&handles_lock);
 }
 
-/* Reflection bridge to BridgeTypes.describeMember. Returns a thread-local
-   buffer: valid only until the next fh_describe on this thread; "" on
-   failure. */
-const char *fh_describe(struct host_context *c, jobject member) {
-  static __thread char sig[FB_SIG];
+/* Parse while the VM's UTF bytes are borrowed, then release the Java
+   resources before publishing the method ID or reporting a bridge error. */
+jobject fh_add_reflected_method(struct host_context *c, jmethodID value,
+                                jobject member, jclass owner) {
   JNIEnv *env = c->env;
-  sig[0] = 0;
-
   jstring text = (jstring)(*env)->CallStaticObjectMethod(
       env, gw_host_helper_class, gw_host_describe_method, member);
-  if ((*env)->ExceptionCheck(env) || !text) {
-    return sig;
+  if (!text) {
+    return NULL;
   }
 
-  const char *p = (*env)->GetStringUTFChars(env, text, NULL);
-  if (p) {
-    size_t length = strnlen(p, sizeof sig);
-    if (length < sizeof sig) {
-      memcpy(sig, p, length + 1);
-    }
-    (*env)->ReleaseStringUTFChars(env, text, p);
-    if (length == sizeof sig) {
-      (*env)->DeleteLocalRef(env, text);
-      fh_throw(env, FB_FAILURE_ARGUMENT,
-               "JNI descriptor exceeds bridge capacity");
-      return sig;
+  int status = GW_JNI_INVALID;
+  struct gw_jni_plan plan;
+  if (!(*env)->ExceptionCheck(env)) {
+    const char *sig = (*env)->GetStringUTFChars(env, text, NULL);
+    if (sig) {
+      status = gw_jni_parse(sig, &plan);
+      (*env)->ReleaseStringUTFChars(env, text, sig);
     }
   }
   (*env)->DeleteLocalRef(env, text);
-  return sig;
+
+  if (status == GW_JNI_CAPACITY) {
+    handle_error(c, FB_FAILURE_ARGUMENT,
+                 "Guest JNI descriptor exceeds VM limits");
+    return NULL;
+  }
+  if (status != GW_JNI_VALID) {
+    return NULL;
+  }
+  return intern_id(c, value, H_METHOD, &plan, owner);
 }
 
 /* Decode call arguments for a method token. Variant 'A' reads a prepared

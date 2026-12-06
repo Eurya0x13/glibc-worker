@@ -7,6 +7,7 @@
 #include "stable_pages.h"
 #include "wait_event.h"
 #include "rpc_sequence.h"
+#include "jni_layout.h"
 #ifndef FB_CONTEXTS
 #define FB_CONTEXTS 16
 #endif
@@ -24,8 +25,9 @@ enum fb_failure {
 
 _Static_assert(FB_DEPTH == GW_HANDOFF_DEPTH,
                "Initial frames cover the bounded diagnostic handoff window");
-#define FB_ARGS 32
-#define FB_SIG 256
+#define FB_ARGS GW_JNI_MAX_ARGS
+#define FB_INLINE_ARGS 32
+#define FB_SYMBOL_CAPACITY 256
 #define FB_APIS 235
 #include "module_id.h"
 
@@ -44,8 +46,9 @@ struct fb_call {
   uintptr_t function;
 
   union {
-    char sig[FB_SIG];
+    char sig[FB_SYMBOL_CAPACITY];
     uint32_t native_shape;
+    struct gw_jni_plan native_plan;
   };
 
   char diagnostic[512];
@@ -288,7 +291,7 @@ static inline int fb_native_operation(int op) {
    capacity. Use idle bootstrap args, preserving shared POD layout. Publish the
    ACK with the existing release/acquire phase-ready edge before any module can
    open. */
-#define FB_LOADER_PROTOCOL 9
+#define FB_LOADER_PROTOCOL 10
 #define FB_LOADER_HELLO 0x47574c48
 #define FB_LOADER_ACK 0x47574c41
 

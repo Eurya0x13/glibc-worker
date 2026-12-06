@@ -52,6 +52,7 @@ add_custom_command(OUTPUT ${binding_objects}
           src/host/forward_entry.zig src/host/forward_entry.h
           src/host/registration_store.zig src/host/registration_store.h
           src/host/id_intern.zig src/host/id_intern.h
+          src/common/jni_layout.zig src/common/jni_layout.h
           src/host/slot_store.zig src/host/slot_index.zig src/host/slot_store.h VERBATIM)
 set_source_files_properties(${binding_objects} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 add_custom_target(android_jni_binding_store DEPENDS ${binding_objects})

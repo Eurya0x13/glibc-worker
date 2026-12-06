@@ -39,7 +39,10 @@ GW_PASS permits platform continuation; GW_OK means Guest handled it; GW_NOT_FOUN
 
 AUTO malformed/unsupported ELF returns IMAGE; classifier bounds return CAPACITY; both are ERROR. PASS requires successful parsing without GNU markers. Uncertainty is not platform-loadability.
 
-Paths/symbols/descriptors are borrowed per call. Descriptors permit 32 arguments/256 bytes, but syntactic validity does not prove the ELF prototype; supply real method metadata. Entries are valid only while the library is open. Synchronize calls/unload and stop using cached trampolines after close.
+Paths, symbols, and descriptors are borrowed for the duration of each call.
+Supply the method's actual JVM descriptor because the bridge cannot verify an
+arbitrary ELF prototype. Synchronize calls with unload and stop using cached
+trampolines after close.
 
 ## Startup and shutdown
 
@@ -100,13 +103,27 @@ This does not replace synchronization of cached entries/background threads or gu
 
 The bridge implements the JNI1.6 base table plus GetModule and advertises at most JNI10. Startup negotiates real VM GetVersion against that cap using idle slots 10..12 and Guest acknowledgement. No ready without acknowledgement; matched Host/Guest deployment is required even with profiling/filtering disabled.
 
-Private loader protocol v7 uses idle slots 13..23 for protocol/layout sizes, initial context/frame capacity, page width and fixed module cap 64 before activation. Deploy the matching v7 Host and Guest together.
+Private loader protocol v10 uses startup slots 13–23 to agree on the protocol,
+layout sizes, initial context and frame capacities, page width, and the fixed
+module limit of 64. The borrowed transport version is 30. Deploy the Host and
+Guest from the same build.
 
 Guest GetVersion returns the negotiated version. GetEnv/AttachCurrentThread reject higher/unknown versions and clear outputs; JNI_OnLoad is checked before commit and rolls back normally on rejection. JRE8 advertises at most JNI1.8; newer hosts at most JNI10. This does not limit Java bytecode versions, but JNI19+ new slots are not provided.
 
 GetModule on pre-JNI9 hosts throws UnsupportedOperationException without reading slot 233. Full ART behavior still needs validation.
 
-Method/field descriptor bodies are at most 255 bytes. Reflection, ID caching, registration and commands validate/copy whole descriptors, rejecting truncation; reflection/commands throw IllegalArgumentException. Context/frame growth failure preserves exceptions or raises OOM; real VM stack overflow remains intact. See [failure handling](FAILURES.md).
+A symbol can contain up to 255 bytes. JVM descriptors are stored separately
+and can contain up to 65,535 bytes. The method parser accepts up to 255
+parameter slots, counting `long` and `double` as two each. The VM counts the
+receiver toward this limit for instance methods. A single `RegisterNatives`
+batch supports up to 65,535 methods. Native bindings reuse the parsed JNI
+layout, and the Guest shares libffi plans across equivalent layouts.
+
+Guest loader lookups report `GW_E_CAPACITY` when a symbol or descriptor
+exceeds its limit. Invalid descriptors report `GW_E_ARGUMENT`. JNI reports
+capacity violations as `IllegalArgumentException` and allocation failure
+as `OutOfMemoryError`, preserving pending exceptions. See
+[failure handling](FAILURES.md).
 
 ## Configuration and limits
 

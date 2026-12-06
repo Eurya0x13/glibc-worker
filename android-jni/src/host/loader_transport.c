@@ -139,7 +139,7 @@ jint fh_transport_load(JNIEnv *env, uint64_t id, const char *image,
     return JNI_ERR;
   }
 
-  jvalue args[FB_ARGS + 2] = {{.l = (jobject)image}};
+  jvalue args[] = {{.l = (jobject)image}};
   jvalue out = fh_command(c, FB_LOAD, 0, NULL, args);
   int accepted = !c->command_error &&
                  gw_jni_accepts(gw_host_jni_version, out.i) &&
@@ -320,7 +320,7 @@ static int lookup_symbol(JNIEnv *env, uint64_t id, const char *symbol,
 
   uint64_t previous = c->module;
   c->module = id;
-  jvalue args[FB_ARGS + 2] = {{.l = (jobject)origin}};
+  jvalue args[] = {{.l = (jobject)origin}};
   jvalue found = fh_command(c, FB_LOOKUP, 0, symbol, args);
   c->module = previous;
 

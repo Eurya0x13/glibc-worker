@@ -1,9 +1,24 @@
 #ifndef GW_REGISTRATION_STORE_H
 #define GW_REGISTRATION_STORE_H
 #include <jni.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct gw_slot_store;
+struct binding;
+struct fb_code_origin;
+
+struct gw_registration_batch {
+  struct fb_code_origin *origins;
+  JNINativeMethod *methods;
+  struct binding **bindings;
+};
+
+enum gw_registration_batch_status {
+  GW_REGISTRATION_BATCH_OK,
+  GW_REGISTRATION_BATCH_MEMORY,
+  GW_REGISTRATION_BATCH_COUNT
+};
 
 struct gw_registration {
   uint64_t module;
@@ -21,6 +36,9 @@ struct gw_unbind_ops {
 };
 
 #pragma GCC visibility push(hidden)
+/* All arrays share one allocation. Free origins to release the batch. */
+int gw_registration_batch_allocate(jint, void *(*)(size_t, size_t),
+                                   struct gw_registration_batch *);
 uint64_t gw_registration_find(struct gw_slot_store *, JNIEnv *, jclass,
                               int (*)(JNIEnv *, jweak, jclass));
 uint64_t gw_registration_insert(struct gw_slot_store *, uint64_t, jweak, int);

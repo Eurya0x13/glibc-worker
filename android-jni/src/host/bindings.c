@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "host_internal.h"
 #include "jni_signature.h"
@@ -25,10 +26,10 @@ static pthread_mutex_t registrations_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct gw_slot_store *registrations;
 
 static void zero_native_result(const struct binding *binding, void *result) {
-  if (result && binding->ret != 'V') {
-    size_t size = binding->ret == 'F'   ? sizeof(jfloat)
-                  : binding->ret == 'D' ? sizeof(jdouble)
-                                        : sizeof(ffi_arg);
+  if (result && binding->plan.result != 'V') {
+    size_t size = binding->plan.result == 'F'   ? sizeof(jfloat)
+                  : binding->plan.result == 'D' ? sizeof(jdouble)
+                                                : sizeof(ffi_arg);
     memset(result, 0, size);
   }
 }
@@ -44,10 +45,10 @@ static void pack_native_arguments(struct host_context *c,
     slots[count++] = 0;
   }
 
-  for (int i = 0; i < b->nargs; i++) {
+  for (int i = 0; i < b->plan.count; i++) {
     jvalue *arg = &args[i + 1];
     const void *value = values[i + 2];
-    switch (b->types[i]) {
+    switch (b->plan.types[i]) {
       case 'Z':
         *arg = (jvalue){.z = *(const jboolean *)value};
         break;
@@ -106,19 +107,19 @@ static void finish_native_frame(void *context, void *opaque, int depth,
   const struct binding *b = opaque;
   JNIEnv *env = c->env;
   (void)(*env)->ExceptionCheck(env);
-  jobject ref = b->ret == 'L' ? fh_ref(c, out->l) : NULL;
+  jobject ref = b->plan.result == 'L' ? fh_ref(c, out->l) : NULL;
   ref = (*env)->PopLocalFrame(env, ref);
   fh_drop_locals(c, depth);
 
-  if (b->ret == 'L') {
+  if (b->plan.result == 'L') {
     out->l = ref;
   }
-  if (b->ret != 'V') {
+  if (b->plan.result != 'V') {
     /* libffi returns sub-word integers in a word-sized slot. */
     memcpy(result, out,
-           b->ret == 'F'   ? sizeof(jfloat)
-           : b->ret == 'D' ? sizeof(jdouble)
-                           : sizeof(ffi_arg));
+           b->plan.result == 'F'   ? sizeof(jfloat)
+           : b->plan.result == 'D' ? sizeof(jdouble)
+                                   : sizeof(ffi_arg));
   }
 }
 
@@ -307,32 +308,29 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
    zero-initialized storage and publishes it only after preparation succeeds. */
 int fh_binding_prepare(struct binding *b, uint64_t module, uintptr_t guest,
                        const char *sig) {
-  size_t length = strnlen(sig, sizeof b->sig);
-  if (length == sizeof b->sig) {
-    return GW_BINDING_ARGUMENT;
-  }
-  if (!sig_types(sig, b->types, &b->nargs, &b->ret)) {
-    return GW_BINDING_ARGUMENT;
+  int status = gw_jni_parse(sig, &b->plan);
+  if (status != GW_JNI_VALID) {
+    return status == GW_JNI_CAPACITY ? GW_BINDING_LIMIT : GW_BINDING_ARGUMENT;
   }
 
-  memcpy(b->sig, sig, length + 1);
-
+  b->sig = sig;
   b->guest = guest;
   b->module = module;
 #ifndef GW_DOMAIN_NONLOCAL
-  b->native_shape = gw_native_shape(b->nargs, b->types, b->ret);
+  b->native_shape =
+      gw_native_shape(b->plan.count, b->plan.types, b->plan.result);
 #endif
 #if GW_ENTRY_LOCAL_REFERENCES
-  b->entry_local = gw_domain_borrowed();
+  b->entry_local = gw_domain_borrowed() && b->plan.count <= FB_INLINE_ARGS;
 #endif
   atomic_init(&b->active, 0);
   b->args[0] = b->args[1] = &ffi_type_pointer;
-  for (int j = 0; j < b->nargs; j++) {
-    b->args[j + 2] = jni_ffi_type(b->types[j]);
+  for (int j = 0; j < b->plan.count; j++) {
+    b->args[j + 2] = jni_ffi_type(b->plan.types[j]);
   }
 
-  if (ffi_prep_cif(&b->cif, FFI_DEFAULT_ABI, b->nargs + 2, jni_ffi_type(b->ret),
-                   b->args) != FFI_OK) {
+  if (ffi_prep_cif(&b->cif, FFI_DEFAULT_ABI, b->plan.count + 2,
+                   jni_ffi_type(b->plan.result), b->args) != FFI_OK) {
     return GW_BINDING_FFI;
   }
 
@@ -365,11 +363,13 @@ int fh_binding_retire(struct binding *b) {
 }
 
 static void binding_error(struct gw_loader_error *error, int status) {
-  int code = status == GW_BINDING_MEMORY     ? GW_E_CAPACITY
+  int code = (status == GW_BINDING_MEMORY || status == GW_BINDING_LIMIT)
+                 ? GW_E_CAPACITY
              : status == GW_BINDING_ARGUMENT ? GW_E_ARGUMENT
                                              : GW_E_BRIDGE;
   const char *text =
       status == GW_BINDING_MEMORY     ? "Cannot allocate native binding storage"
+      : status == GW_BINDING_LIMIT    ? "Guest JNI descriptor exceeds VM limits"
       : status == GW_BINDING_ARGUMENT ? "Invalid or oversized native descriptor"
                                       : "Cannot prepare native libffi closure";
   gw_loader_fail(error, code, text);
@@ -378,7 +378,7 @@ static void binding_error(struct gw_loader_error *error, int status) {
 struct binding *make_binding(uint64_t module, uintptr_t guest,
                              const struct fb_code_origin *origin,
                              const char *sig, struct gw_loader_error *error) {
-  if (!module || !guest || !sig || strnlen(sig, FB_SIG) >= FB_SIG) {
+  if (!module || !guest || !sig) {
     binding_error(error, GW_BINDING_ARGUMENT);
     return NULL;
   }
@@ -616,7 +616,7 @@ jint fh_unregister(struct host_context *c, jclass cls) {
    trampoline addresses, and one module owns the class registration. */
 static jint register_owned(struct host_context *c, jclass cls,
                            const JNINativeMethod *methods,
-                           const struct fb_code_origin *origins, jint n,
+                           struct gw_registration_batch *batch, jint n,
                            uint64_t owner) {
   enum fb_failure failure;
   uint64_t registration = own_registration(c->env, cls, owner, &failure);
@@ -628,18 +628,17 @@ static jint register_owned(struct host_context *c, jclass cls,
     return JNI_ERR;
   }
 
-  JNINativeMethod copy[64];
-  struct binding *fresh[64];
+  JNINativeMethod *copy = batch->methods;
+  struct binding **fresh = batch->bindings;
   int fresh_count = 0;
   pthread_mutex_lock(&bindings_lock);
   for (int i = 0; i < n; i++) {
     int created = 0, status = GW_BINDING_ARGUMENT;
     const char *sig = methods[i].signature;
     struct binding *b = NULL;
-    if (sig && methods[i].name && methods[i].name[0] && methods[i].fnPtr &&
-        strnlen(sig, FB_SIG) < FB_SIG) {
-      b = binding_get(owner, (uintptr_t)methods[i].fnPtr, &origins[i], sig,
-                      &created, &status);
+    if (sig && methods[i].name && methods[i].name[0] && methods[i].fnPtr) {
+      b = binding_get(owner, (uintptr_t)methods[i].fnPtr, &batch->origins[i],
+                      sig, &created, &status);
     }
     if (!b) {
       while (fresh_count) {
@@ -647,15 +646,18 @@ static jint register_owned(struct host_context *c, jclass cls,
       }
       pthread_mutex_unlock(&bindings_lock);
       finish_registration(c->env, registration, 0);
-      if (!(*c->env)->ExceptionCheck(c->env)) {
-        const char *name = status == GW_BINDING_MEMORY
-                               ? "java/lang/OutOfMemoryError"
-                           : status == GW_BINDING_ARGUMENT
-                               ? "java/lang/IllegalArgumentException"
-                               : "java/lang/UnsatisfiedLinkError";
-        jclass ex = (*c->env)->FindClass(c->env, name);
+      if (status == GW_BINDING_MEMORY) {
+        fh_throw(c->env, FB_FAILURE_MEMORY, "Cannot allocate native binding");
+      } else if (status == GW_BINDING_LIMIT) {
+        fh_throw(c->env, FB_FAILURE_ARGUMENT,
+                 "Guest JNI descriptor exceeds VM limits");
+      } else if (status == GW_BINDING_ARGUMENT) {
+        fh_throw(c->env, FB_FAILURE_ARGUMENT, "Invalid JNI native method");
+      } else if (!(*c->env)->ExceptionCheck(c->env)) {
+        jclass ex =
+            (*c->env)->FindClass(c->env, "java/lang/UnsatisfiedLinkError");
         if (ex) {
-          (*c->env)->ThrowNew(c->env, ex, "Cannot prepare native bindings");
+          (*c->env)->ThrowNew(c->env, ex, "Cannot prepare native binding");
           (*c->env)->DeleteLocalRef(c->env, ex);
         }
       }
@@ -686,7 +688,7 @@ static uint64_t registration_origins(struct host_context *c,
   uint64_t owner = c->module;
   for (int i = 0; i < n; i++) {
     struct fb_code_origin *origin = &origins[i];
-    jvalue args[FB_ARGS + 2] = {{.l = (jobject)origin}};
+    jvalue args[] = {{.l = (jobject)origin}};
     fh_command(c, FB_CODE_ORIGIN, (uintptr_t)methods[i].fnPtr, NULL, args);
     if (c->command_error || origin->retention == FB_CODE_UNKNOWN ||
         (origin->retention == FB_CODE_INDEPENDENT && !origin->module)) {
@@ -708,18 +710,31 @@ static uint64_t registration_origins(struct host_context *c,
 
 jint fh_register(struct host_context *c, jclass cls,
                  const JNINativeMethod *methods, jint n) {
-  if (n < 0 || n > 64 || !cls || (n && !methods)) {
+  if (!cls || (n && !methods)) {
     fh_throw(c->env, FB_FAILURE_ARGUMENT,
-             "RegisterNatives requires a class and 0..64 methods");
+             "RegisterNatives requires a class and method array");
+    return JNI_ERR;
+  }
+
+  struct gw_registration_batch batch;
+  int status = gw_registration_batch_allocate(n, calloc, &batch);
+  if (status == GW_REGISTRATION_BATCH_COUNT) {
+    fh_throw(c->env, FB_FAILURE_ARGUMENT,
+             "RegisterNatives count exceeds JVM class method limits");
+    return JNI_ERR;
+  }
+  if (status == GW_REGISTRATION_BATCH_MEMORY) {
+    fh_throw(c->env, FB_FAILURE_MEMORY, "Cannot allocate native registration");
     return JNI_ERR;
   }
   if (!n) {
     return JNI_OK;
   }
 
-  struct fb_code_origin origins[64] = {0};
+  struct fb_code_origin *origins = batch.origins;
   uint64_t owner = registration_origins(c, methods, n, origins);
   if (!owner || !gw_loader_scope_enter(owner)) {
+    free(origins);
     fh_throw(c->env, FB_FAILURE_STATE,
              "Native registration needs a live owner and retained code");
     return JNI_ERR; /* CLOSING/quarantined modules cannot publish VM entries. */
@@ -734,7 +749,7 @@ jint fh_register(struct host_context *c, jclass cls,
   }
   jint result = JNI_ERR;
   if (held == n) {
-    result = register_owned(c, cls, methods, origins, n, owner);
+    result = register_owned(c, cls, methods, &batch, n, owner);
   } else {
     fh_throw(c->env, FB_FAILURE_STATE, "Native code provider is retiring");
   }
@@ -744,5 +759,6 @@ jint fh_register(struct host_context *c, jclass cls,
     }
   }
   gw_loader_scope_leave(owner);
+  free(origins);
   return result;
 }

@@ -357,8 +357,8 @@ void fg_execute(struct fb_call *cmd) {
       JNIEnv *env = &fg_env;
       void *args[FB_ARGS + 2];
       if (cmd->op == FB_NATIVE) {
-        cmd->error =
-            lookup_native_plan(&native_plans, cmd->sig, &scratch, &plan);
+        cmd->error = lookup_native_layout(&native_plans, &cmd->native_plan,
+                                          &scratch, &plan);
         if (cmd->error) {
           GW_RPC_SCOPE_END(prepare);
           goto done;

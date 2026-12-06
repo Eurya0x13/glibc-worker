@@ -5,21 +5,19 @@
 #pragma GCC visibility push(hidden)
 
 /* Private C ABI for the Host store. The caller serializes all operations.
-   Objects and their embedded NUL-terminated signatures never move. prepare
-   initializes an unpublished object, copies its signature to the configured
-   offset and cleans up its own failure. retire destroys owned resources only
-   when no VM/caller can still enter its closure, leaving signature bytes
-   intact until the registry removes the index entry. */
+   The store owns stable objects and descriptors. prepare initializes an
+   unpublished object and may retain its descriptor until retire succeeds. */
 enum gw_binding_result {
   GW_BINDING_OK,
   GW_BINDING_MEMORY,
   GW_BINDING_ARGUMENT,
   GW_BINDING_FFI,
-  GW_BINDING_BUSY
+  GW_BINDING_BUSY,
+  GW_BINDING_LIMIT
 };
 
 struct gw_binding_callbacks {
-  size_t object_size, object_alignment, signature_offset, signature_capacity;
+  size_t object_size, object_alignment, signature_capacity;
   size_t initial_capacity;
   void *context;
   void *(*allocate)(void *, size_t, size_t);
@@ -34,9 +32,7 @@ struct gw_binding_target {
   uintptr_t address;
   uint64_t serial, provider;
 };
-/* Validate the callbacks — the signature window must fit inside each object —
-   and reserve initial_capacity slots; NULL reports invalid arguments or
-   memory. */
+/* Validate the callbacks and reserve initial_capacity stable slots. */
 struct gw_binding_store *gw_binding_store_create(
     const struct gw_binding_callbacks *);
 /* Addressable object count, occupied plus vacant. */

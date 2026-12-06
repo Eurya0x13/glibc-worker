@@ -37,7 +37,7 @@ struct entry_local_frame {
   unsigned callback_live;
   uint64_t callback_epochs[GW_ENTRY_CALLBACK_REFS];
   int callback_levels[GW_ENTRY_CALLBACK_REFS];
-  jobject references[FB_ARGS + 1 + GW_ENTRY_CALLBACK_REFS];
+  jobject references[FB_INLINE_ARGS + 1 + GW_ENTRY_CALLBACK_REFS];
 };
 
 #define GW_FIELD_CACHE_SLOTS 8
@@ -68,8 +68,8 @@ struct binding {
   uintptr_t guest;
   uint64_t module;
   struct fb_code_origin origin;
-  char sig[FB_SIG], types[FB_ARGS], ret;
-  int nargs;
+  const char *sig;
+  struct gw_jni_plan plan;
   uint32_t native_shape;
 #if GW_ENTRY_LOCAL_REFERENCES
   int entry_local;
@@ -110,7 +110,8 @@ void fh_drop_locals(struct host_context *, int);
 int fh_on_shutdown_owner(void);
 void sweep_ids(JNIEnv *, int);
 jclass fh_declaring_class(struct host_context *, jobject);
-const char *fh_describe(struct host_context *, jobject);
+jobject fh_add_reflected_method(struct host_context *, jmethodID, jobject,
+                                jclass);
 int fh_decode(struct host_context *, jobject, jobject, char, jvalue *);
 void fh_service(struct host_context *, struct fb_rpc *);
 void fh_service_direct(struct host_context *, struct fb_rpc *);

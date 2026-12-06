@@ -54,7 +54,7 @@ public final class BridgeTypes {
   /**
    * Builds the JNI member descriptor the native bridge parses: a field yields its type
    * descriptor, while methods and constructors yield "(params)return". Called from native code
-   * via fh_describe, so the grammar must stay in sync with sig_types.
+   * through the bridge's JNI descriptor parser.
    */
   public static String describeMember(Object member) {
     if (member instanceof java.lang.reflect.Field) {

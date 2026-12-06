@@ -13,6 +13,9 @@ extern int gw_domain_host_active(void);
 extern void gw_domain_abort_call(struct fb_call *, int);
 #endif
 
+_Static_assert(FB_SYMBOL_CAPACITY == GW_LOADER_SYMBOL_CAPACITY,
+               "Loader and JNI symbol fields must agree");
+
 /* Post one fb_call at the current nesting depth and block for its reply.
    Re-entrant by design: a native call may re-enter Java and issue deeper
    commands, each on its own stable call slot, growing on demand. While blocked
@@ -22,8 +25,8 @@ extern void gw_domain_abort_call(struct fb_call *, int);
    text (plus the typed Java error where the caller must observe one), leaving
    the rollback decision to the caller. */
 static jvalue run_command(struct host_context *c, int op, uintptr_t fn,
-                          const char *sig, const jvalue *args, size_t count,
-                          uint32_t shape) {
+                          const char *symbol, const struct gw_jni_plan *plan,
+                          const jvalue *args, size_t count, uint32_t shape) {
   jvalue zero = {0};
 
   c->command_error = 0;
@@ -36,11 +39,11 @@ static jvalue run_command(struct host_context *c, int op, uintptr_t fn,
     return zero;
   }
 
-  size_t signature_length = sig ? strnlen(sig, FB_SIG) : 0;
-  if (signature_length == FB_SIG) {
+  size_t symbol_length = symbol ? strnlen(symbol, FB_SYMBOL_CAPACITY) : 0;
+  if (symbol_length == FB_SYMBOL_CAPACITY) {
     snprintf(c->diagnostic, sizeof c->diagnostic,
-             "Command descriptor exceeds bridge capacity");
-    c->command_error = GW_E_ARGUMENT;
+             "Guest symbol exceeds bridge capacity");
+    c->command_error = GW_E_CAPACITY;
     fh_throw(c->env, FB_FAILURE_ARGUMENT, c->diagnostic);
     atomic_fetch_add(&gw_host_bridge->errors, 1);
     return zero;
@@ -88,15 +91,18 @@ static jvalue run_command(struct host_context *c, int op, uintptr_t fn,
   r->diagnostic[0] = 0;
   if (op == FB_NATIVE_TYPED) {
     r->native_shape = shape;
-  } else if (sig) {
-    memcpy(r->sig, sig, signature_length + 1);
+  } else if (plan) {
+    memcpy(&r->native_plan, plan,
+           offsetof(struct gw_jni_plan, types) + plan->count);
+  } else if (symbol) {
+    memcpy(r->sig, symbol, symbol_length + 1);
   } else {
     r->sig[0] = 0;
   }
   if (args) {
     memcpy(r->args, args, count * sizeof *args);
   } else {
-    memset(r->args, 0, sizeof r->args);
+    memset(r->args, 0, count * sizeof *r->args);
   }
 
   int seq = gw_rpc_next_sequence(atomic_load(&r->request));
@@ -216,13 +222,31 @@ static jvalue run_command(struct host_context *c, int op, uintptr_t fn,
 
 jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
                   jvalue *args) {
-  return run_command(c, op, fn, sig, args, FB_ARGS + 2, GW_NATIVE_FFI);
+  if (op == FB_NATIVE) {
+    struct gw_jni_plan plan;
+    int status = gw_jni_parse(sig, &plan);
+    if (status != GW_JNI_VALID) {
+      c->command_error =
+          status == GW_JNI_CAPACITY ? GW_E_CAPACITY : GW_E_ARGUMENT;
+      snprintf(c->diagnostic, sizeof c->diagnostic, "%s",
+               status == GW_JNI_CAPACITY
+                   ? "Guest JNI descriptor exceeds VM limits"
+                   : "Invalid Guest JNI descriptor");
+      fh_throw(c->env, FB_FAILURE_ARGUMENT, c->diagnostic);
+      atomic_fetch_add(&gw_host_bridge->errors, 1);
+      return (jvalue){0};
+    }
+
+    return run_command(c, op, fn, NULL, &plan, args, (size_t)plan.count + 1,
+                       GW_NATIVE_FFI);
+  }
+
+  return run_command(c, op, fn, sig, NULL, args, 1, GW_NATIVE_FFI);
 }
 
 jvalue fh_native_command(struct host_context *c, const struct binding *b,
                          const jvalue *args) {
-  const char *sig = b->native_shape == GW_NATIVE_FFI ? b->sig : NULL;
-  int op = sig ? FB_NATIVE : FB_NATIVE_TYPED;
-  return run_command(c, op, b->guest, sig, args, (size_t)b->nargs + 1,
-                     b->native_shape);
+  int op = b->native_shape == GW_NATIVE_FFI ? FB_NATIVE : FB_NATIVE_TYPED;
+  return run_command(c, op, b->guest, NULL, &b->plan, args,
+                     (size_t)b->plan.count + 1, b->native_shape);
 }

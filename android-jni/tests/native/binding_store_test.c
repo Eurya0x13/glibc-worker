@@ -348,8 +348,7 @@ static int retire(void *unused, void *object) {
 static const struct gw_binding_callbacks callbacks = {
     .object_size = sizeof(struct binding),
     .object_alignment = _Alignof(struct binding),
-    .signature_offset = offsetof(struct binding, sig),
-    .signature_capacity = FB_SIG,
+    .signature_capacity = GW_JNI_DESCRIPTOR_MAX + 1,
     .initial_capacity = GW_BINDING_INITIAL_CAPACITY,
     .allocate = allocate,
     .deallocate = deallocate,
@@ -493,23 +492,23 @@ static void store_failures(void) {
   closure_failure = -1;
   assert(!object && !created && !atomic_load(&counters.live_closures));
   get(store, 12, 1);
-  char longest[FB_SIG];
+  char longest[GW_JNI_DESCRIPTOR_MAX + 1];
   longest[0] = '(';
   longest[1] = 'L';
-  memset(longest + 2, 'x', FB_SIG - 6);
-  memcpy(longest + FB_SIG - 4, ";)J", 4);
+  memset(longest + 2, 'x', sizeof longest - 6);
+  memcpy(longest + sizeof longest - 4, ";)J", 4);
   void *other = NULL;
   assert(gw_binding_store_get(
              store, 12, &(struct gw_binding_target){.address = 1}, longest,
-             FB_SIG - 1, &other, &created) == GW_BINDING_OK);
+             sizeof longest - 1, &other, &created) == GW_BINDING_OK);
   assert(created && other != get(store, 12, 1));
   assert(!strcmp(((struct binding *)other)->sig, longest));
-  char too_long[FB_SIG + 1];
+  char too_long[GW_JNI_DESCRIPTOR_MAX + 2];
   memset(too_long, 'I', sizeof too_long - 1);
   too_long[sizeof too_long - 1] = 0;
   assert(gw_binding_store_get(
              store, 12, &(struct gw_binding_target){.address = 2}, too_long,
-             FB_SIG, &object, &created) == GW_BINDING_ARGUMENT);
+             sizeof too_long - 1, &object, &created) == GW_BINDING_LIMIT);
   assert(gw_binding_store_discard(store, 12,
                                   &(struct gw_binding_target){.address = 1},
                                   "(J)J", 4) == GW_BINDING_OK);
@@ -896,12 +895,13 @@ static void typed_native_shapes(void) {
 #include "typed_native.inc"
 #undef GW_TYPED_NATIVE
 
-  char types[FB_ARGS], ret;
-  int count;
-  assert(sig_types("(J[BI[BI)I", types, &count, &ret));
-  assert(gw_native_shape(count, types, ret) == GW_NATIVE_I_JLILI);
-  assert(sig_types("(IJDJI)J", types, &count, &ret));
-  assert(gw_native_shape(count, types, ret) == GW_NATIVE_FFI);
+  struct gw_jni_plan plan;
+  assert(gw_jni_parse("(J[BI[BI)I", &plan) == GW_JNI_VALID);
+  assert(plan.count == 5 && plan.result == 'I' &&
+         !memcmp(plan.types, "JLILI", plan.count));
+  assert(gw_jni_parse("(IJDJI)J", &plan) == GW_JNI_VALID);
+  assert(plan.count == 5 && plan.result == 'J' &&
+         !memcmp(plan.types, "IJDJI", plan.count));
 
   struct fb_call call = {
       .function = (uintptr_t)typed_arrays,
@@ -916,6 +916,25 @@ static void typed_native_shapes(void) {
   assert(gw_invoke_typed_native(&call, &env) && call.result.i == -59);
   call.native_shape = UINT32_MAX;
   assert(!gw_invoke_typed_native(&call, &env));
+}
+
+static void descriptor_slot_limits(void) {
+  struct gw_jni_plan plan;
+  char signature[GW_JNI_MAX_ARGS + 6];
+  signature[0] = '(';
+  memset(signature + 1, '[', GW_JNI_MAX_ARGS + 1);
+  memcpy(signature + GW_JNI_MAX_ARGS + 2, "I)I", 4);
+  assert(gw_jni_parse(signature, &plan) == GW_JNI_CAPACITY);
+  memcpy(signature + GW_JNI_MAX_ARGS + 1, "I)I", 4);
+  assert(gw_jni_parse(signature, &plan) == GW_JNI_VALID);
+  assert(plan.count == 1 && plan.types[0] == 'L');
+
+  memset(signature + 1, 'I', GW_JNI_MAX_ARGS - 1);
+  memcpy(signature + GW_JNI_MAX_ARGS, "J)V", 4);
+  assert(gw_jni_parse(signature, &plan) == GW_JNI_CAPACITY);
+  signature[GW_JNI_MAX_ARGS] = 'I';
+  assert(gw_jni_parse(signature, &plan) == GW_JNI_VALID);
+  assert(plan.count == GW_JNI_MAX_ARGS && plan.result == 'V');
 }
 
 static void guest_plans(void) {
@@ -934,33 +953,27 @@ static void guest_plans(void) {
   assert(first != &scratch);
   assert(lookup_native_plan(&plans, "invalid", &scratch, &plan) == 4);
 
-  /* These descriptors differ outside the sampled characters of the hash.
-     Fill both home slots, then reuse the displaced CIF and its neighbors. */
-  static struct native_plan_cache collisions;
-  struct native_plan *second;
-  assert(!lookup_native_plan(&collisions, "(Lfoo;)D", &scratch, &plan));
+  /* Class names do not affect the JNI calling convention. */
+  static struct native_plan_cache layout_cache;
+  assert(!lookup_native_plan(&layout_cache, "(Lfoo;)D", &scratch, &plan));
   assert(plan != &scratch);
-  assert(!lookup_native_plan(&collisions, "(Lboo;)D", &scratch, &second));
-  assert(second != plan && second != &scratch);
-  assert(!lookup_native_plan(&collisions, "(Lzoo;)D", &scratch, &plan));
-  assert(plan != &scratch && plan != second &&
-         plan->cif.rtype == &ffi_type_double);
-  struct native_plan *third = plan;
-  assert(!lookup_native_plan(&collisions, "(Lzoo;)D", &scratch, &plan));
-  assert(plan == third);
-  assert(!lookup_native_plan(&collisions, "(Lboo;)D", &scratch, &plan));
-  assert(plan == second);
+  struct native_plan *normalized = plan;
+  assert(!lookup_native_plan(&layout_cache, "([I)D", &scratch, &plan));
+  assert(plan == normalized);
 
-  /* More descriptors than buckets forces private plans. All successful
-     calls, including collisions, must keep the original CIF and types live. */
+  /* Distinct layouts fill the bounded cache and fall back to private CIFs. */
+  static const char primitives[] = "ZBCSIJFD";
   unsigned private_plans = 0;
   for (unsigned i = 0; i < FG_PLAN_BUCKETS * FG_PLAN_WAYS + 1; i++) {
-    char signature[64];
-    snprintf(signature, sizeof signature, "(Lfixture/Class%u;D)F", i);
+    char signature[] = {'(',
+                        primitives[i & 7],
+                        primitives[(i >> 3) & 7],
+                        i >= 64 ? 'I' : 'J',
+                        ')',
+                        'F',
+                        0};
     assert(!lookup_native_plan(&plans, signature, &scratch, &plan));
-    assert(plan->cif.nargs == 4 && plan->cif.rtype == &ffi_type_float);
-    assert(plan->types[2] == &ffi_type_pointer &&
-           plan->types[3] == &ffi_type_double);
+    assert(plan->cif.nargs == 5 && plan->cif.rtype == &ffi_type_float);
     private_plans += plan == &scratch;
   }
   assert(private_plans && !lookup_native_plan(&plans, "(J)J", &scratch, &plan));
@@ -971,6 +984,7 @@ int main(void) {
   native_argument_paths();
   guest_plan_descriptors();
   typed_native_shapes();
+  descriptor_slot_limits();
   guest_plans();
   assert(!gw_binding_store_create(NULL));
 

@@ -8,7 +8,8 @@
 /* Diagnostic message capacity; longer text is truncated to fit. */
 #define GW_LOADER_DIAGNOSTIC 512
 /* Symbol and binding-descriptor buffer capacity including NUL. */
-#define GW_LOADER_SIGNATURE 256
+#define GW_LOADER_SYMBOL_CAPACITY 256
+#define GW_LOADER_SIGNATURE GW_LOADER_SYMBOL_CAPACITY
 
 /* PASS alone permits the caller to use its original platform loader. */
 enum gw_loader_status {

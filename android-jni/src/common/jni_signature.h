@@ -1,72 +1,7 @@
 #ifndef JNI_SIGNATURE_H
 #define JNI_SIGNATURE_H
 #include <ffi.h>
-#include <string.h>
 #include "full_protocol.h"
-
-/* Read one complete field type (JVMS 4.3.2). All arrays and objects are
-   pointers for libffi, but their descriptors still need a valid element
-   type or a nonempty internal class name. */
-static inline const char *sig_field(const char *s, char *type) {
-  const char *start = s;
-  while (*s == '[') {
-    s++;
-  }
-
-  if (*s == 'L') {
-    do {
-      const char *component = ++s;
-      s += strcspn(s, ";./[");
-      if (s == component) {
-        return NULL;
-      }
-    } while (*s == '/');
-    if (*s != ';') {
-      return NULL;
-    }
-    *type = 'L';
-  } else {
-    if (!*s || !strchr("ZBCSIJFD", *s)) {
-      return NULL;
-    }
-    *type = s == start ? *s : 'L';
-  }
-  return s + 1;
-}
-
-/* Consume the entire method descriptor before publishing the argument count
-   and return type. Void is valid only as the complete return descriptor. */
-static inline int sig_types(const char *s, char *types, int *count, char *ret) {
-  if (!s || *s++ != '(') {
-    return 0;
-  }
-
-  int n = 0;
-  while (*s != ')') {
-    if (n == FB_ARGS) {
-      return 0;
-    }
-    s = sig_field(s, &types[n++]);
-    if (!s) {
-      return 0;
-    }
-  }
-  s++;
-
-  char result = 'V';
-  if (*s == 'V') {
-    s++;
-  } else {
-    s = sig_field(s, &result);
-  }
-  if (!s || *s) {
-    return 0;
-  }
-
-  *count = n;
-  *ret = result;
-  return 1;
-}
 
 /* Descriptor char -> libffi type. Every reference form (objects and arrays)
    marshals as the platform pointer. */

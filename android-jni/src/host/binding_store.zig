@@ -8,6 +8,7 @@ const ok = 0;
 const memory_error = 1;
 const argument_error = 2;
 const busy = 4;
+const limit = 5;
 
 pub const panic = std.debug.FullPanic(struct {
     fn call(message: []const u8, address: ?usize) noreturn {
@@ -20,7 +21,6 @@ pub const panic = std.debug.FullPanic(struct {
 const Callbacks = extern struct {
     object_size: usize,
     object_alignment: usize,
-    signature_offset: usize,
     signature_capacity: usize,
     initial_capacity: usize,
     context: ?*anyopaque,
@@ -51,6 +51,7 @@ const Chunk = struct {
     occupied: u64 = 0,
     targets: [block_slots]Target = @splat(.{ .address = 0, .serial = 0, .provider = 0 }),
     position: [block_slots]usize = @splat(0),
+    signatures: [block_slots]?[:0]u8 = @splat(null),
 };
 const Location = struct { chunk: *Chunk, index: u6 };
 const Index = std.HashMapUnmanaged(Key, Location, KeyContext, 80);
@@ -73,6 +74,9 @@ const Module = struct {
     fn insert(self: *Module, store: *Store, module: u64, key: Key, status: *c_int) !Location {
         try self.index.ensureUnusedCapacity(store.allocator(), 1);
         try self.slots.ensureUnusedCapacity(store.allocator(), 1);
+        const allocator = store.allocator();
+        const signature = try allocator.dupeZ(u8, key.signature);
+        errdefer allocator.free(signature);
         const slot = try store.vacant();
         const object = store.object(slot);
         @memset(object, 0);
@@ -81,14 +85,15 @@ const Module = struct {
             object.ptr,
             module,
             key.target.address,
-            @ptrCast(key.signature.ptr),
+            signature.ptr,
         );
         if (status.* != ok) return error.PrepareFailed;
 
-        // The C object owns the descriptor; both it and the CIF remain in place.
-        const stable_key = Key{ .target = key.target, .signature = store.signature(slot, key.signature.len) };
+        // The descriptor and CIF stay live until this slot retires.
+        const stable_key = Key{ .target = key.target, .signature = signature };
         self.index.putAssumeCapacityNoClobber(stable_key, slot);
         slot.chunk.targets[slot.index] = key.target;
+        slot.chunk.signatures[slot.index] = signature;
         slot.chunk.position[slot.index] = self.slots.items.len;
         self.slots.appendAssumeCapacity(slot);
         slot.chunk.occupied |= @as(u64, 1) << slot.index;
@@ -96,10 +101,14 @@ const Module = struct {
         return slot;
     }
 
-    fn erase(self: *Module, store: *Store, slot: Location, length: usize) c_int {
+    fn erase(self: *Module, store: *Store, slot: Location) c_int {
         if (store.callbacks.retire.?(store.callbacks.context, store.object(slot).ptr) == 0) return busy;
-        const key = Key{ .target = slot.chunk.targets[slot.index], .signature = store.signature(slot, length) };
-        std.debug.assert(self.index.remove(key));
+        const signature = slot.chunk.signatures[slot.index].?;
+        const key = Key{ .target = slot.chunk.targets[slot.index], .signature = signature };
+        const removed = self.index.remove(key);
+        std.debug.assert(removed);
+        store.allocator().free(signature);
+        slot.chunk.signatures[slot.index] = null;
         if (slot.chunk.occupied == std.math.maxInt(u64)) store.available.appendAssumeCapacity(slot.chunk);
         const position = slot.chunk.position[slot.index];
         _ = self.slots.swapRemove(position);
@@ -167,11 +176,6 @@ const Store = struct {
         return (slot.chunk.storage + @as(usize, slot.index) * size)[0..size];
     }
 
-    fn signature(self: *Store, slot: Location, length: usize) []const u8 {
-        const offset = self.callbacks.signature_offset;
-        return self.object(slot)[offset..][0..length];
-    }
-
     fn moduleFor(self: *Store, id: u64) !*Module {
         if (self.modules.get(id)) |module| return module;
         const allocator_ = self.allocator();
@@ -184,7 +188,8 @@ const Store = struct {
 
     fn dropEmpty(self: *Store, id: u64, module: *Module) void {
         if (module.index.count() != 0) return;
-        std.debug.assert(self.modules.remove(id));
+        const removed = self.modules.remove(id);
+        std.debug.assert(removed);
         module.deinit(self);
     }
 };
@@ -204,8 +209,7 @@ fn create(callbacks: ?*const Callbacks) callconv(.c) ?*Store {
     const c = (callbacks orelse return null).*;
     if (c.allocate == null or c.deallocate == null or c.prepare == null or c.retire == null or
         c.object_size == 0 or !std.math.isPowerOfTwo(c.object_alignment) or
-        c.object_size % c.object_alignment != 0 or c.signature_capacity < 2 or
-        c.signature_offset > c.object_size or c.signature_capacity > c.object_size - c.signature_offset)
+        c.object_size % c.object_alignment != 0 or c.signature_capacity < 2)
         return null;
     const memory = c.allocate.?(c.context, @sizeOf(Store), @alignOf(Store)) orelse return null;
     const store: *Store = @ptrCast(@alignCast(memory));
@@ -225,7 +229,8 @@ fn get(store_: ?*Store, module_id: u64, target: *const Target, text: [*:0]const 
     object_.* = null;
     created.* = 0;
     const store = store_ orelse return argument_error;
-    if (module_id == 0 or target.address == 0 or length == 0 or length >= store.callbacks.signature_capacity or
+    if (length >= store.callbacks.signature_capacity) return limit;
+    if (module_id == 0 or target.address == 0 or length == 0 or
         text[length] != 0 or std.mem.findScalar(u8, text[0..length], 0) != null)
         return argument_error;
     const module = store.moduleFor(module_id) catch return memory_error;
@@ -253,7 +258,7 @@ fn discard(store_: ?*Store, module_id: u64, target: *const Target, text: [*:0]co
     if (module.publication == .withdrawn) return busy;
 
     const slot = module.index.get(.{ .target = target.*, .signature = text[0..length] }) orelse return argument_error;
-    const result = module.erase(store, slot, length);
+    const result = module.erase(store, slot);
     store.dropEmpty(module_id, module);
     return result;
 }
@@ -268,9 +273,7 @@ fn release(store_: ?*Store, module_id: u64) callconv(.c) c_int {
     while (remaining != 0) {
         remaining -= 1;
         const slot = module.slots.items[remaining];
-        const signature = store.object(slot)[store.callbacks.signature_offset..][0..store.callbacks.signature_capacity];
-        const length = std.mem.findScalar(u8, signature, 0) orelse unreachable;
-        if (module.erase(store, slot, length) != ok) result = busy;
+        if (module.erase(store, slot) != ok) result = busy;
     }
     store.dropEmpty(module_id, module);
     return result;

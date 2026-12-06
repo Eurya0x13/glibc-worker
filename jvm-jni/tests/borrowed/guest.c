@@ -255,6 +255,33 @@ static jint JNICALL registered(JNIEnv *env, jclass cls, jstring value) {
   return (*env)->GetStringLength(env, value);
 }
 
+static const char wide_descriptor[] =
+    "(IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIDLjava/lang/Object;)I";
+
+static jint JNICALL wide(JNIEnv *env, jclass cls, jint a0, jint a1, jint a2,
+                         jint a3, jint a4, jint a5, jint a6, jint a7, jint a8,
+                         jint a9, jint a10, jint a11, jint a12, jint a13,
+                         jint a14, jint a15, jint a16, jint a17, jint a18,
+                         jint a19, jint a20, jint a21, jint a22, jint a23,
+                         jint a24, jint a25, jint a26, jint a27, jint a28,
+                         jint a29, jint a30, jint a31, jint a32, jdouble weight,
+                         jobject last) {
+  jmethodID callback =
+      (*env)->GetStaticMethodID(env, cls, "wideCallback", wide_descriptor);
+  if (!callback) {
+    return JNI_ERR;
+  }
+
+  jvalue args[] = {
+      {.i = a0},  {.i = a1},  {.i = a2},  {.i = a3},     {.i = a4},  {.i = a5},
+      {.i = a6},  {.i = a7},  {.i = a8},  {.i = a9},     {.i = a10}, {.i = a11},
+      {.i = a12}, {.i = a13}, {.i = a14}, {.i = a15},    {.i = a16}, {.i = a17},
+      {.i = a18}, {.i = a19}, {.i = a20}, {.i = a21},    {.i = a22}, {.i = a23},
+      {.i = a24}, {.i = a25}, {.i = a26}, {.i = a27},    {.i = a28}, {.i = a29},
+      {.i = a30}, {.i = a31}, {.i = a32}, {.d = weight}, {.l = last}};
+  return (*env)->CallStaticIntMethodA(env, cls, callback, args);
+}
+
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
   (void)reserved;
   JNIEnv *env = NULL;
@@ -266,8 +293,11 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
   if (!methods) {
     return JNI_ERR;
   }
-  JNINativeMethod native = {"registered", "(Ljava/lang/String;)I", registered};
-  if ((*env)->RegisterNatives(env, methods, &native, 1) != JNI_OK) {
+  JNINativeMethod natives[] = {
+      {"registered", "(Ljava/lang/String;)I", registered},
+      {"wide", (char *)wide_descriptor, wide},
+  };
+  if ((*env)->RegisterNatives(env, methods, natives, 2) != JNI_OK) {
     return JNI_ERR;
   }
 

@@ -485,9 +485,9 @@ static void references(void) {
     assert(fh_id(&contexts[i], field, H_FIELD) == (void *)(uintptr_t)17);
     assert(!fh_id(&contexts[i], field, H_METHOD));
   }
-  char too_long[FB_SIG + 1];
-  memset(too_long, 'I', FB_SIG);
-  too_long[FB_SIG] = 0;
+  char too_long[GW_JNI_DESCRIPTOR_MAX + 2];
+  memset(too_long, 'I', sizeof too_long - 1);
+  too_long[sizeof too_long - 1] = 0;
   assert(!fh_add_id(&contexts[0], (void *)(uintptr_t)18, H_METHOD, too_long,
                     (jclass)&a));
   assert(weak_count == 3);
@@ -624,20 +624,28 @@ static void decode_references(void) {
 
 static void reflection_boundaries(void) {
   struct host_context c = {.env = &env};
-  char text[FB_SIG + 1];
-  memset(text, 'I', sizeof text);
-  text[FB_SIG - 1] = 0;
+  struct vm_class owner = {1};
+  char text[GW_JNI_DESCRIPTOR_MAX + 2];
+  size_t length = GW_JNI_DESCRIPTOR_MAX;
+  text[0] = '(';
+  text[1] = 'L';
+  memset(text + 2, 'I', length - 5);
+  memcpy(text + length - 3, ";)I", 4);
   reflection_signature = text;
 
-  const char *value = fh_describe(&c, (jobject)(uintptr_t)1);
-  assert(strlen(value) == FB_SIG - 1 && !pending_exception &&
-         string_releases == 1);
+  jobject value = fh_add_reflected_method(
+      &c, (jmethodID)(uintptr_t)1, (jobject)(uintptr_t)1, (jclass)&owner);
+  assert(value && !pending_exception && string_releases == 1);
+  jvalue args[] = {{.l = NULL}}, decoded[FB_ARGS];
+  assert(fh_decode(&c, value, (jobject)args, 'A', decoded) && !decoded[0].l);
 
-  text[FB_SIG - 1] = 'I';
-  text[FB_SIG] = 0;
-  value = fh_describe(&c, (jobject)(uintptr_t)1);
-  assert(!value[0] && pending_exception && string_releases == 2);
+  text[length - 3] = 'I';
+  memcpy(text + length - 2, ";)I", 4);
+  value = fh_add_reflected_method(&c, (jmethodID)(uintptr_t)2,
+                                  (jobject)(uintptr_t)1, (jclass)&owner);
+  assert(!value && pending_exception && string_releases == 2);
   pending_exception = 0;
+  sweep_ids(&env, 1);
 }
 
 int main(void) {

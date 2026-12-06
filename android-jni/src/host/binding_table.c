@@ -4,8 +4,8 @@
 #include "resource_limits.h"
 
 /* C face of the Zig binding registry: the Host supplies the allocator and the
-   libffi lifecycle; the registry owns the stable storage, the embedded
-   signatures and the (module, code provenance, descriptor) index. Every entry
+   libffi lifecycle; the registry owns the stable storage, the owned
+   descriptors and the (module, code provenance, descriptor) index. Every entry
    point expects bindings_lock (see binding_table.h). */
 static struct gw_binding_store *store;
 
@@ -64,8 +64,7 @@ struct binding *binding_get(uint64_t module, uintptr_t guest,
     const struct gw_binding_callbacks callbacks = {
         .object_size = sizeof(struct binding),
         .object_alignment = _Alignof(struct binding),
-        .signature_offset = offsetof(struct binding, sig),
-        .signature_capacity = FB_SIG,
+        .signature_capacity = GW_JNI_DESCRIPTOR_MAX + 1,
         .initial_capacity = GW_BINDING_INITIAL_CAPACITY,
         .allocate = allocate,
         .deallocate = deallocate,
@@ -84,7 +83,8 @@ struct binding *binding_get(uint64_t module, uintptr_t guest,
   void *object = NULL;
   struct gw_binding_target target = target_for(guest, origin);
   *status = gw_binding_store_get(store, module, &target, sig,
-                                 strnlen(sig, FB_SIG), &object, created);
+                                 strnlen(sig, GW_JNI_DESCRIPTOR_MAX + 1),
+                                 &object, created);
   if (*created) {
     ((struct binding *)object)->origin = *origin;
   }

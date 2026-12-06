@@ -89,7 +89,37 @@ fn unbind(env: *anyopaque, token: u64, weak: *anyopaque, strong: ?*anyopaque, op
     return if (safe) 0 else -1;
 }
 
+const max_methods = @import("jni_layout").max_registration;
+const Origin = extern struct { module: u64, serial: u64, retention: c_int };
+const Method = extern struct { name: ?*anyopaque, signature: ?*anyopaque, entry: ?*anyopaque };
+const Batch = extern struct {
+    origins: ?[*]Origin = null,
+    methods: ?[*]Method = null,
+    bindings: ?[*]?*anyopaque = null,
+};
+
+fn allocateBatch(count: c_int, alloc: *const fn (usize, usize) callconv(.c) ?*anyopaque, batch: *Batch) callconv(.c) c_int {
+    batch.* = .{};
+    if (count < 0 or count > max_methods) return 2;
+    if (count == 0) return 0;
+
+    const length: usize = @intCast(count);
+    const element_size = @sizeOf(Origin) + @sizeOf(Method) + @sizeOf(?*anyopaque);
+    const memory: [*]u8 = @ptrCast(alloc(length, element_size) orelse return 1);
+    const methods = memory + @sizeOf(Origin) * length;
+    const bindings = methods + @sizeOf(Method) * length;
+    batch.* = .{
+        .origins = @ptrCast(@alignCast(memory)),
+        .methods = @ptrCast(@alignCast(methods)),
+        .bindings = @ptrCast(@alignCast(bindings)),
+    };
+    return 0;
+}
+
 comptime {
+    if (@sizeOf(Origin) != 24 or @sizeOf(Method) != 24 or @sizeOf(?*anyopaque) != 8)
+        @compileError("JNI registration workspace ABI");
+    @export(&allocateBatch, .{ .name = "gw_registration_batch_allocate", .visibility = .hidden });
     @export(&find, .{ .name = "gw_registration_find", .visibility = .hidden });
     @export(&insert, .{ .name = "gw_registration_insert", .visibility = .hidden });
     @export(&update, .{ .name = "gw_registration_update", .visibility = .hidden });

@@ -44,6 +44,7 @@ JNIEXPORT void conformance_observe_destructor(_Atomic int *p) {
     }                              \
   } while (0)
 #include "fixture_generated.inc"
+#include "handoff_capacity.inc"
 #if GW_TEST_BINDING_CAPACITY
 #include "failure_fixture.inc"
 #include "binding_capacity_generated.inc"
@@ -614,6 +615,9 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *v, void *reserved) {
   }
   if ((*e)->RegisterNatives(e, cls, methods,
                             sizeof methods / sizeof methods[0])) {
+    return JNI_ERR;
+  }
+  if (register_handoff_capacity(e) != JNI_OK) {
     return JNI_ERR;
   }
 #if GW_TEST_BINDING_CAPACITY

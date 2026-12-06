@@ -1,3 +1,4 @@
+import conformance.HandoffCapacity;
 import conformance.Module;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -52,6 +53,7 @@ public final class DomainConformance {
         throw new AssertionError("JNI group " + group + " failed at " + result);
       }
     }
+    HandoffCapacity.verify();
     require(Module.mixed(0x123456789L, 2.5, "abc") == 0x123456789L + 253);
     AtomicReference<Throwable> failure = new AtomicReference<>();
     Object monitor = new Object();

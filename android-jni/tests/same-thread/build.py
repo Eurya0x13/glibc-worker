@@ -50,6 +50,11 @@ subprocess.run(
     ],
     check=True,
 )
+capacity_generator = source / "gen-capacity.py"
+subprocess.run(
+    ["python3", str(capacity_generator), "--output", str(out / "conformance")],
+    check=True,
+)
 jni = out / "jni"
 jni.mkdir(exist_ok=True)
 shutil.copyfile(
@@ -452,6 +457,8 @@ files = [
     jvm / "vm-start.h",
     project / "tests/native/guest_conformance.c",
     out / "conformance/fixture_generated.inc",
+    out / "conformance/handoff_capacity.inc",
+    capacity_generator,
     *java,
     *sorted((project / "src/common").glob("*.h")),
     project / "src/common/typed_native.inc",

@@ -1,6 +1,7 @@
 #include "loader_backend_internal.h"
 #include "dlopen_backend.h"
 #include "jni_capabilities.h"
+#include "jni_layout.h"
 #include <stdio.h>
 #include <string.h>
 #ifdef GW_DOMAIN_JNI
@@ -213,62 +214,6 @@ uint64_t gw_loader_last_handle(void) {
   return gw_dlopen_last_handle();
 }
 
-/* A full descriptor is required: short JNI export names do not encode types. */
-static int type(const char **cursor, int allow_void) {
-  const char *s = *cursor;
-  if (*s == 'V' && allow_void) {
-    *cursor = s + 1;
-    return 1;
-  }
-
-  if (*s && strchr("ZBCSIJFD", *s)) {
-    *cursor = s + 1;
-    return 1;
-  }
-
-  if (*s == '[') {
-    do {
-      s++;
-    } while (*s == '[');
-    if (!type(&s, 0)) {
-      return 0;
-    }
-    *cursor = s;
-    return 1;
-  }
-
-  if (*s == 'L') {
-    const char *start = ++s;
-    while (*s && *s != ';') {
-      if (*s == '.' || *s == '[') {
-        return 0;
-      }
-      s++;
-    }
-    if (s == start || *s != ';') {
-      return 0;
-    }
-    *cursor = s + 1;
-    return 1;
-  }
-  return 0;
-}
-
-static int valid_descriptor(const char *s) {
-  if (!s || strlen(s) >= GW_LOADER_SIGNATURE || *s++ != '(') {
-    return 0;
-  }
-
-  int count = 0;
-  while (*s && *s != ')') {
-    if (++count > FB_ARGS || !type(&s, 0)) {
-      return 0;
-    }
-  }
-
-  return *s++ == ')' && type(&s, 1) && !*s;
-}
-
 static const struct gw_dlopen_api_v1 *base_api(void) {
   return gw_dlopen_query(GW_DLOPEN_ABI_V1, sizeof(struct gw_dlopen_api_v1));
 }
@@ -297,9 +242,17 @@ static int find_entry(JNIEnv *env, uint64_t id, const char *symbol,
   if (entry) {
     *entry = NULL;
   }
-  if (base_api()->owns_handle(id) && (!env || !valid_descriptor(descriptor))) {
-    return gw_loader_fail(error, GW_E_ARGUMENT,
-                          "Explicit, valid JNI method descriptor required");
+  if (base_api()->owns_handle(id)) {
+    struct gw_jni_plan plan;
+    int status = env ? gw_jni_parse(descriptor, &plan) : GW_JNI_INVALID;
+    if (status == GW_JNI_CAPACITY) {
+      return gw_loader_fail(error, GW_E_CAPACITY,
+                            "Guest JNI descriptor exceeds VM limits");
+    }
+    if (status != GW_JNI_VALID) {
+      return gw_loader_fail(error, GW_E_ARGUMENT,
+                            "Explicit, valid JNI method descriptor required");
+    }
   }
 
   return base_api()->find(env, id, symbol, descriptor, entry, error);

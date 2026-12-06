@@ -234,10 +234,8 @@ for i, (ret, name, ts) in enumerate(api):
                         "  if(!owner)break;",
                         "  jobject cached=fh_cached_id(c,(void*)value,H_METHOD,NULL,owner);",
                         "  if(cached){id_token_result(call,cached,NULL,owner);break;}",
-                        "  char sig[FB_SIG];",
-                        '  snprintf(sig,sizeof sig,"%s",fh_describe(c,rpc_arg0));',
-                        "  if((*env)->ExceptionCheck(env)){discard_local(c,NULL,owner);break;}",
-                        "  id_result(call,(void*)value,H_METHOD,sig,NULL,owner);",
+                        "  jobject token=fh_add_reflected_method(c,value,rpc_arg0,owner);",
+                        "  id_token_result(call,token,NULL,owner);",
                     ]
                 )
             else:

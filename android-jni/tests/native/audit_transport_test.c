@@ -450,15 +450,31 @@ static void scenario(unsigned test) {
     assert(!released && !swept && gw_dlopen_is_quarantined());
     assert(rollback_attempts == (test == 7 ? 1 : 0));
   } else if (test == 9) {
-    char long_sig[FB_SIG + 1];
-    memset(long_sig, 'I', FB_SIG);
-    long_sig[FB_SIG] = 0;
+    char long_sig[FB_SYMBOL_CAPACITY + 1];
+    memset(long_sig, 'I', FB_SYMBOL_CAPACITY);
+    long_sig[FB_SYMBOL_CAPACITY] = 0;
     struct fb_call *slot = &bridge.ctx[0].call[0];
 
     fh_command(&context, FB_NATIVE, 0, long_sig, NULL);
     assert(context.command_error == GW_E_ARGUMENT &&
            !strcmp(exception_type, "java/lang/IllegalArgumentException"));
     assert(!atomic_load(&slot->request) && !operation_count && !context.depth);
+
+    pending = 0;
+    fh_command(&context, FB_LOOKUP, 0, long_sig, NULL);
+    assert(context.command_error == GW_E_CAPACITY &&
+           !strcmp(exception_type, "java/lang/IllegalArgumentException"));
+    assert(!atomic_load(&slot->request) && !operation_count);
+
+    char wide[GW_JNI_MAX_ARGS + 5];
+    wide[0] = '(';
+    memset(wide + 1, 'I', GW_JNI_MAX_ARGS + 1);
+    memcpy(wide + GW_JNI_MAX_ARGS + 2, ")I", 3);
+    pending = 0;
+    fh_command(&context, FB_NATIVE, 0, wide, NULL);
+    assert(context.command_error == GW_E_CAPACITY &&
+           !strcmp(exception_type, "java/lang/IllegalArgumentException"));
+    assert(!atomic_load(&slot->request) && !operation_count);
 
     pending = 0;
     context.depth = FB_DEPTH;

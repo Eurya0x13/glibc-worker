@@ -101,7 +101,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
   Host helper's thread identity, callback semantics, and wait costs
   separately. Identify the ELF executor from its origin and route
   GNU owner operations consistently.
-- [ ] **10. Unify signature and protocol capacity handling.** Separate
+- [x] **10. Unify signature and protocol capacity handling.** Separate
   symbol names from method descriptors and reuse parsed plans. Address
   the current limits of 32 arguments, a 256-byte descriptor field, and
   64 methods per registration. Report capacity boundaries explicitly
