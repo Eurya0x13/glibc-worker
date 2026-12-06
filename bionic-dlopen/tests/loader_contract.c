@@ -13,14 +13,26 @@ static const struct gw_dlopen_api_v1 *api;
 static int resolves, opens, closes, fail_next;
 static uint64_t failed_id;
 
+static void temp_path(char *path, size_t capacity, const char *stem) {
+  const char *temp = getenv("TMPDIR");
+  int length =
+      snprintf(path, capacity, "%s/%s", temp && temp[0] ? temp : ".", stem);
+  assert(length > 0 && (size_t)length < capacity);
+}
+
 static void *probe_initialization(void *context) {
   uint64_t id = *(uint64_t *)context;
   struct gw_loader_error error;
   void *entry = (void *)(uintptr_t)1;
 
   assert(!gw_dlopen_enter(id) && !gw_dlopen_scope_enter(id));
+  assert(!gw_dlopen_scope_leave(id));
+  gw_dlopen_leave(id);
   assert(api->find(NULL, id, "answer", NULL, &entry, &error) == GW_ERROR &&
          error.code == GW_E_HANDLE && !entry);
+  assert(api->close(NULL, id, &error) == GW_ERROR &&
+         error.code == GW_E_HANDLE &&
+         api->module_state(id) == GW_MODULE_LOADING);
   assert(gw_dlopen_begin_load_rollback(id, &error) == GW_ERROR &&
          error.code == GW_E_HANDLE);
   return NULL;
@@ -102,9 +114,10 @@ static uint64_t current_module(void *context) {
 
 static void module_capacity(void) {
   _Static_assert(FB_MODULES == 64, "reviewed module capacity");
-  char directory[] = "/tmp/gw-module-capacity-XXXXXX";
+  char directory[256];
+  temp_path(directory, sizeof directory, "gw-module-capacity-XXXXXX");
   assert(mkdtemp(directory));
-  char paths[FB_MODULES + 1][128];
+  char paths[FB_MODULES + 1][sizeof directory + 16];
   struct gw_dlopen_library libraries[FB_MODULES], extra;
   struct gw_loader_error error;
 
@@ -192,7 +205,8 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  char path[] = "/tmp/gw-loader-contract-XXXXXX";
+  char path[256];
+  temp_path(path, sizeof path, "gw-loader-contract-XXXXXX");
   int fd = mkstemp(path);
   assert(fd >= 0);
   close(fd);

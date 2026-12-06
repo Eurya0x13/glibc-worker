@@ -32,6 +32,7 @@ subprocess.run(
         str(work / "elf_route.o"),
         "--metadata-abi",
         ABI,
+        "--classifier-only",
     ],
     check=True,
 )

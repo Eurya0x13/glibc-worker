@@ -1,4 +1,4 @@
-"""Build the production ELF classifier object for standalone fixtures."""
+"""Build the production loader object for standalone fixtures."""
 
 import argparse
 from pathlib import Path
@@ -16,6 +16,7 @@ def main():
     parser.add_argument("object", type=Path)
     parser.add_argument("--target", default="native")
     parser.add_argument("--metadata-abi", choices=MACHINES)
+    parser.add_argument("--classifier-only", action="store_true")
     args = parser.parse_args()
     output = args.object.resolve()
     prefix = output.parent / "elf-route-build"
@@ -36,6 +37,8 @@ def main():
     ]
     if args.metadata_abi:
         command.append(f"-Dmetadata-machine={MACHINES[args.metadata_abi]}")
+    if args.classifier_only:
+        command.append("-Dclassifier-only=true")
     subprocess.run(command, check=True)
     obj = prefix / "elf_route.o"
     if obj != output:

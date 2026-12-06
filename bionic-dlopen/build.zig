@@ -1,4 +1,4 @@
-//! Build the ELF classifier for the embedding Host libc.
+//! Build the native loader object for the embedding Host libc.
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -23,9 +23,11 @@ pub fn build(b: *std.Build) void {
     };
     const options = b.addOptions();
     options.addOption(Machine, "metadata_machine", machine);
+    const classifier_only = b.option(bool, "classifier-only", "Build only the metadata probe entry") orelse false;
+    options.addOption(bool, "classifier_only", classifier_only);
 
     const root = b.createModule(.{
-        .root_source_file = b.path("src/elf_route.zig"),
+        .root_source_file = b.path("src/dlopen_host.zig"),
         .target = b.resolveTargetQuery(query),
         .optimize = .ReleaseSafe,
         .pic = true,

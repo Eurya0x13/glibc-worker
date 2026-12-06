@@ -89,7 +89,12 @@ int main(int argc, char **argv) {
   assert(gw_dlopen_configure(&config, &error) == GW_OK);
   assert(gw_dlopen_activate(&error) == GW_OK);
 
-  char path[] = "/tmp/gw-quarantine-XXXXXX";
+  const char *temp = getenv("TMPDIR");
+  char path[GW_LOADER_PATH];
+  int length = snprintf(path, sizeof(path), "%s/gw-quarantine-XXXXXX",
+                        temp ? temp : "/tmp");
+  assert(length > 0 && (size_t)length < sizeof(path));
+
   int fd = mkstemp(path);
   assert(fd >= 0);
   close(fd);

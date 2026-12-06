@@ -33,7 +33,7 @@ add_custom_command(OUTPUT "${route_object}"
     --prefix "${CMAKE_CURRENT_BINARY_DIR}" --cache-dir "${CMAKE_CURRENT_BINARY_DIR}/zig-cache"
     --global-cache-dir "${CMAKE_CURRENT_SOURCE_DIR}/build/zig-global-cache"
     -Dtarget=${route_zig_target} -Dcpu=baseline
-  DEPENDS build.zig src/elf_route.zig
+  DEPENDS build.zig src/dlopen_host.zig src/elf_route.zig src/module_registry.zig
   VERBATIM)
 set_source_files_properties("${route_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
 add_custom_target(dlopen_route DEPENDS "${route_object}")
@@ -94,14 +94,17 @@ if(BUILD_TESTING)
 
   add_executable(execution_scopes tests/execution_scopes.c)
   target_link_libraries(execution_scopes PRIVATE dlopen)
+  target_compile_options(execution_scopes PRIVATE -UNDEBUG)
   add_test(NAME execution_scopes COMMAND execution_scopes)
   set_tests_properties(execution_scopes PROPERTIES TIMEOUT 15)
   add_executable(close_waits tests/close_waits.c)
   target_link_libraries(close_waits PRIVATE dlopen)
+  target_compile_options(close_waits PRIVATE -UNDEBUG)
   add_test(NAME close_waits COMMAND close_waits)
   set_tests_properties(close_waits PROPERTIES TIMEOUT 15)
   add_executable(loader_quarantine tests/loader_quarantine.c)
   target_link_libraries(loader_quarantine PRIVATE dlopen)
+  target_compile_options(loader_quarantine PRIVATE -UNDEBUG)
   foreach(phase RANGE 0 4)
     add_test(NAME quarantine_${phase} COMMAND loader_quarantine ${phase})
     set_tests_properties(quarantine_${phase} PROPERTIES TIMEOUT 15)

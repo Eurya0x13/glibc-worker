@@ -10,7 +10,8 @@
 #include <unistd.h>
 
 static const struct gw_dlopen_api_v1 *api;
-static unsigned checks, closes;
+static unsigned checks;
+static _Atomic unsigned closes;
 static uint64_t enter_during_probe;
 static int reject_close;
 
@@ -99,9 +100,11 @@ static void nested(uint64_t a, uint64_t b) {
   busy(a, b); /* A -> B -> close(A). */
   CHECK(gw_dlopen_scope_enter(a));
   busy(a, b); /* Repeated occurrence of A. */
+  CHECK(!gw_dlopen_scope_leave(42));
   CHECK(gw_dlopen_scope_leave(a));
   busy(a, b); /* Outer A remains protected. */
   CHECK(gw_dlopen_scope_leave(b));
+  CHECK(!gw_dlopen_scope_leave(b));
   busy(a, 0);
 
   /* A general leave must not consume an executing scope. */
@@ -139,7 +142,9 @@ static void *closer(void *opaque) {
 }
 
 static void cross_thread(uint64_t id) {
+  unsigned before = closes;
   CHECK(gw_dlopen_scope_enter(id));
+  CHECK(gw_dlopen_enter(id));
   struct closing test = {.id = id, .foreign_leave = -1};
   pthread_t thread;
   CHECK(!pthread_create(&thread, NULL, closer, &test));
@@ -150,13 +155,23 @@ static void cross_thread(uint64_t id) {
 
   CHECK(!atomic_load(&test.foreign_leave) && !atomic_load(&test.done));
   CHECK(!gw_dlopen_scope_enter(id) && !gw_dlopen_enter(id));
-  gw_dlopen_leave(id); /* Cannot steal the scope during close. */
-  CHECK(!atomic_load(&test.done));
+  struct gw_loader_error error;
+  void *entry = (void *)(uintptr_t)1;
+  CHECK(api->find(NULL, id, "scope", NULL, &entry, &error) == GW_ERROR &&
+        error.code == GW_E_HANDLE && !entry);
+
+  gw_dlopen_leave(id);
+  gw_dlopen_leave(id); /* No general pin remains to match this release. */
+  CHECK(api->module_state(id) == GW_MODULE_CLOSING && closes == before &&
+        !atomic_load(&test.done));
 
   CHECK(gw_dlopen_scope_leave(id));
   CHECK(!pthread_join(thread, NULL));
-  CHECK(test.result == GW_OK && atomic_load(&test.done));
+  CHECK(test.result == GW_OK && atomic_load(&test.done) &&
+        closes == before + 1);
   CHECK(!gw_dlopen_scope_leave(id) && api->module_state(id) == GW_MODULE_STALE);
+  CHECK(api->close(NULL, id, &error) == GW_ERROR && error.code == GW_E_HANDLE &&
+        closes == before + 1);
 }
 
 static void *unpin(void *opaque) {
@@ -192,9 +207,13 @@ int main(void) {
   CHECK(gw_dlopen_configure(&config, &error) == GW_OK);
   CHECK(gw_dlopen_activate(&error) == GW_OK);
 
-  char directory[] = "/tmp/gw-scopes-XXXXXX";
+  const char *temp = getenv("TMPDIR");
+  char directory[256];
+  int length = snprintf(directory, sizeof directory, "%s/gw-scopes-XXXXXX",
+                        temp && temp[0] ? temp : ".");
+  CHECK(length > 0 && (size_t)length < sizeof directory);
   CHECK(mkdtemp(directory));
-  char paths[FB_MODULES][128];
+  char paths[FB_MODULES][sizeof directory + 16];
   struct gw_dlopen_library modules[FB_MODULES];
   for (unsigned i = 0; i < FB_MODULES; i++) {
     snprintf(paths[i], sizeof paths[i], "%s/%u", directory, i);
@@ -225,15 +244,28 @@ int main(void) {
   CHECK(api->close(NULL, a, &error) == GW_ERROR && error.code == GW_E_LOAD);
   CHECK(api->module_state(a) == GW_MODULE_LIVE);
   reject_close = 0;
+  CHECK(gw_dlopen_enter(a) && gw_dlopen_scope_enter(a));
+  CHECK(gw_dlopen_scope_leave(a));
+  gw_dlopen_leave(a);
 
   cross_thread(a);
 
   CHECK(api->open(NULL, paths[0], GW_OPEN_GUEST, &modules[0], &error) == GW_OK);
-  CHECK(modules[0].handle != a && !gw_dlopen_scope_enter(a));
-  CHECK(gw_dlopen_scope_enter(modules[0].handle));
-  busy(modules[0].handle, 0);
-  CHECK(gw_dlopen_scope_leave(modules[0].handle));
+  uint64_t reused = modules[0].handle;
+  CHECK(reused != a && fb_module_index(reused) == fb_module_index(a));
+  CHECK(api->module_state(a) == GW_MODULE_STALE);
+  CHECK(!gw_dlopen_scope_enter(a) && !gw_dlopen_enter(a));
+  CHECK(gw_dlopen_scope_enter(reused) && gw_dlopen_enter(reused));
 
+  CHECK(!gw_dlopen_scope_leave(a));
+  gw_dlopen_leave(a);
+  busy(reused, 0);
+  CHECK(gw_dlopen_scope_leave(reused));
+
+  CHECK(gw_dlopen_scope_enter(b));
+  busy(reused, 0); /* The stale release must have left the new pin intact. */
+  CHECK(gw_dlopen_scope_leave(b));
+  gw_dlopen_leave(reused);
   transferable(b);
 
   for (unsigned i = 0; i < FB_MODULES; i++) {
@@ -248,6 +280,7 @@ int main(void) {
   printf(
       "{\"result\":\"PASS\",\"checks\":%u,\"ancestor_close\":true,"
       "\"recursive_scopes\":true,\"thread_affinity\":true,"
-      "\"transferable_pins\":true,\"cross_thread_close\":true}\n",
+      "\"transferable_pins\":true,\"mixed_borrows\":true,"
+      "\"generation_reuse\":true,\"cross_thread_close\":true}\n",
       checks);
 }

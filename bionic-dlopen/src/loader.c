@@ -4,11 +4,9 @@
 #define _GNU_SOURCE
 #include "dlopen_backend.h"
 #include "elf_route.h"
-#include <limits.h>
+#include "module_registry.h"
 #include <pthread.h>
-#include <sched.h>
 #include <stdio.h>
-#include <stdatomic.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -17,144 +15,64 @@
    loader instance and cannot reconfigure it. */
 enum backend_state { UNCONFIGURED, CONFIGURED, READY, STOPPED };
 
-enum deferred_close { CLOSE_NONE, CLOSE_QUEUED, CLOSE_EXECUTING };
+_Static_assert(FB_MODULES == 64 &&
+                   FB_MODULE_TAG == UINT64_C(0x474c000000000000) &&
+                   FB_MODULE_MASK == UINT64_C(0xffff000000000000),
+               "Zig registry handle ABI");
+_Static_assert(GW_MODULE_STALE == -1 && GW_MODULE_LOADING == 1 &&
+                   GW_MODULE_LIVE == 2 && GW_MODULE_CLOSING == 3,
+               "Zig registry status ABI");
+_Static_assert(GW_E_DUPLICATE == 4 && GW_E_CAPACITY == 5 && GW_E_BUSY == 9 &&
+                   GW_LOADER_DIAGNOSTIC == 512,
+               "Zig registry diagnostic ABI");
+_Static_assert(GW_CLOSE_ALLOWED == 0 && GW_CLOSE_HELD == 1 &&
+                   GW_CLOSE_WOULD_WAIT == 2,
+               "Zig registry close decision ABI");
 
-#define MODULE_ADMIT UINT64_C(0x80000000)
-#define MODULE_BORROWS (MODULE_ADMIT - 1)
-
-/* One fixed-slot record. state==0 marks the slot free; generation is bumped
-   on reuse, so handles issued by a previous tenant stay invalid. device and
-   inode pin the image file against a second concurrent load; requested
-   keeps the caller's original name for diagnostics. */
-struct module {
-  uint64_t id;
-  unsigned generation;
-  int state, pins;
-  /* One CAS validates the generation, tests admission and acquires a borrow. */
-  _Atomic uint64_t lifetime;
-  enum deferred_close deferred_close;
-  dev_t device;
-  ino_t inode;
-  char requested[GW_LOADER_PATH];
-};
-/* Capacity is a hard 64 slots; exhaustion fails with GW_E_CAPACITY rather
-   than queueing or evicting. */
-static struct module modules[FB_MODULES];
 static struct gw_dlopen_config config;
 static enum backend_state state;
 /* Open transactions and synchronous close probes can use config even with
    an empty module table. The lock protects their admission against stop. */
 static unsigned inflight_operations;
-static unsigned retire_cursor;
-static _Atomic int quarantined;
 /* Handle of the most recent committed open; 0 until the first success. */
 static uint64_t last_handle;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 /* Entirely bionic-owned; this condition variable never crosses the bridge. */
 static pthread_cond_t quiescent = PTHREAD_COND_INITIALIZER;
 
-/* Executing scopes belong to the calling Host thread. Module slots are fixed
-   at 64; per-slot counts record every held ancestor and recursive occurrence
-   without allocating or imposing another call-depth limit. General pins may
-   move between threads and deliberately do not participate in this record. */
-static _Thread_local struct {
-  uint64_t id;
-  unsigned count;
-} scopes[FB_MODULES];
-
-/* A provisional image may be used only by the thread running its load
-   callback. One ticket per slot also permits nested loads on that thread. */
-static _Thread_local uint64_t initializing[FB_MODULES];
-
-/* True when this thread holds at least one executing scope on the exact
-   id; a retired generation of the same slot never counts. Reads only the
-   thread-local scope table, so it needs no module lock. */
-static int scope_held(uint64_t id) {
-  int index = fb_module_index(id);
-  return index >= 0 && scopes[index].id == id && scopes[index].count;
-}
-
-static uint64_t module_borrows(const struct module *m) {
-  return atomic_load_explicit(&m->lifetime, memory_order_acquire) &
-         MODULE_BORROWS;
-}
-
-static int borrow_module(struct module *m, uint64_t generation,
-                         uint64_t initialization_id) {
-  uint64_t word = atomic_load_explicit(&m->lifetime, memory_order_relaxed);
-  do {
-    if (word >> 32 != generation ||
-        (!(word & MODULE_ADMIT) &&
-         (!initialization_id ||
-          initializing[m - modules] != initialization_id)) ||
-        (word & MODULE_BORROWS) == MODULE_BORROWS) {
-      return 0;
-    }
-  } while (!atomic_compare_exchange_weak_explicit(&m->lifetime, &word, word + 1,
-                                                  memory_order_acquire,
-                                                  memory_order_relaxed));
-  return 1;
-}
-
-/* Only a closing module's last borrower has to notify its waiter. */
-static int release_module(struct module *m) {
-  uint64_t word =
-      atomic_fetch_sub_explicit(&m->lifetime, 1, memory_order_release);
-  return (uint32_t)word == 1;
-}
-
-/* Called with lock held. A thread holding an execution scope may close
-   another module only if it can atomically shut admission without waiting. */
-static int stop_admission(struct module *m, int can_wait) {
-  uint64_t word = atomic_load_explicit(&m->lifetime, memory_order_acquire);
-  do {
-    if (!can_wait && (word & MODULE_BORROWS)) {
-      return 0;
-    }
-  } while (!atomic_compare_exchange_weak_explicit(
-      &m->lifetime, &word, word & ~MODULE_ADMIT, memory_order_acq_rel,
-      memory_order_acquire));
-  return 1;
-}
-
-static int any_scope_held(void) {
-  for (unsigned i = 0; i < FB_MODULES; i++) {
-    if (scopes[i].count) {
-      return 1;
-    }
+/* A synchronous closer cannot hold its target, or wait while keeping
+   another scope that a borrower might need to return. */
+static int check_close_scopes(uint64_t id, struct gw_loader_error *error) {
+  switch (gw_module_close_conflict(id)) {
+    case GW_CLOSE_HELD:
+      return gw_dlopen_fail(
+          error, GW_E_BUSY,
+          "Cannot close a module held by this thread's execution scope");
+    case GW_CLOSE_WOULD_WAIT:
+      return gw_dlopen_fail(
+          error, GW_E_BUSY,
+          "Cannot wait for module borrows while holding an execution scope");
+    case GW_CLOSE_ALLOWED:
+      return GW_OK;
   }
-  return 0;
+  __builtin_unreachable();
 }
 
-/* Called with lock held, before entering CLOSING. A thread may not wait
-   for another module's borrowers while retaining executing scopes of its
-   own: those scopes can be what the other borrowers need to finish. Scan
-   only on close; scope enter/leave needs no additional hot-path tracking. */
-static int check_close_scopes(const struct module *m,
-                              struct gw_loader_error *error) {
-  if (scope_held(m->id)) {
-    return gw_dlopen_fail(
-        error, GW_E_BUSY,
-        "Cannot close a module held by this thread's execution scope");
-  }
-
-  if (module_borrows(m) && any_scope_held()) {
-    return gw_dlopen_fail(
-        error, GW_E_BUSY,
-        "Cannot wait for module borrows while holding an execution scope");
-  }
-  return GW_OK;
+static void quarantine_locked(void) {
+  gw_module_quarantine();
+  pthread_cond_broadcast(&quiescent);
 }
 
 void gw_dlopen_quarantine(void) {
   pthread_mutex_lock(&lock);
-  atomic_store_explicit(&quarantined, 1, memory_order_release);
-  pthread_cond_broadcast(&quiescent);
+  quarantine_locked();
   pthread_mutex_unlock(&lock);
 }
 
-int gw_dlopen_is_quarantined(void) {
-  return atomic_load_explicit(&quarantined, memory_order_acquire);
+void gw_loader_scope_drained(void) {
+  pthread_mutex_lock(&lock);
+  pthread_cond_broadcast(&quiescent);
+  pthread_mutex_unlock(&lock);
 }
 
 static int quarantine_error(struct gw_loader_error *error) {
@@ -189,27 +107,9 @@ static void clear_error(struct gw_loader_error *error) {
   }
 }
 
-/* True for any tag-shaped id, including generations retired after slot
-   reuse. Retired handles must still be claimed here so a Guest id can
-   never leak to the platform loader as an unknown value. */
-static int owns_handle(uint64_t id) {
-  return fb_module_index(id) >= 0;
-}
-
-/* Slot lookup honoring generation: NULL when the slot is free or now owned
-   by a newer handle. Callers must hold the module lock. */
-static struct module *get_module(uint64_t id) {
-  int n = fb_module_index(id);
-  return n >= 0 && modules[n].state && modules[n].id == id ? &modules[n] : NULL;
-}
-
-/* Locked snapshot exported through the vtable. Unknown and retired ids
-   report GW_MODULE_STALE; LOADING, LIVE and CLOSING expose the module
-   state machine as stored. */
 static int module_state(uint64_t id) {
   pthread_mutex_lock(&lock);
-  struct module *m = get_module(id);
-  int result = m ? m->state : GW_MODULE_STALE;
+  int result = gw_module_state(id);
   pthread_mutex_unlock(&lock);
 
   return result;
@@ -224,83 +124,19 @@ uint64_t gw_dlopen_last_handle(void) {
   return id;
 }
 
-/* Takes one transferable borrow on a LIVE module while the backend is READY.
-   Returns 0 without side effects when refused, so a failed enter must not
-   be paired with leave. */
 int gw_dlopen_enter(uint64_t id) {
   pthread_mutex_lock(&lock);
-  struct module *m = get_module(id);
-  int ok =
-      !quarantined && state == READY && m && borrow_module(m, m->generation, 0);
-
-  if (ok) {
-    m->pins++;
-  }
+  int ok = !gw_module_is_quarantined() && state == READY && gw_module_pin(id);
   pthread_mutex_unlock(&lock);
   return ok;
 }
 
-/* Releases one borrow. The final leave of a CLOSING module wakes the closer
-   thread; leaves on stale or unborrowed ids are ignored, not counted. */
 void gw_dlopen_leave(uint64_t id) {
   pthread_mutex_lock(&lock);
-  struct module *m = get_module(id);
-  if (m && m->pins > 0) {
-    m->pins--;
-    if (release_module(m)) {
-      pthread_cond_broadcast(&quiescent);
-    }
+  if (gw_module_unpin(id)) {
+    pthread_cond_broadcast(&quiescent);
   }
   pthread_mutex_unlock(&lock);
-}
-
-/* Takes one executing-scope borrow on a LIVE module or on this thread's
-   own provisional module and records it on the calling thread, stacking
-   recursive and ancestor entries into one per-slot count. Unlike a plain
-   enter the borrow is thread-bound - it cannot be released on or moved to
-   another thread - and the live record pins the module's slot against a
-   later generation. Returns 0 without side effects when refused, so a
-   failed enter must not be paired with leave. */
-int gw_dlopen_scope_enter(uint64_t id) {
-  int index = fb_module_index(id);
-  uint64_t generation = (uint32_t)(id >> 8);
-  if (index < 0 ||
-      id != (FB_MODULE_TAG | (generation << 8) | (unsigned)(index + 1)) ||
-      (scopes[index].count && scopes[index].id != id) ||
-      gw_dlopen_is_quarantined() ||
-      !borrow_module(&modules[index], generation, id)) {
-    return 0;
-  }
-
-  scopes[index].id = id;
-  scopes[index].count++;
-  if (gw_dlopen_is_quarantined()) {
-    gw_dlopen_scope_leave(id);
-    return 0;
-  }
-  return 1;
-}
-
-/* Releases one executing scope on the calling thread. A stale, unheld or
-   foreign-thread id returns 0 without consuming another thread's scope or
-   a transferable pin; only this thread's own record is decremented. The
-   final release of a CLOSING module wakes the closer thread, exactly as
-   the final plain leave does. */
-int gw_dlopen_scope_leave(uint64_t id) {
-  if (!scope_held(id)) {
-    return 0;
-  }
-
-  int index = fb_module_index(id);
-  if (!--scopes[index].count) {
-    scopes[index].id = 0;
-  }
-  if (release_module(&modules[index])) {
-    pthread_mutex_lock(&lock);
-    pthread_cond_broadcast(&quiescent);
-    pthread_mutex_unlock(&lock);
-  }
-  return 1;
 }
 
 /* Installs transport, image resolver and observer exactly once
@@ -317,7 +153,7 @@ int gw_dlopen_configure(const struct gw_dlopen_config *value,
   }
 
   pthread_mutex_lock(&lock);
-  if (quarantined) {
+  if (gw_module_is_quarantined()) {
     pthread_mutex_unlock(&lock);
     return quarantine_error(error);
   }
@@ -341,7 +177,7 @@ int gw_dlopen_configure(const struct gw_dlopen_config *value,
 int gw_dlopen_activate(struct gw_loader_error *error) {
   clear_error(error);
   pthread_mutex_lock(&lock);
-  if (quarantined) {
+  if (gw_module_is_quarantined()) {
     pthread_mutex_unlock(&lock);
     return quarantine_error(error);
   }
@@ -365,7 +201,7 @@ int gw_dlopen_activate(struct gw_loader_error *error) {
 int gw_dlopen_stop(struct gw_loader_error *error) {
   clear_error(error);
   pthread_mutex_lock(&lock);
-  if (quarantined) {
+  if (gw_module_is_quarantined()) {
     pthread_mutex_unlock(&lock);
     return quarantine_error(error);
   }
@@ -375,13 +211,7 @@ int gw_dlopen_stop(struct gw_loader_error *error) {
     return gw_dlopen_fail(error, GW_E_NOT_READY, "Guest loader is not running");
   }
 
-  int busy = inflight_operations != 0;
-  for (int i = 0; i < FB_MODULES; i++) {
-    if (modules[i].state) {
-      busy = 1;
-    }
-  }
-  if (busy) {
+  if (inflight_operations || gw_module_has_slots()) {
     pthread_mutex_unlock(&lock);
     return gw_dlopen_fail(
         error, GW_E_BUSY,
@@ -409,81 +239,39 @@ static uint64_t reserve(const char *path, const char *image,
   }
 
   pthread_mutex_lock(&lock);
-  if (quarantined) {
+  if (gw_module_is_quarantined()) {
     pthread_mutex_unlock(&lock);
     quarantine_error(error);
     return 0;
   }
 
-  for (int i = 0; i < FB_MODULES; i++) {
-    if (modules[i].state && modules[i].device == st.st_dev &&
-        modules[i].inode == st.st_ino) {
-      if (error) {
-        if (modules[i].deferred_close != CLOSE_NONE) {
-          gw_dlopen_fail(error, GW_E_BUSY, "Guest image is still unloading");
-        } else {
-          error->code = GW_E_DUPLICATE;
-          snprintf(
-              error->message, sizeof error->message,
-              "Installed Guest image already owned by another load: %.180s",
-              modules[i].requested);
-        }
-      }
-      pthread_mutex_unlock(&lock);
-      return 0;
-    }
-  }
-
-  uint64_t id = 0;
-  for (int i = 0; i < FB_MODULES; i++) {
-    if (!modules[i].state && modules[i].generation < UINT_MAX) {
-      struct module *m = &modules[i];
-      m->generation++;
-      id = FB_MODULE_TAG | ((uint64_t)m->generation << 8) | (unsigned)(i + 1);
-      m->id = id;
-      m->state = GW_MODULE_LOADING;
-      m->pins = 0;
-      m->device = st.st_dev;
-      m->inode = st.st_ino;
-      snprintf(m->requested, sizeof m->requested, "%s", path);
-      atomic_store_explicit(&m->lifetime, (uint64_t)m->generation << 32,
-                            memory_order_release);
-      break;
-    }
-  }
-
+  uint64_t id = gw_module_reserve(st.st_dev, st.st_ino, path, error);
   pthread_mutex_unlock(&lock);
-  if (!id) {
-    gw_dlopen_fail(error, GW_E_CAPACITY, "Guest library table exhausted");
-  }
   return id;
 }
 
 /* With the module lock held, certify that a provisional image can be
    destroyed. Public admission has never opened and the owner has already
    dropped its initialization ticket. Waiting could deadlock on this thread. */
-static int check_load_borrows(struct module *m, struct gw_loader_error *error) {
-  if (!module_borrows(m)) {
+static int check_load_borrows(uint64_t id, struct gw_loader_error *error) {
+  if (!gw_module_has_borrowers(id)) {
     return GW_OK;
   }
 
-  atomic_store_explicit(&quarantined, 1, memory_order_release);
-  pthread_cond_broadcast(&quiescent);
+  quarantine_locked();
   return gw_dlopen_fail(error, GW_E_QUARANTINED,
                         "Guest initialization still borrowed; discard process");
 }
 
 int gw_dlopen_begin_load_rollback(uint64_t id, struct gw_loader_error *error) {
-  int index = fb_module_index(id);
-  if (index < 0 || initializing[index] != id) {
+  if (!gw_module_take_initialization(id)) {
     return gw_dlopen_fail(error, GW_E_HANDLE,
                           "Guest rollback requires its initialization owner");
   }
 
-  initializing[index] = 0;
   pthread_mutex_lock(&lock);
-  int rc = quarantined ? quarantine_error(error)
-                       : check_load_borrows(&modules[index], error);
+  int rc = gw_module_is_quarantined() ? quarantine_error(error)
+                                      : check_load_borrows(id, error);
   pthread_mutex_unlock(&lock);
   return rc;
 }
@@ -494,35 +282,28 @@ static int finish_load(uint64_t id, int accepted, int can_commit,
                        int32_t metadata, struct gw_dlopen_library *result,
                        struct gw_loader_error *error) {
   pthread_mutex_lock(&lock);
-  struct module *m = get_module(id);
-  if (!quarantined && accepted && !can_commit) {
-    atomic_store_explicit(&quarantined, 1, memory_order_release);
-    pthread_cond_broadcast(&quiescent);
+  if (!gw_module_is_quarantined() && accepted && !can_commit) {
+    quarantine_locked();
     gw_dlopen_fail(error, GW_E_QUARANTINED,
                    "Guest load reported success after rollback");
   }
 
-  if (quarantined) {
+  if (gw_module_is_quarantined()) {
     if (error && error->message[0]) {
       error->code = GW_E_QUARANTINED;
     } else {
       quarantine_error(error);
     }
-  } else if (check_load_borrows(m, error) == GW_OK) {
+  } else if (check_load_borrows(id, error) == GW_OK) {
+    gw_module_finish_load(id, accepted);
     if (accepted) {
-      m->state = GW_MODULE_LIVE;
       last_handle = id;
-      atomic_fetch_or_explicit(&m->lifetime, MODULE_ADMIT,
-                               memory_order_release);
       observe(GW_DLOPEN_OPENED, id, metadata);
       result->handle = id;
       result->metadata = metadata;
       pthread_mutex_unlock(&lock);
       return GW_OK;
     }
-
-    m->state = 0;
-    m->id = 0;
   }
 
   observe(GW_DLOPEN_FAILED, id, 0);
@@ -558,7 +339,7 @@ static int loader_open(void *context, const char *path, uint32_t flags,
   }
 
   pthread_mutex_lock(&lock);
-  if (quarantined) {
+  if (gw_module_is_quarantined()) {
     pthread_mutex_unlock(&lock);
     return quarantine_error(error);
   }
@@ -593,13 +374,11 @@ static int loader_open(void *context, const char *path, uint32_t flags,
     goto done;
   }
 
-  int index = fb_module_index(id);
-  initializing[index] = id;
+  gw_module_begin_initialization(id);
   int32_t metadata = 0;
   int accepted =
       config.transport.load(context, id, image, &metadata, error) == GW_OK;
-  int can_commit = initializing[index] == id;
-  initializing[index] = 0;
+  int can_commit = gw_module_take_initialization(id);
 
   rc = finish_load(id, accepted, can_commit, metadata, result, error);
   if (rc == GW_OK) {
@@ -624,11 +403,11 @@ static int loader_find(void *context, uint64_t id, const char *symbol,
   if (entry) {
     *entry = NULL;
   }
-  if (!owns_handle(id)) {
+  if (!gw_module_owns_handle(id)) {
     return GW_PASS;
   }
 
-  if (gw_dlopen_is_quarantined()) {
+  if (gw_module_is_quarantined()) {
     return quarantine_error(error);
   }
   if (!symbol || !symbol[0] || !entry) {
@@ -651,62 +430,56 @@ static int loader_find(void *context, uint64_t id, const char *symbol,
 
 /* Entered with the module lock held and returns with it held. The CLOSING
    slot pins the transport while its callback runs without the lock. */
-static int drain_close(void *context, struct module *m, int deferred,
+static int drain_close(void *context, uint64_t id, int deferred,
                        struct gw_loader_error *error) {
-  uint64_t id = m->id;
-  while (module_borrows(m) && !quarantined) {
+  while (gw_module_has_borrowers(id) && !gw_module_is_quarantined()) {
     pthread_cond_wait(&quiescent, &lock);
   }
-  if (quarantined) {
+  if (gw_module_is_quarantined()) {
     return quarantine_error(error);
   }
   pthread_mutex_unlock(&lock);
 
   int rc = config.transport.close(context, id, error);
   pthread_mutex_lock(&lock);
-  if (rc != GW_OK && deferred && !quarantined) {
-    atomic_store_explicit(&quarantined, 1, memory_order_release);
-    pthread_cond_broadcast(&quiescent);
+  if (rc != GW_OK && deferred && !gw_module_is_quarantined()) {
+    quarantine_locked();
   }
 
-  if (quarantined) {
+  if (gw_module_is_quarantined()) {
     rc = GW_ERROR;
     if (error && error->message[0]) {
       error->code = GW_E_QUARANTINED;
     } else {
       quarantine_error(error);
     }
-  } else if (rc == GW_OK) {
-    m->state = 0;
-    m->id = 0;
-    m->deferred_close = CLOSE_NONE;
-    observe(GW_DLOPEN_CLOSED, id, 0);
   } else {
-    m->state = GW_MODULE_LIVE;
-    atomic_fetch_or_explicit(&m->lifetime, MODULE_ADMIT, memory_order_release);
+    gw_module_finish_close(id, rc == GW_OK);
+    if (rc == GW_OK) {
+      observe(GW_DLOPEN_CLOSED, id, 0);
+    }
   }
   return rc;
 }
 
 int gw_dlopen_defer_close(uint64_t id, struct gw_loader_error *error) {
   clear_error(error);
-  if (!owns_handle(id)) {
+  if (!gw_module_owns_handle(id)) {
     return GW_PASS;
   }
 
   pthread_mutex_lock(&lock);
-  struct module *m = get_module(id);
-  if (quarantined || state != READY || !m || m->state != GW_MODULE_LIVE) {
-    int rc = quarantined ? quarantine_error(error)
-                         : gw_dlopen_fail(error, GW_E_HANDLE,
-                                          "Guest handle is stale or closing");
+  if (gw_module_is_quarantined() || state != READY ||
+      gw_module_state(id) != GW_MODULE_LIVE) {
+    int rc = gw_module_is_quarantined()
+                 ? quarantine_error(error)
+                 : gw_dlopen_fail(error, GW_E_HANDLE,
+                                  "Guest handle is stale or closing");
     pthread_mutex_unlock(&lock);
     return rc;
   }
 
-  stop_admission(m, 1);
-  m->state = GW_MODULE_CLOSING;
-  m->deferred_close = CLOSE_QUEUED;
+  gw_module_start_close(id, 1);
   pthread_cond_broadcast(&quiescent);
   pthread_mutex_unlock(&lock);
   return GW_OK;
@@ -716,17 +489,16 @@ int gw_dlopen_finish_close(void *context, uint64_t id,
                            struct gw_loader_error *error) {
   clear_error(error);
   pthread_mutex_lock(&lock);
-  struct module *m = get_module(id);
-  if (quarantined || !m || m->deferred_close != CLOSE_QUEUED) {
-    int rc = quarantined ? quarantine_error(error)
-                         : gw_dlopen_fail(error, GW_E_HANDLE,
-                                          "Guest close is not pending");
+  if (gw_module_is_quarantined() || !gw_module_claim_close(id)) {
+    int rc =
+        gw_module_is_quarantined()
+            ? quarantine_error(error)
+            : gw_dlopen_fail(error, GW_E_HANDLE, "Guest close is not pending");
     pthread_mutex_unlock(&lock);
     return rc;
   }
 
-  m->deferred_close = CLOSE_EXECUTING;
-  int rc = drain_close(context, m, 1, error);
+  int rc = drain_close(context, id, 1, error);
   pthread_mutex_unlock(&lock);
   return rc;
 }
@@ -734,24 +506,19 @@ int gw_dlopen_finish_close(void *context, uint64_t id,
 int gw_dlopen_wait_close(void *context, struct gw_loader_error *error) {
   clear_error(error);
   pthread_mutex_lock(&lock);
-  while (!quarantined && state == READY) {
-    for (unsigned n = 0; n < FB_MODULES; n++) {
-      unsigned index = (retire_cursor + n) % FB_MODULES;
-      struct module *m = &modules[index];
-      if (m->deferred_close == CLOSE_QUEUED && !module_borrows(m)) {
-        retire_cursor = (index + 1) % FB_MODULES;
-        m->deferred_close = CLOSE_EXECUTING;
-        int rc = drain_close(context, m, 1, error);
-        pthread_mutex_unlock(&lock);
-        return rc;
-      }
+  while (!gw_module_is_quarantined() && state == READY) {
+    uint64_t id = gw_module_claim_ready_close();
+    if (id) {
+      int rc = drain_close(context, id, 1, error);
+      pthread_mutex_unlock(&lock);
+      return rc;
     }
     pthread_cond_wait(&quiescent, &lock);
   }
-  int rc = quarantined        ? quarantine_error(error)
-           : state == STOPPED ? GW_PASS
-                              : gw_dlopen_fail(error, GW_E_NOT_READY,
-                                               "Guest loader is not ready");
+  int rc = gw_module_is_quarantined() ? quarantine_error(error)
+           : state == STOPPED         ? GW_PASS
+                                      : gw_dlopen_fail(error, GW_E_NOT_READY,
+                                                       "Guest loader is not ready");
   pthread_mutex_unlock(&lock);
   return rc;
 }
@@ -760,23 +527,22 @@ int gw_dlopen_wait_close(void *context, struct gw_loader_error *error) {
 static int loader_close(void *context, uint64_t id,
                         struct gw_loader_error *error) {
   clear_error(error);
-  if (!owns_handle(id)) {
+  if (!gw_module_owns_handle(id)) {
     return GW_PASS;
   }
 
   pthread_mutex_lock(&lock);
-  if (quarantined) {
+  if (gw_module_is_quarantined()) {
     pthread_mutex_unlock(&lock);
     return quarantine_error(error);
   }
 
-  struct module *m = get_module(id);
-  if (state != READY || !m || m->state != GW_MODULE_LIVE) {
+  if (state != READY || gw_module_state(id) != GW_MODULE_LIVE) {
     pthread_mutex_unlock(&lock);
     return gw_dlopen_fail(error, GW_E_HANDLE,
                           "Guest library handle is stale or closing");
   }
-  if (check_close_scopes(m, error) == GW_ERROR) {
+  if (check_close_scopes(id, error) == GW_ERROR) {
     pthread_mutex_unlock(&lock);
     return GW_ERROR;
   }
@@ -789,19 +555,17 @@ static int loader_close(void *context, uint64_t id,
 
   pthread_mutex_lock(&lock);
   int rc = GW_ERROR;
-  m = get_module(id);
-  if (quarantined) {
+  if (gw_module_is_quarantined()) {
     rc = quarantine_error(error);
   } else if (self) {
     rc = gw_dlopen_fail(error, GW_E_BUSY,
                         "Cannot unload a Guest image from its active callback");
-  } else if (!m || m->state != GW_MODULE_LIVE) {
+  } else if (gw_module_state(id) != GW_MODULE_LIVE) {
     rc = gw_dlopen_fail(error, GW_E_HANDLE,
                         "Guest library handle is stale or closing");
-  } else if (check_close_scopes(m, error) != GW_ERROR) {
-    if (stop_admission(m, !any_scope_held())) {
-      m->state = GW_MODULE_CLOSING;
-      rc = drain_close(context, m, 0, error);
+  } else if (check_close_scopes(id, error) != GW_ERROR) {
+    if (gw_module_start_close(id, 0)) {
+      rc = drain_close(context, id, 0, error);
     } else {
       rc = gw_dlopen_fail(
           error, GW_E_BUSY,
@@ -816,8 +580,8 @@ static int loader_close(void *context, uint64_t id,
 /* The v1 function table handed out by gw_dlopen_query. Handles crossing it
    are logical ids with generations, never raw dlopen pointers. */
 static const struct gw_dlopen_api_v1 api = {
-    GW_DLOPEN_ABI_V1, sizeof api,  loader_open, loader_find,
-    loader_close,     owns_handle, module_state};
+    GW_DLOPEN_ABI_V1,      sizeof api,  loader_open, loader_find, loader_close,
+    gw_module_owns_handle, module_state};
 
 /* ABI gate: the exact known version and a caller struct no larger than ours
    earn the static vtable; anything else gets NULL. Valid for the process

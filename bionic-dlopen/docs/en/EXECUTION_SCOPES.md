@@ -32,12 +32,17 @@ BUSY means this close did not execute. It does not enqueue unloading/retry. Retu
 
 Fixed module capacity 64 permits a contiguous 64-entry TLS array per Host thread, with full generation-tagged handles and recursive counts. It records held modules/counts, not order or a full call stack. It allocates no heap memory and imposes no separate depth limit. Old generations cannot match reused slots.
 
-An atomic word per module holds the generation, admission bit and borrow
-count. Scope enter validates and increments them in one operation. Scope
-leave takes the lifecycle mutex only to notify a closer on the final return.
+The Zig registry owns slot identity, generation, admission, and both kinds
+of borrow. A scope validates the handle and increments an atomic borrow
+count in one operation. Scope leave takes the lifecycle mutex only when the
+last borrow on a closed admission returns. The C loader uses the same
+registry for transferable pins and holds the lifecycle mutex when reserving
+slots, changing their state, or coordinating close with the transport.
+
 Close checks the caller's thread-local scopes and closes admission atomically
 with the borrow-count check. A caller holding another scope can only close a
-module that needs no drain.
+module that needs no drain. A retired slot receives a new generation when it
+is reused. A slot whose generation space is exhausted is skipped.
 
 The loader holds a scope during transport.find. JNI holds scopes during native trampolines and registration publication, including synchronous Java callbacks and nested Guest calls. Return paths, including pending exceptions, release them. The innermost module field remains RPC/registration ownership metadata, not complete borrow history.
 

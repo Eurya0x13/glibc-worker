@@ -37,7 +37,7 @@
    with a real workload. Gains from changing Distant Horizons belong to
    the mod. Use the original JAR and DSO to assess the bridge.
 
-[Existing measurement entry points](../../android-jni/docs/en/SDK_TESTS.md#execution-boundary-baseline)
+[Existing measurement entry points](../../android-jni/docs/en/SDK_TESTS.md)
 
 ## Implementation boundaries
 
@@ -153,8 +153,9 @@ same outputs when measuring a performance change.
   - [ ] Migrate ELF bootstrap, signal state, and native recovery.
 - [ ] **bionic-dlopen.**
   - [x] Move ELF routing to a bounded Zig parser.
-  - [ ] Consolidate module generations, scopes, and borrow counts in the
-    Zig registry. Then migrate dependency ownership and retirement.
+  - [x] Consolidate module generations, scopes, and borrow counts in the
+    Zig registry.
+  - [ ] Migrate dependency ownership and retirement orchestration.
 - [ ] **android-jni.**
   - [x] Move primitive array leases and their JNI adapters to Zig.
   - [ ] Migrate the remaining call frames, JNI references, and loader
