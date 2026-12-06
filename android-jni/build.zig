@@ -87,6 +87,21 @@ pub fn build(b: *std.Build) void {
     const images_install = b.addInstallFileWithDir(images.getEmittedBin(), .prefix, "guest_image_registry.o");
     b.step("guest-images", "Compile the Guest image store for native fixtures").dependOn(&images_install.step);
 
+    const plan_module = b.createModule(.{
+        .root_source_file = b.path("src/guest/native_plan_cache.zig"),
+        .target = platform_target,
+        .optimize = .ReleaseFast,
+        .pic = true,
+        .error_tracing = false,
+        .stack_check = false,
+        .stack_protector = false,
+    });
+    plan_module.addImport("jni_layout", layout);
+    const plans = b.addObject(.{ .name = "guest_native_plans", .root_module = plan_module });
+    plans.bundle_compiler_rt = false;
+    const plans_install = b.addInstallFileWithDir(plans.getEmittedBin(), .prefix, "guest_native_plans.o");
+    b.step("guest-native-plans", "Compile the Guest libffi cache for native fixtures").dependOn(&plans_install.step);
+
     const host_handoff = b.createModule(.{
         .root_source_file = b.path("src/host/direct_handoff.zig"),
     });

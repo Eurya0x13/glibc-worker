@@ -44,6 +44,8 @@ def main():
         )
     host_obj = output / "host_store.o"
     build(host_obj)
+    guest_plans = output / "guest_native_plans.o"
+    build(guest_plans, guest_plans=True)
     ffi = shlex.split(
         subprocess.check_output(
             ["pkg-config", "--cflags", "--libs", "libffi"], text=True
@@ -81,6 +83,7 @@ def main():
         str(PROJECT / "src/host/slot_allocator.c"),
         str(PROJECT / "src/host/failure.c"),
         str(host_obj),
+        str(guest_plans),
         *ffi,
         "-pthread",
         "-Wl,--wrap=ffi_closure_alloc",
@@ -122,6 +125,7 @@ def main():
                         "src/host/binding_store.zig",
                         "src/host/bindings.c",
                         "src/guest/native_plan.h",
+                        "src/guest/native_plan_cache.zig",
                         "src/common/typed_native.h",
                         "src/common/typed_native.inc",
                         "tests/native/binding_store_test.c",

@@ -30,9 +30,12 @@ extern void gw_domain_native_leave(int, int);
 extern int gw_domain_guest_active(void);
 #endif
 
+static struct native_plan native_plans[GW_NATIVE_PLAN_CAPACITY];
+static const struct native_plan_pool plan_pool = {
+    native_plans, sizeof native_plans[0], prepare_native_plan};
+
 /* POSIX and JNI callbacks run outside the registry mutex. The Host's module
  * scopes keep the images mapped while the bridge uses their snapshots. */
-static struct native_plan_cache native_plans;
 static pthread_mutex_t modules_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int code_origin(void *owner, const void *address,
@@ -472,8 +475,8 @@ void fg_execute(struct fb_call *cmd) {
       JNIEnv *env = &fg_env;
       void *args[FB_ARGS + 2];
       if (cmd->op == FB_NATIVE) {
-        cmd->error = lookup_native_layout(&native_plans, &cmd->native_plan,
-                                          &scratch, &plan);
+        cmd->error = gw_guest_native_plan_lookup(&cmd->native_plan, &scratch,
+                                                 &plan, &plan_pool);
         if (cmd->error) {
           GW_RPC_SCOPE_END(prepare);
           goto done;

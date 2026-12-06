@@ -20,7 +20,7 @@ comptime {
     _ = @import("registration_store.zig");
     _ = @import("retirement.zig");
     _ = @import("id_intern.zig");
-    _ = @import("jni_layout");
+    @import("jni_layout").exportParser();
     _ = @import("bootstrap_wire");
     _ = @import("slot_store.zig");
 }

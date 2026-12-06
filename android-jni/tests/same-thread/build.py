@@ -498,6 +498,7 @@ files = [
     *host_objects,
     *guest_sources,
     project / "src/guest/native_plan.h",
+    project / "src/guest/native_plan_cache.zig",
     source / "module.c",
     core_zig / "core_runtime.o",
     core_zig / "signal_queue.o",

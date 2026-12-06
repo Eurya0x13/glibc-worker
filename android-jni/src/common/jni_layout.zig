@@ -86,8 +86,11 @@ fn parse(source: ?[*:0]const u8, plan: *Plan) callconv(.c) c_int {
     return valid;
 }
 
+pub fn exportParser() void {
+    @export(&parse, .{ .name = "gw_jni_parse", .visibility = .hidden });
+}
+
 comptime {
     if (@sizeOf(Plan) != 264 or @offsetOf(Plan, "types") != 7)
         @compileError("JNI descriptor plan ABI");
-    @export(&parse, .{ .name = "gw_jni_parse", .visibility = .hidden });
 }

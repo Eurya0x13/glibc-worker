@@ -8,12 +8,20 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 
 
-def build(output, target="native", project=PROJECT, *, guest=False):
+def build(
+    output, target="native", project=PROJECT, *, guest=False, guest_plans=False
+):
     compiler = shutil.which(os.environ.get("ZIG", "zig"))
     if not compiler:
         raise SystemExit("Install Zig 0.16.0 for JNI native tests")
     output = Path(output).resolve()
-    step = "guest-handoff" if guest else "host-store"
+    step = (
+        "guest-native-plans"
+        if guest_plans
+        else "guest-handoff"
+        if guest
+        else "host-store"
+    )
     prefix = output.parent / ("stage-" + step + "-" + target)
     command = [
         compiler,

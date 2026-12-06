@@ -954,7 +954,55 @@ static void production_backend(void) {
   assert(!registration_weaks && !atomic_load(&counters.live_closures));
 }
 
-static struct native_plan_cache plans;
+static struct native_plan plans[GW_NATIVE_PLAN_CAPACITY];
+static int prepare_plan_for_test(struct native_plan *,
+                                 const struct gw_jni_plan *);
+static const struct native_plan_pool plan_pool = {plans, sizeof plans[0],
+                                                  prepare_plan_for_test};
+
+enum plan_fault { PLAN_NORMAL, PLAN_FAIL, PLAN_REENTER };
+static _Thread_local enum plan_fault plan_fault;
+
+static int prepare_plan_for_test(struct native_plan *plan,
+                                 const struct gw_jni_plan *layout) {
+  enum plan_fault action = plan_fault;
+  plan_fault = PLAN_NORMAL;
+  if (action == PLAN_FAIL) {
+    return 5;
+  }
+  if (action == PLAN_REENTER) {
+    struct native_plan scratch, *nested = NULL;
+    assert(!gw_guest_native_plan_lookup(layout, &scratch, &nested, &plan_pool));
+    assert(nested == &scratch && nested->cif.arg_types == nested->types);
+  }
+
+  return prepare_native_plan(plan, layout);
+}
+
+static int lookup_native_plan(const char *signature,
+                              struct native_plan *scratch,
+                              struct native_plan **result) {
+  struct gw_jni_plan layout;
+  if (gw_jni_parse(signature, &layout) != GW_JNI_VALID) {
+    return 4;
+  }
+
+  return gw_guest_native_plan_lookup(&layout, scratch, result, &plan_pool);
+}
+
+static void guest_plan_publication(void) {
+  const char *signature = "(ZJ)D";
+  struct native_plan scratch, *plan = NULL;
+  plan_fault = PLAN_FAIL;
+  assert(lookup_native_plan(signature, &scratch, &plan) == 5 && !plan);
+
+  plan_fault = PLAN_REENTER;
+  assert(!lookup_native_plan(signature, &scratch, &plan));
+  assert(plan && plan != &scratch && plan->cif.arg_types == plan->types);
+  struct native_plan *published = plan;
+  assert(!lookup_native_plan(signature, &scratch, &plan) && plan == published);
+}
+
 static pthread_barrier_t start_plans;
 
 static void *race_plan(void *unused) {
@@ -963,7 +1011,7 @@ static void *race_plan(void *unused) {
   pthread_barrier_wait(&start_plans);
 
   for (int i = 0; i < 100; i++) {
-    assert(!lookup_native_plan(&plans, "(J)J", &scratch, &plan));
+    assert(!lookup_native_plan("(J)J", &scratch, &plan));
     assert(plan->cif.nargs == 3 && plan->cif.arg_types == plan->types);
     assert(plan->types[2] == &ffi_type_sint64);
   }
@@ -971,18 +1019,17 @@ static void *race_plan(void *unused) {
 }
 
 static void guest_plan_descriptors(void) {
-  static struct native_plan_cache cache;
   struct native_plan scratch, *plan;
   const char *invalid[] = {
       "()",     "()VJ",   "()[",     "([V)V",   "([X)V",
       "(V)V",   "()Lfoo", "()L;",    "([[L;)I", "()La//b;",
       "()L/b;", "()La/;", "()La.b;", "()La[b;", "()Ljava/lang/Object;;"};
   for (size_t i = 0; i < sizeof invalid / sizeof *invalid; i++) {
-    assert(lookup_native_plan(&cache, invalid[i], &scratch, &plan) == 4);
+    assert(lookup_native_plan(invalid[i], &scratch, &plan) == 4);
   }
 
-  assert(!lookup_native_plan(&cache, "([[ILpkg/Outer$Inner;)[[Lpkg/Value;",
-                             &scratch, &plan));
+  assert(!lookup_native_plan("([[ILpkg/Outer$Inner;)[[Lpkg/Value;", &scratch,
+                             &plan));
   assert(plan->cif.nargs == 4 && plan->cif.rtype == &ffi_type_pointer &&
          plan->types[2] == &ffi_type_pointer &&
          plan->types[3] == &ffi_type_pointer);
@@ -1057,22 +1104,21 @@ static void guest_plans(void) {
   assert(!pthread_barrier_destroy(&start_plans));
 
   struct native_plan scratch, *first, *plan;
-  assert(!lookup_native_plan(&plans, "(J)J", &scratch, &first));
+  assert(!lookup_native_plan("(J)J", &scratch, &first));
   assert(first != &scratch);
-  assert(lookup_native_plan(&plans, "invalid", &scratch, &plan) == 4);
+  assert(lookup_native_plan("invalid", &scratch, &plan) == 4);
 
   /* Class names do not affect the JNI calling convention. */
-  static struct native_plan_cache layout_cache;
-  assert(!lookup_native_plan(&layout_cache, "(Lfoo;)D", &scratch, &plan));
+  assert(!lookup_native_plan("(Lfoo;)D", &scratch, &plan));
   assert(plan != &scratch);
   struct native_plan *normalized = plan;
-  assert(!lookup_native_plan(&layout_cache, "([I)D", &scratch, &plan));
+  assert(!lookup_native_plan("([I)D", &scratch, &plan));
   assert(plan == normalized);
 
   /* Distinct layouts fill the bounded cache and fall back to private CIFs. */
   static const char primitives[] = "ZBCSIJFD";
   unsigned private_plans = 0;
-  for (unsigned i = 0; i < FG_PLAN_BUCKETS * FG_PLAN_WAYS + 1; i++) {
+  for (unsigned i = 0; i < GW_NATIVE_PLAN_CAPACITY + 1; i++) {
     char signature[] = {'(',
                         primitives[i & 7],
                         primitives[(i >> 3) & 7],
@@ -1080,17 +1126,18 @@ static void guest_plans(void) {
                         ')',
                         'F',
                         0};
-    assert(!lookup_native_plan(&plans, signature, &scratch, &plan));
+    assert(!lookup_native_plan(signature, &scratch, &plan));
     assert(plan->cif.nargs == 5 && plan->cif.rtype == &ffi_type_float);
     private_plans += plan == &scratch;
   }
-  assert(private_plans && !lookup_native_plan(&plans, "(J)J", &scratch, &plan));
+  assert(private_plans && !lookup_native_plan("(J)J", &scratch, &plan));
   assert(plan == first && first->types[2] == &ffi_type_sint64);
 }
 
 int main(void) {
   native_argument_paths();
   guest_plan_descriptors();
+  guest_plan_publication();
   typed_native_shapes();
   descriptor_slot_limits();
   guest_plans();
