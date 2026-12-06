@@ -158,9 +158,11 @@ static int start_runtime(JNIEnv *env, const struct gw_host_runtime_config *c) {
   if (!error) {
     error = signal_router_route_host_setxid();
   }
+#endif
   if (!error) {
     error = signal_router_guest_faults();
   }
+#ifdef GW_DOMAIN_NONLOCAL
   if (!error && session.guest_notification) {
     error = signal_guest_kernel_notify_enable(session.guest_notification,
                                               gw_domain_signal_notification);

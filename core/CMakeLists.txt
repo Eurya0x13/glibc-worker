@@ -29,12 +29,12 @@ add_custom_command(OUTPUT "${core_runtime_object}"
     --prefix "${CMAKE_CURRENT_BINARY_DIR}" --cache-dir "${CMAKE_CURRENT_BINARY_DIR}/zig-cache"
     --global-cache-dir "${CMAKE_CURRENT_SOURCE_DIR}/build/zig-global-cache"
     -Dtarget=${core_zig_target} -Dcpu=baseline
-  DEPENDS build.zig src/core_runtime.zig src/bootstrap/owner.zig src/domain/context.zig
+  DEPENDS build.zig src/core_runtime.zig src/bootstrap/owner.zig
+    src/domain/context.zig src/domain/signal_contract.zig
   VERBATIM)
 set_source_files_properties("${core_runtime_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
 add_library(core STATIC src/bootstrap/loader_image.c src/bootstrap/clone.S
-  ${core_runtime_object} src/bootstrap/borrowed-owner.c
-  src/domain/signal-contract.c src/domain/host-fault-chain.c)
+  ${core_runtime_object} src/bootstrap/borrowed-owner.c src/domain/host-fault-chain.c)
 add_library(domains STATIC src/domain/switch.S src/domain/start.S
   src/domain/signals.c src/domain/signal-entry.S src/domain/signal-router.c
   src/domain/signal-quiescence.c

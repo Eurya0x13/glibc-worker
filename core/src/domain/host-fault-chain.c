@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "host_fault_chain.h"
+#include "signal-contract-internal.h"
 #include "signal-stack.h"
 #include "../bootstrap/raw_syscall.h"
 #include <errno.h>
@@ -46,11 +47,6 @@ struct chain {
 /* Linux LP64 signals. The Host/VM may retain the entry after close. */
 static struct chain chains[65];
 static pthread_mutex_t writer = PTHREAD_MUTEX_INITIALIZER;
-
-static int is_fault(int number) {
-  return number == SIGSEGV || number == SIGBUS || number == SIGILL ||
-         number == SIGFPE || number == SIGTRAP || number == SIGSYS;
-}
 
 static size_t lower_bound(const struct routes *table, int tid) {
   size_t first = 0, end = table ? table->count : 0;
@@ -116,29 +112,38 @@ static void forward(int number, siginfo_t *info, void *frame,
   }
 }
 
+int gw_host_fault_chain_claim(int number, siginfo_t *info, void *frame) {
+  if (!gw_signal_sync_fault(number, info->si_code) ||
+      !atomic_load_explicit(&chains[number].entry_ready,
+                            memory_order_acquire)) {
+    return 0;
+  }
+
+  struct gw_host_fault_route *route = select_route(&chains[number], frame);
+  if (!route) {
+    return 0;
+  }
+
+  int saved = errno;
+  int handled =
+      route->config.dispatch(number, info, frame, route->config.context);
+  errno = saved;
+  atomic_fetch_sub(&route->active, 1);
+  return handled;
+}
+
 __attribute__((no_stack_protector)) static void entry(int number,
                                                       siginfo_t *info,
                                                       void *frame) {
-  if (!is_fault(number) || !atomic_load_explicit(&chains[number].entry_ready,
-                                                 memory_order_acquire)) {
+  if (!gw_signal_fault_number(number) ||
+      !atomic_load_explicit(&chains[number].entry_ready,
+                            memory_order_acquire)) {
     _exit(125);
   }
 
-  struct chain *chain = &chains[number];
-  if (info->si_code > 0) {
-    struct gw_host_fault_route *route = select_route(chain, frame);
-    if (route) {
-      int saved = errno;
-      int handled =
-          route->config.dispatch(number, info, frame, route->config.context);
-      errno = saved;
-      atomic_fetch_sub(&route->active, 1);
-      if (handled) {
-        return;
-      }
-    }
+  if (!gw_host_fault_chain_claim(number, info, frame)) {
+    forward(number, info, frame, &chains[number].previous);
   }
-  forward(number, info, frame, &chain->previous);
 }
 
 static int kernel_action(int number, struct kernel_sigaction *action) {
@@ -234,7 +239,7 @@ static int install(int number, struct chain *chain) {
 }
 
 int gw_host_fault_chain_install(int number) {
-  if (!is_fault(number)) {
+  if (!gw_signal_fault_number(number)) {
     return EINVAL;
   }
 
@@ -301,7 +306,7 @@ static int update(struct chain *chain, struct gw_host_fault_route *route,
 int gw_host_fault_chain_publish(int number,
                                 const struct gw_host_fault_route_config *config,
                                 struct gw_host_fault_route **out) {
-  if (!is_fault(number) || !out || !config || !config->dispatch ||
+  if (!gw_signal_fault_number(number) || !out || !config || !config->dispatch ||
       !config->begin || config->begin >= config->end) {
     return EINVAL;
   }
@@ -360,7 +365,7 @@ int gw_host_fault_chain_retire(struct gw_host_fault_route *route) {
 }
 
 int gw_host_fault_chain_close(int number, int *retained) {
-  if (!is_fault(number) || !retained) {
+  if (!gw_signal_fault_number(number) || !retained) {
     return EINVAL;
   }
 

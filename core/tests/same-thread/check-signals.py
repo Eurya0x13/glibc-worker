@@ -29,12 +29,35 @@ compiler = (
     if args.ndk
     else "gcc"
 )
+core = domain.parents[1]
+contract = domain / "signal_contract.zig"
+runtime = output / "signal_contract.o"
+subprocess.run(
+    [
+        "zig",
+        "build-obj",
+        str(contract),
+        "-O",
+        "ReleaseFast",
+        "-fPIC",
+        "-fno-stack-protector",
+        f"-femit-bin={runtime}",
+        "--cache-dir",
+        str(output / "zig-cache"),
+        "--global-cache-dir",
+        str(core / "build/zig-global-cache"),
+        "-mcpu=baseline" + ("+reserve_x18" if args.ndk else ""),
+        *(["-target", "aarch64-linux-android.28"] if args.ndk else []),
+    ],
+    check=True,
+)
 files = [
     source / "signal-contract.c",
     domain / "signal-router.c",
     domain / "signal-quiescence.c",
     domain / "signal-interpose.c",
     domain / "signal-stack.S",
+    runtime,
 ]
 command = [
     compiler,
@@ -84,6 +107,7 @@ result = subprocess.run(
                 str(p): hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in [
                     *files,
+                    contract,
                     domain / "signal-router.h",
                     domain / "signal-stack.h",
                     domain / "nonlocal-mask.h",

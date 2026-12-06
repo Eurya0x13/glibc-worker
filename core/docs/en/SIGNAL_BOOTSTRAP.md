@@ -100,6 +100,13 @@ original `ucontext_t` for kernel return. The prefix masks delivery while
 selecting the Host continuation, then applies the predecessor's action mask
 and `SA_NODEFER` rule. A nested Host handler uses the live Host register.
 
+The guarded entry classifies synchronous faults using the interrupted stack
+and the switch instruction range. An admitted Guest fault can use a scoped
+route for its original PC. An unclaimed Guest fault or a fault in a switch
+terminates with the original signal number. Host faults and asynchronous
+packets retain the preceding Host action. The adopted service applies the
+same six-signal classification with the interrupted thread pointer.
+
 The launcher starts the guarded runtime after ART and HotSpot register
 their kernel actions and keeps those actions stable through shutdown. Updates
 to user handlers behind an unchanged ART action still use ART's registration
@@ -107,7 +114,9 @@ interface. Code that directly re-registers kernel actions, or asks ART to
 reclaim the kernel entry with `EnsureFrontOfChain`, must wait until the
 guarded runtime has shut down. Linux exposes one process-wide disposition
 per signal. The SDK verifies its installed entries at startup, carrier
-admission and shutdown. See the [JNI SDK contract](../../../android-jni/docs/en/RUNTIME.md#arm64-guest-code-that-uses-x18).
+admission and shutdown. A failed verification invalidates further entry into
+the guarded runtime, even if the old disposition is restored. See the
+[JNI SDK contract](../../../android-jni/docs/en/RUNTIME.md#arm64-guest-code-that-uses-x18).
 
 ## Launcher-owned JVM integration
 

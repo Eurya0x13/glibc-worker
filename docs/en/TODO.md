@@ -126,7 +126,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
   - [x] Define which DSO pins and retires C++ `thread_local` destructors,
     or reject images outside that capability on admission. Distinguish
     ELF attestation from ABI, dependency, and TLS review.
-- [ ] **15. Unify fault ownership.** Make real routing follow the
+- [x] **15. Unify fault ownership.** Make real routing follow the
   Host/Guest fault contract for `SIGTRAP`, `SIGSYS`, and switch
   windows. Give Host integration ownership of signal registration,
   x18 protection, and invalidation.

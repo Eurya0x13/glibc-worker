@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "signal-router.h"
+#include "signal-contract-internal.h"
 #include "signal-stack.h"
 #include "nonlocal-mask.h"
 #include "signal-deferred.h"
@@ -288,11 +289,6 @@ int signal_router_defer_faults(const int *notifications) {
   return result;
 }
 
-static int fault_number(int number) {
-  return number == SIGSEGV || number == SIGBUS || number == SIGILL ||
-         number == SIGFPE || number == SIGTRAP || number == SIGSYS;
-}
-
 static int fault_lane(int number) {
   const int faults[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGSYS};
   for (int i = 0; i < GW_SIGNAL_FAULT_LANES; ++i) {
@@ -355,7 +351,7 @@ static int widen_host_fault_routes(void) {
 
 static int fault_routed(int number) {
   return atomic_load_explicit(&guest_faults, memory_order_acquire) &&
-         fault_number(number);
+         gw_signal_fault_number(number);
 }
 
 static struct sigaction logical_action(struct disposition *record, int number) {
@@ -1244,7 +1240,7 @@ int signal_router_guest_faults(void) {
     return EALREADY;
   }
   for (int number = 1; number < NSIG; ++number) {
-    if (!fault_number(number)) {
+    if (!gw_signal_fault_number(number)) {
       continue;
     }
     struct sigaction action;
@@ -1292,7 +1288,7 @@ int signal_router_select(int number, const siginfo_t *info, void *token) {
      * retrying the fault forever. This rule does not apply to async packets.
      * https://github.com/torvalds/linux/blob/v6.12/kernel/signal.c
      * See force_sig_info_to_task(). */
-    if (info->si_code > 0 && fault_number(number)) {
+    if (gw_signal_sync_fault(number, info->si_code)) {
       return 2;
     }
     return 0;

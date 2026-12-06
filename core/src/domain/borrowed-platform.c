@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "borrowed-platform.h"
 #include "borrowed-platform-layout.h"
+#include "signal-contract-internal.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -39,6 +40,7 @@ _Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "signal carrier publication");
 _Static_assert(offsetof(ucontext_t, uc_sigmask) == 40, "kernel mask ABI");
 _Static_assert(offsetof(ucontext_t, uc_mcontext.sp) == 432, "ARM64 kernel SP");
 _Static_assert(offsetof(ucontext_t, uc_mcontext.pc) == 440, "ARM64 kernel PC");
+_Static_assert(offsetof(siginfo_t, si_code) == 8, "Linux signal code ABI");
 _Static_assert(sizeof(struct kernel_action) == 32, "kernel action ABI");
 _Static_assert(offsetof(struct kernel_action, mask) == 24, "kernel action ABI");
 _Static_assert(offsetof(struct domain, sp) == 0, "ARM64 saved SP");
@@ -62,6 +64,24 @@ HIDDEN void gw_borrowed_platform_signal(int, void *, void *);
 static pthread_mutex_t carrier_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t installed;
 static int started, attempted;
+static _Atomic int invalidated;
+
+/* The assembly entry has restored the Host platform register and stack.
+ * A fault inside the switch cannot be resumed by either domain's handler. */
+HIDDEN int gw_borrowed_platform_fault(int number, siginfo_t *info,
+                                      void *context, int origin) {
+  if (!gw_signal_sync_fault(number, info->si_code)) {
+    return 0;
+  }
+  if (origin == 1 && gw_host_fault_chain_claim(number, info, context)) {
+    return 1;
+  }
+  gw_signal_default_fault(number);
+}
+
+HIDDEN int gw_borrowed_platform_error(void) {
+  return atomic_load_explicit(&invalidated, memory_order_acquire);
+}
 
 static struct platform_carrier *find_carrier(uintptr_t tp) {
   for (struct platform_block *block = atomic_load(&gw_borrowed_platform_blocks);
@@ -156,6 +176,9 @@ HIDDEN int gw_borrowed_platform_verify(void) {
   if (!started) {
     return EINVAL;
   }
+  if (gw_borrowed_platform_error()) {
+    return EOWNERDEAD;
+  }
   for (int number = 1; number <= 64; ++number) {
     struct kernel_action actual;
     struct kernel_action expected = gw_borrowed_platform_actions[number];
@@ -164,9 +187,11 @@ HIDDEN int gw_borrowed_platform_verify(void) {
     }
     int error = action(number, NULL, &actual);
     if (error) {
+      atomic_store_explicit(&invalidated, 1, memory_order_release);
       return error;
     }
     if (!same_action(&actual, &expected)) {
+      atomic_store_explicit(&invalidated, 1, memory_order_release);
       fprintf(stderr,
               "Borrowed carrier lost kernel signal %d "
               "(entry changed: %d, flags changed: %d, mask changed: %d)\n",

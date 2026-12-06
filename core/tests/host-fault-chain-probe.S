@@ -44,5 +44,15 @@ gw_test_fpe_resume:
     mov $83, %eax
     ret
 .size gw_test_fpe,.-gw_test_fpe
+
+.global gw_test_syscall, gw_test_syscall_return, gw_test_syscall_end
+.type gw_test_syscall,@function
+gw_test_syscall:
+    mov $39, %eax
+    syscall
+gw_test_syscall_return:
+    ret
+gw_test_syscall_end:
+.size gw_test_syscall,.-gw_test_syscall
 #endif
 .section .note.GNU-stack,"",%progbits

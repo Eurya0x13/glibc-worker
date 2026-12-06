@@ -142,7 +142,6 @@ host_sources = [
     core / "signal-bootstrap.c",
     root / "core/src/bootstrap/clone.S",
     root / "core/src/bootstrap/loader_image.c",
-    root / "core/src/domain/signal-contract.c",
     root / "bionic-dlopen/src/loader.c",
     root / "bionic-dlopen/src/elf_route.c",
     *sorted((project / "src/host").glob("*.c")),

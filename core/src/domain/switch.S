@@ -1,11 +1,14 @@
 /* Cooperative call boundary. Each suspended stack retains its frames.
  * The ARM64 borrowed-carrier signal entry uses the switch labels below.
  * TLS accesses and stack protectors must never be emitted in this routine. */
+.global gw_domain_switch_begin, gw_domain_switch_end
+.hidden gw_domain_switch_begin, gw_domain_switch_end
 #if defined(__x86_64__)
 .text
 .global domain_swap
 .type domain_swap,@function
 domain_swap:
+gw_domain_switch_begin:
     mov %rsp, 0(%rdi)
     lea .Lresume(%rip), %rax
     mov %rax, 16(%rdi)
@@ -43,6 +46,7 @@ domain_swap:
     mov 0(%r9), %rsp
     xor %edx, %edx
     jmp *16(%r9)
+gw_domain_switch_end:
 .Lresume:
     ret
 .Lfatal:
@@ -56,6 +60,7 @@ domain_swap:
 .global domain_swap
 .type domain_swap,%function
 domain_swap:
+gw_domain_switch_begin:
     mov x9, sp
     mrs x10, tpidr_el0
     stp x9, x10, [x0]
@@ -100,6 +105,7 @@ gw_domain_arm64_stack_moved:
 gw_domain_arm64_platform_loaded:
     ldr x9, [x1, #16]
     br x9
+gw_domain_switch_end:
 .Lresume:
     ret
 .size domain_swap,.-domain_swap

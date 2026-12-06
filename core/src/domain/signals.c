@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "signals.h"
+#include "signal-contract-internal.h"
 #include "signal-stack.h"
 #include "signal-relay.h"
 #include "raw_syscall.h"
@@ -483,9 +484,7 @@ __attribute__((no_stack_protector)) uintptr_t
 domain_guest_thread_select(int number, const siginfo_t *information) {
   if (number == atomic_load_explicit(&guest_kernel_notification,
                                      memory_order_acquire) ||
-      (information->si_code > 0 &&
-       (number == SIGSEGV || number == SIGBUS || number == SIGILL ||
-        number == SIGFPE || number == SIGTRAP || number == SIGSYS))) {
+      gw_signal_sync_fault(number, information->si_code)) {
     return atomic_load_explicit(&guest_kernel_entry, memory_order_acquire);
   }
   return 0;
@@ -509,13 +508,8 @@ __attribute__((no_stack_protector)) void domain_guest_thread_dispatch(
       atomic_load_explicit(&guest_kernel_notification, memory_order_acquire)) {
     return; /* Native entry is not yet bound. No Guest sender is admitted. */
   }
-  if (info->si_code > 0 &&
-      (number == SIGSEGV || number == SIGBUS || number == SIGILL ||
-       number == SIGFPE || number == SIGTRAP || number == SIGSYS)) {
-    /* No matching Guest entry was configured. A Host VM handler must never
-     * interpret this foreign GNU execution frame as its own fault. */
-    gw_raw3(SYS_exit_group, 96, 0, 0);
-    __builtin_unreachable();
+  if (gw_signal_sync_fault(number, info->si_code)) {
+    gw_signal_default_fault(number);
   }
   const ucontext_t *frame = context;
   uint64_t interrupted;
@@ -1144,6 +1138,16 @@ static void dispatch_core(int number, siginfo_t *info, void *context,
   (void)entry_mask;
 #endif
 #ifdef GW_DOMAIN_CHAIN
+  int fault = gw_signal_sync_fault(number, info->si_code);
+  if (slot && fault) {
+    extern const char gw_domain_switch_begin[], gw_domain_switch_end[];
+    uintptr_t pc = gw_signal_interrupted_pc(context);
+    if (pc >= (uintptr_t)gw_domain_switch_begin &&
+        pc < (uintptr_t)gw_domain_switch_end) {
+      gw_signal_default_fault(number);
+    }
+  }
+
   if (signal_router_dispatch_internal(number, info, context, token)) {
 #ifdef __GLIBC__
     if (number == GW_GNU_HOST_SETXID && slot &&
@@ -1170,9 +1174,8 @@ static void dispatch_core(int number, siginfo_t *info, void *context,
   int saved_errno = errno;
   if (interrupted_tp != slot->host_tp) {
     save_guest_control(slot->exchange, context);
-    if (slot->exchange->guest_signal && info->si_code > 0 &&
-        (number == SIGSEGV || number == SIGBUS || number == SIGILL ||
-         number == SIGFPE || number == SIGTRAP || number == SIGSYS)) {
+    if (slot->exchange->guest_signal &&
+        gw_signal_sync_fault(number, info->si_code)) {
       struct domain_signal_call call = {
           .entry = slot->exchange->guest_signal,
           .tp = interrupted_tp,
@@ -1215,7 +1218,7 @@ static void dispatch_core(int number, siginfo_t *info, void *context,
       /* An unrelated Guest fault is not a JVM implicit exception. Fail
        * closed instead of asking HotSpot to interpret a foreign stack. */
       if (interrupted_tp != slot->host_tp) {
-        _exit(96);
+        gw_signal_default_fault(number);
       }
       forward_host(number, info, context, token, slot, interrupted_tp,
                    entry_mask, -1);
@@ -1246,9 +1249,8 @@ static void dispatch_core(int number, siginfo_t *info, void *context,
 #endif
 #ifdef GW_DOMAIN_CHAIN
   else {
-    if (interrupted_tp != slot->host_tp && info->si_code > 0 &&
-        (number == SIGBUS || number == SIGILL || number == SIGFPE)) {
-      _exit(96);
+    if (interrupted_tp != slot->host_tp && fault) {
+      gw_signal_default_fault(number);
     }
     if (interrupted_tp != slot->host_tp) {
       int index = number == SIGUSR2   ? 0

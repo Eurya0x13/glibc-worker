@@ -59,6 +59,17 @@ gw_borrowed_platform_signal:
     // A suspended Host stack and the signal alternate stack already carry
     // a live Host x18, except during the architectural switch window.
     ldp x10, x11, [x21, #432]              // interrupted sp, pc
+    mov w14, wzr
+    adrp x12, gw_domain_switch_begin
+    add x12, x12, :lo12:gw_domain_switch_begin
+    adrp x13, gw_domain_switch_end
+    add x13, x13, :lo12:gw_domain_switch_end
+    cmp x11, x12
+    b.lo .Lcheck_platform_window
+    cmp x11, x13
+    b.hs .Lcheck_platform_window
+    mov w14, #2                           // incomplete switch
+.Lcheck_platform_window:
     adrp x12, gw_domain_arm64_stack_moved
     add x12, x12, :lo12:gw_domain_arm64_stack_moved
     adrp x13, gw_domain_arm64_platform_loaded
@@ -72,15 +83,17 @@ gw_borrowed_platform_signal:
     cmp x10, x12
     b.lo .Lcheck_alternate
     cmp x10, x13
-    b.lo .Lforward
+    b.lo .Lselect_fault
 .Lcheck_alternate:
     ldp x12, x13, [x9, #32]                // Host alternate (including autodisarm)
     cmp x10, x12
     b.lo .Lrestore_platform
     cmp x10, x13
-    b.lo .Lforward
+    b.lo .Lselect_fault
 
 .Lrestore_platform:
+    cmp w14, #0
+    cinc w14, w14, eq                     // Guest, or incomplete switch
     ldr x11, [x9, #8]
     ldr x18, [x11, #120]
     ldp x12, x13, [x11, #192]
@@ -93,16 +106,28 @@ gw_borrowed_platform_signal:
     cmp x23, x12
     b.lo .Lcheck_entry_alternate
     cmp x23, x13
-    b.lo .Lforward
+    b.lo .Lselect_fault
 .Lcheck_entry_alternate:
     ldp x12, x13, [x9, #32]
     cmp x23, x12
     b.lo .Luse_host_stack
     cmp x23, x13
-    b.lo .Lforward
+    b.lo .Lselect_fault
 .Luse_host_stack:
     ldr x12, [x11]
     mov sp, x12
+
+.Lselect_fault:
+    cbz w14, .Lforward
+    ldr w9, [x20, #8]                     // siginfo.si_code
+    cmp w9, #0
+    b.le .Lforward
+    mov w0, w19
+    mov x1, x20
+    mov x2, x21
+    mov w3, w14
+    bl gw_borrowed_platform_fault
+    cbnz w0, .Lreturn
 
 .Lforward:
     mov x0, #2                            // SIG_SETMASK
@@ -117,6 +142,7 @@ gw_borrowed_platform_signal:
     mov x1, x20
     mov x2, x21
     blr x22
+.Lreturn:
     mov sp, x23
     .cfi_def_cfa sp, 64
     ldp x23, x30, [sp, #32]

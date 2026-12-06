@@ -335,7 +335,11 @@ void gw_domain_loader_end(void) {
 }
 
 static int reject_damaged_router(struct fb_call *call, int sequence) {
-  if (!signal_router_error()) {
+  int damaged = signal_router_error();
+#if defined(__ANDROID__) && defined(__aarch64__)
+  damaged |= gw_domain_borrowed_x18 && gw_borrowed_platform_error();
+#endif
+  if (!damaged) {
     return 0;
   }
 

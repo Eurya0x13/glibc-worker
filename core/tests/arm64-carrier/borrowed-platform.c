@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "borrowed-platform.h"
+#include "host_fault_chain.h"
 #include "raw_syscall.h"
 
 #include <assert.h>
@@ -7,6 +8,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -16,6 +18,7 @@ extern uintptr_t test_borrowed_platform_swap(
     uintptr_t);
 extern void test_platform_handler(int, siginfo_t *, void *);
 extern void domain_start(void);
+extern const char guest_trap_pc[], guest_trap_resume[];
 
 static _Alignas(16) unsigned char guest_stack[65536];
 static _Alignas(16) unsigned char alternate_stack[65536];
@@ -67,19 +70,93 @@ static void occupy_guest(void *unused) {
   _exit(35);
 }
 
-static void assert_nested_delivery(int number) {
-  watched_signal = number;
-  entries = 0;
+static void seed_guest(void (*entry)(void *)) {
   guest = (struct domain){.sp = (uintptr_t)(guest_stack + sizeof guest_stack),
                           .tp = (uintptr_t)__builtin_thread_pointer(),
                           .pc = (uintptr_t)domain_start};
-  guest.saved[1] = (uintptr_t)occupy_guest;
+  guest.saved[1] = (uintptr_t)entry;
+}
+
+static void assert_nested_delivery(int number) {
+  watched_signal = number;
+  entries = 0;
+  seed_guest(occupy_guest);
 
   assert(test_borrowed_platform_swap(&host, &guest, &stacks, host_marker) ==
          host_marker);
   assert(entries == 2);
   uintptr_t inactive = 0;
   assert(gw_borrowed_platform_signal_x18(&inactive) == ENOENT);
+}
+
+static void guest_trap(void *unused) {
+  (void)unused;
+  __asm__ volatile(
+      "mov x18, %0\n"
+      ".global guest_trap_pc, guest_trap_resume\n"
+      "guest_trap_pc: brk #0\n"
+      "guest_trap_resume:\n"
+      :
+      : "r"(guest_marker)
+      : "memory");
+  uintptr_t live;
+  __asm__ volatile("mov %0, x18" : "=r"(live));
+  if (live != guest_marker) {
+    _exit(36);
+  }
+  domain_swap(&guest, &host);
+  _exit(37);
+}
+
+static void unexpected_host_fault(int number, siginfo_t *info, void *context) {
+  (void)number;
+  (void)info;
+  (void)context;
+  _exit(38);
+}
+
+static int repair_guest_trap(int number, siginfo_t *info, void *context,
+                             void *unused) {
+  (void)unused;
+  ucontext_t *frame = context;
+  uintptr_t live;
+  __asm__ volatile("mov %0, x18" : "=r"(live));
+  if (number != SIGTRAP || info->si_code <= 0 || live != host_marker ||
+      frame->uc_mcontext.regs[18] != guest_marker ||
+      frame->uc_mcontext.pc != (uintptr_t)guest_trap_pc) {
+    _exit(39);
+  }
+  frame->uc_mcontext.pc = (uintptr_t)guest_trap_resume;
+  return 1;
+}
+
+static void assert_fault_routes(void) {
+  struct gw_host_fault_route_config config = {
+      .begin = (uintptr_t)guest_trap_pc,
+      .end = (uintptr_t)guest_trap_resume,
+      .dispatch = repair_guest_trap,
+  };
+  struct gw_host_fault_route *route;
+  assert(!gw_host_fault_chain_publish(SIGTRAP, &config, &route));
+  seed_guest(guest_trap);
+  assert(test_borrowed_platform_swap(&host, &guest, &stacks, host_marker) ==
+         host_marker);
+  assert(!gw_host_fault_chain_retire(route));
+
+  const int faults[] = {SIGTRAP, SIGSEGV};
+  for (unsigned i = 0; i < sizeof faults / sizeof faults[0]; ++i) {
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+      seed_guest(guest_trap);
+      struct domain *target = faults[i] == SIGTRAP ? &guest : NULL;
+      test_borrowed_platform_swap(&host, target, &stacks, host_marker);
+      _exit(40);
+    }
+    int status;
+    assert(waitpid(child, &status, 0) == child);
+    assert(WIFSIGNALED(status) && WTERMSIG(status) == faults[i]);
+  }
 }
 
 int main(void) {
@@ -92,6 +169,11 @@ int main(void) {
   assert(!sigaction(SIGUSR1, &predecessor, NULL));
   predecessor.sa_flags |= SA_ONSTACK;
   assert(!sigaction(SIGUSR2, &predecessor, NULL));
+  struct sigaction fault = {.sa_sigaction = unexpected_host_fault,
+                            .sa_flags = SA_SIGINFO | SA_ONSTACK};
+  assert(!sigaction(SIGTRAP, &fault, NULL));
+  assert(!sigaction(SIGSEGV, &fault, NULL));
+  assert(!gw_host_fault_chain_install(SIGTRAP));
 
   stack_t alternate = {.ss_sp = alternate_stack,
                        .ss_size = sizeof alternate_stack};
@@ -100,15 +182,16 @@ int main(void) {
   assert(!gw_borrowed_platform_stack(&stacks));
   assert(!gw_borrowed_platform_install());
   assert(!gw_borrowed_platform_verify());
+  assert_nested_delivery(SIGUSR1);
+  assert_nested_delivery(SIGUSR2);
+  assert_fault_routes();
+
   struct sigaction original, changed = {.sa_handler = SIG_IGN};
   assert(!sigemptyset(&changed.sa_mask));
   assert(!sigaction(SIGURG, &changed, &original));
   assert(gw_borrowed_platform_verify() == EOWNERDEAD);
   assert(!sigaction(SIGURG, &original, NULL));
-  assert(!gw_borrowed_platform_verify());
-
-  assert_nested_delivery(SIGUSR1);
-  assert_nested_delivery(SIGUSR2);
+  assert(gw_borrowed_platform_verify() == EOWNERDEAD);
 
   assert(!gw_borrowed_platform_restore());
   assert(!sigaltstack(&original_alternate, NULL));

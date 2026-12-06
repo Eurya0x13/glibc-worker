@@ -6,9 +6,17 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <time.h>
+#if defined(__x86_64__) && !defined(__ANDROID__)
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#endif
 
 extern const char gw_test_fault_pc[], gw_test_fault_resume[];
 extern int gw_test_fault(void);
@@ -191,6 +199,55 @@ static void hardware_fpe(void) {
 }
 #endif
 
+#if defined(__x86_64__) && !defined(__ANDROID__)
+extern const char gw_test_syscall_return[], gw_test_syscall_end[];
+extern long gw_test_syscall(void);
+
+static int repair_syscall(int number, siginfo_t *info, void *frame,
+                          void *unused) {
+  (void)unused;
+  assert(number == SIGSYS && info->si_code > 0 &&
+         info->si_syscall == SYS_getpid);
+  ucontext_t *context = frame;
+  assert(gw_signal_interrupted_pc(context) ==
+         (uintptr_t)gw_test_syscall_return);
+  context->uc_mcontext.gregs[REG_RAX] = 83;
+  return 1;
+}
+
+static void syscall_fault(void) {
+  pid_t child = fork();
+  assert(child >= 0);
+  if (!child) {
+    const struct gw_host_fault_route_config config = {
+        .begin = (uintptr_t)gw_test_syscall_return,
+        .end = (uintptr_t)gw_test_syscall_end,
+        .dispatch = repair_syscall};
+    struct gw_host_fault_route *route;
+    assert(!gw_host_fault_chain_install(SIGSYS));
+    assert(!gw_host_fault_chain_publish(SIGSYS, &config, &route));
+
+    /* Install only in the test child. Linux reports its following PC. */
+    struct sock_filter filter[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_getpid, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog program = {.len = sizeof filter / sizeof filter[0],
+                                 .filter = filter};
+    assert(!prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
+    assert(!prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program));
+    assert(gw_test_syscall() == 83);
+    assert(!gw_host_fault_chain_retire(route));
+    _exit(0);
+  }
+  int status;
+  assert(waitpid(child, &status, 0) == child);
+  assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+#endif
+
 int main(int argc, char **argv) {
   assert(argc == 2 || (argc == 3 && !strcmp(argv[2], "--retained")));
   int simulate_vm = argc == 3;
@@ -228,6 +285,9 @@ int main(int argc, char **argv) {
   assert(sigaction(SIGILL, &before, NULL) == 0);
 #if defined(__x86_64__)
   hardware_fpe();
+#ifndef __ANDROID__
+  syscall_fault();
+#endif
 #endif
   return 0;
 }
