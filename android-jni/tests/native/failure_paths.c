@@ -9,6 +9,7 @@
 #include <string.h>
 #include "host_internal.h"
 #include "guest_internal.h"
+#include "guest_image_registry.h"
 
 static struct full_bridge bridge;
 static struct host_context service_context;
@@ -227,7 +228,68 @@ static void partial_local_args(void) {
   CHECK(!atomic_load(&bridge.live_local));
 }
 
+static void guest_image_registry(void) {
+  const int slot = FB_MODULES - 1;
+  const uint64_t original = FB_MODULE_TAG | (UINT64_C(1) << 8) | FB_MODULES;
+  const uint64_t reused = original + (UINT64_C(1) << 8);
+  const uint64_t malformed = original | GW_GUEST_IMAGE_MAPPED;
+  static int image_handle, map_storage;
+  struct link_map *map = (void *)&map_storage;
+  struct gw_guest_image_mapping mapping = {&image_handle, map, 7};
+  const struct gw_guest_image_hooks hooks = {0};
+  void *handle = &image_handle;
+
+  /* This fixture owns the slots exclusively before starting the worker. */
+  CHECK(!gw_guest_image_reserve(malformed) && gw_guest_image_reserve(original));
+  CHECK(gw_guest_image_probe(slot, original) == GW_GUEST_IMAGE_RESERVED);
+  CHECK(gw_guest_image_handle(original, &handle) && !handle);
+  CHECK(!gw_guest_image_begin_close(original, &handle));
+  gw_guest_image_record_mapping(original, &mapping);
+  CHECK(gw_guest_image_probe(slot, original) == GW_GUEST_IMAGE_CALLABLE);
+  CHECK(gw_guest_image_probe(slot, malformed) == GW_GUEST_IMAGE_STALE);
+  CHECK(gw_guest_image_provider(map, 7) == original);
+  CHECK(!gw_guest_image_commit(original));
+  CHECK(gw_guest_image_record_hooks(original, &hooks));
+  gw_guest_onload on_load;
+  CHECK(gw_guest_image_load_hook(original, &on_load) && !on_load);
+  CHECK(gw_guest_image_commit(original) && !gw_guest_image_commit(original));
+
+  gw_guest_onunload on_unload;
+  CHECK(gw_guest_image_prepare_unload(original, 0, &on_unload) ==
+            GW_GUEST_UNLOAD_INVOKE &&
+        !on_unload);
+  CHECK(gw_guest_image_probe(slot, original) == GW_GUEST_IMAGE_CALLABLE);
+  CHECK(gw_guest_image_prepare_unload(original, 1, &on_unload) ==
+        GW_GUEST_UNLOAD_SKIP);
+  CHECK(gw_guest_image_begin_close(original, &handle) &&
+        handle == &image_handle);
+  CHECK(!gw_guest_image_begin_close(original, &handle));
+  gw_guest_image_finish_close(original, 1);
+  CHECK(gw_guest_image_probe(slot, original) == GW_GUEST_IMAGE_STALE);
+
+  CHECK(gw_guest_image_reserve(reused));
+  mapping.serial = 8; /* GNU ld.so can reuse the same link_map address. */
+  gw_guest_image_record_mapping(reused, &mapping);
+  CHECK(gw_guest_image_probe(slot, reused) == GW_GUEST_IMAGE_CALLABLE &&
+        gw_guest_image_probe(slot, original) == GW_GUEST_IMAGE_STALE);
+  CHECK(!gw_guest_image_provider(map, 7) &&
+        gw_guest_image_provider(map, 8) == reused);
+  CHECK(gw_guest_image_begin_close(reused, &handle) && handle == &image_handle);
+  gw_guest_image_finish_close(reused, 0);
+  CHECK(!gw_guest_image_reserve(reused + (UINT64_C(1) << 8)));
+  CHECK(!gw_guest_image_handle(reused, &handle) && !handle);
+  CHECK(gw_guest_image_provider(map, 8) == reused);
+
+  const uint64_t empty_abort = FB_MODULE_TAG | (UINT64_C(1) << 8) | 1;
+  CHECK(gw_guest_image_reserve(empty_abort));
+  gw_guest_image_record_mapping(empty_abort, NULL);
+  CHECK(gw_guest_image_begin_close(empty_abort, &handle) && !handle);
+  gw_guest_image_finish_close(empty_abort, 1);
+  CHECK(gw_guest_image_probe(0, empty_abort) == GW_GUEST_IMAGE_STALE);
+}
+
 int main(void) {
+  guest_image_registry();
   gw_host_bridge = &bridge;
   atomic_store(&bridge.running, 1);
   gw_host_jni_version = 0x00010008;
@@ -380,7 +442,8 @@ int main(void) {
   CHECK(!atomic_load(&bridge.live_local) && !atomic_load(&bridge.live_global));
   printf(
       "{\"result\":\"PASS\",\"checks\":%u,\"depth_recovery\":true,\"oom_"
-      "rollback\":true,\"id_index_oom_rollback\":true,\"context_status\":true}"
+      "rollback\":true,\"id_index_oom_rollback\":true,\"context_status\":true,"
+      "\"guest_image_registry\":true}"
       "\n",
       checks);
 }

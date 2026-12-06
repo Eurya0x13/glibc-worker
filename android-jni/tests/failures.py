@@ -30,6 +30,23 @@ subprocess.run(
 )
 obj = out / "host_store.o"
 build(obj)
+subprocess.run(
+    [
+        os.environ.get("ZIG", "zig"),
+        "build",
+        "--build-file",
+        str(root / "android-jni/build.zig"),
+        "guest-images",
+        "--prefix",
+        str(out),
+        "--cache-dir",
+        str(out / "zig-cache"),
+        "--global-cache-dir",
+        str(root / "android-jni/build/zig-global-cache"),
+        "-Dcpu=baseline",
+    ],
+    check=True,
+)
 route_object = out / "elf_route.o"
 subprocess.run(
     ["python3", str(root / "scripts/build-elf-route.py"), str(route_object)],
@@ -88,6 +105,7 @@ cmd = [
     *("-I" + str(root / p) for p in includes),
     *(str(root / p) for p in sources),
     str(obj),
+    str(out / "guest_image_registry.o"),
     str(route_object),
     *ffi,
     "-ldl",
@@ -110,5 +128,6 @@ if r.returncode:
 d = json.loads(r.stdout)
 assert d["result"] == "PASS"
 assert d["id_index_oom_rollback"]
+assert d["guest_image_registry"]
 (out / "summary.json").write_text(json.dumps(d, indent=2) + "\n")
 print("Production failure paths: PASS")

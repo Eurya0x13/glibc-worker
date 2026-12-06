@@ -73,6 +73,11 @@ identifies the actual executable mapping and its generation. A binding
 records that generation and the applicable retention rule. This also applies
 to entries returned by symbol lookup.
 
+The Guest registry associates each bridge generation with the GNU
+`link_map` and its serial. If a mapping address is recycled, its serial
+must still match to identify a managed provider. A failed `dlclose`
+retains the mapping record and closes admission for that generation.
+
 - For the owner image and its normal ELF dependency closure, the owner's
   execution scope keeps the code mapped. The proof uses glibc's dependency
   list under the loader lock and includes hidden function addresses.

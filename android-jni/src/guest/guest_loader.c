@@ -15,6 +15,7 @@
 #include "native_plan.h"
 #include "typed_native.h"
 #include "guest_internal.h"
+#include "guest_image_registry.h"
 #ifdef GW_JNI_BORROWED_SERVICE
 #include "tls_admission.h"
 #endif
@@ -29,20 +30,8 @@ extern void gw_domain_native_leave(int, int);
 extern int gw_domain_guest_active(void);
 #endif
 
-/* One slot per guest image, indexed by the low byte of the module id. The
-   slot is claimed under modules_lock before dlopen runs so two loads of the
-   same id cannot both proceed; the lock is never held across dlopen/dlclose
-   or JNI_OnLoad, which may re-enter the bridge as nested JNI calls. */
-struct guest_module {
-  uint64_t id;
-  void *handle;
-  struct link_map *map;
-  uint64_t serial;
-  jint (*on_load)(JavaVM *, void *);
-  void (*on_unload)(JavaVM *, void *);
-  int committed, unload_prepared;
-};
-static struct guest_module modules[FB_MODULES];
+/* POSIX and JNI callbacks run outside the registry mutex. The Host's module
+ * scopes keep the images mapped while the bridge uses their snapshots. */
 static struct native_plan_cache native_plans;
 static pthread_mutex_t modules_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -158,15 +147,14 @@ static void audit_borrowed_tls(struct fb_call *cmd, void *handle,
 
 /* Open the image on the GNU loader thread. JNI initialization runs separately
  * because its Java calls must return through the calling carrier's context. */
-static void open_image(struct fb_call *cmd, struct guest_module *module) {
+static void open_image(struct fb_call *cmd) {
   pthread_mutex_lock(&modules_lock);
-  if (module->id) {
-    pthread_mutex_unlock(&modules_lock);
+  int reserved = gw_guest_image_reserve(cmd->module);
+  pthread_mutex_unlock(&modules_lock);
+  if (!reserved) {
     cmd->error = 1;
     return;
   }
-  module->id = cmd->module;
-  pthread_mutex_unlock(&modules_lock);
 
   const char *path = (const char *)cmd->args[0].l;
   void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
@@ -179,6 +167,10 @@ static void open_image(struct fb_call *cmd, struct guest_module *module) {
         (int)sizeof cmd->diagnostic) {
       fprintf(stderr, "Guest dlopen: %s\n", diagnostic);
     }
+
+    pthread_mutex_lock(&modules_lock);
+    gw_guest_image_record_mapping(cmd->module, NULL);
+    pthread_mutex_unlock(&modules_lock);
     return;
   }
 
@@ -196,10 +188,9 @@ static void open_image(struct fb_call *cmd, struct guest_module *module) {
       break;
     }
   }
+  struct gw_guest_image_mapping mapping = {handle, map, serial};
   pthread_mutex_lock(&modules_lock);
-  module->handle = handle;
-  module->map = map;
-  module->serial = serial;
+  gw_guest_image_record_mapping(cmd->module, &mapping);
   pthread_mutex_unlock(&modules_lock);
   Dl_info libc = {0};
   dladdr((void *)malloc, &libc);
@@ -207,7 +198,7 @@ static void open_image(struct fb_call *cmd, struct guest_module *module) {
   dprintf(2,
           "GUEST_IMAGE_EVENT phase=open handle=%llx pid=%d tid=%ld image=%s "
           "libc=%s\n",
-          (unsigned long long)module->id, getpid(), syscall(SYS_gettid),
+          (unsigned long long)cmd->module, getpid(), syscall(SYS_gettid),
           map ? map->l_name : path,
           libc.dli_fname ? libc.dli_fname : "UNKNOWN");
 #ifdef GW_JNI_BORROWED_SERVICE
@@ -216,63 +207,99 @@ static void open_image(struct fb_call *cmd, struct guest_module *module) {
     return; /* Still provisional: Host rolls back without calling JNI_OnLoad. */
   }
 #endif
-  module->on_load = dlsym(handle, "JNI_OnLoad");
-  module->on_unload = dlsym(handle, "JNI_OnUnload");
+  struct gw_guest_image_hooks hooks = {.load = dlsym(handle, "JNI_OnLoad"),
+                                       .unload = dlsym(handle, "JNI_OnUnload")};
+  pthread_mutex_lock(&modules_lock);
+  int recorded = gw_guest_image_record_hooks(cmd->module, &hooks);
+  pthread_mutex_unlock(&modules_lock);
+  if (!recorded) {
+    cmd->error = 1;
+  }
 }
 
-static jint call_on_load(const struct guest_module *module) {
+static jint call_on_load(uint64_t id) {
+  gw_guest_onload load;
+  pthread_mutex_lock(&modules_lock);
+  int available = gw_guest_image_load_hook(id, &load);
+  pthread_mutex_unlock(&modules_lock);
+  if (!available) {
+    return JNI_ERR;
+  }
+
   /* JNI_OnLoad may re-enter the bridge with a deeper call slot. */
   gdepth++;
-  jint version =
-      module->on_load ? module->on_load(&fg_vm, NULL) : JNI_VERSION_1_1;
+  jint version = load ? load(&fg_vm, NULL) : JNI_VERSION_1_1;
   gdepth--;
   return version;
 }
 
-static void call_on_unload(const struct guest_module *module) {
+static int prepare_unload(uint64_t id, int legacy) {
+  gw_guest_onunload unload;
+  pthread_mutex_lock(&modules_lock);
+  enum gw_guest_image_unload action =
+      gw_guest_image_prepare_unload(id, legacy, &unload);
+  pthread_mutex_unlock(&modules_lock);
+  if (action != GW_GUEST_UNLOAD_INVOKE) {
+    return action == GW_GUEST_UNLOAD_SKIP;
+  }
+
   gdepth++;
-  if (module->on_unload) {
-    module->on_unload(&fg_vm, NULL);
+  if (unload) {
+    unload(&fg_vm, NULL);
   }
   gdepth--;
+  return 1;
 }
 
-static void close_image(struct fb_call *cmd, struct guest_module *module) {
-  if (module->handle) {
-    int rc = dlclose(module->handle);
+static void close_image(struct fb_call *cmd) {
+  void *handle;
+  pthread_mutex_lock(&modules_lock);
+  int claimed = gw_guest_image_begin_close(cmd->module, &handle);
+  pthread_mutex_unlock(&modules_lock);
+  if (!claimed) {
+    cmd->error = 12;
+    return;
+  }
+
+  int closed = 1;
+  if (handle) {
+    int rc = dlclose(handle);
     dprintf(2, "GUEST_IMAGE_EVENT phase=close handle=%llx rc=%d\n",
-            (unsigned long long)module->id, rc);
+            (unsigned long long)cmd->module, rc);
     if (rc) {
+      closed = 0;
       cmd->error = 12;
-      snprintf(cmd->diagnostic, sizeof cmd->diagnostic, "%s", dlerror());
-      return; /* Mapping state is uncertain: Host retains the record. */
+      const char *diagnostic = dlerror();
+      snprintf(cmd->diagnostic, sizeof cmd->diagnostic, "%s",
+               diagnostic ? diagnostic : "Guest dlclose failed");
+    } else {
+      atomic_fetch_add(&G->image_closes, 1);
     }
-    atomic_fetch_add(&G->image_closes, 1);
   }
 
   pthread_mutex_lock(&modules_lock);
-  memset(module, 0, sizeof *module);
+  gw_guest_image_finish_close(cmd->module, closed);
   pthread_mutex_unlock(&modules_lock);
 }
 
-static struct fb_code_origin resolve_origin(const struct guest_module *owner,
-                                            uintptr_t address) {
+static int image_handle(uint64_t id, void **result) {
+  pthread_mutex_lock(&modules_lock);
+  int found = gw_guest_image_handle(id, result);
+  pthread_mutex_unlock(&modules_lock);
+  return found;
+}
+
+static struct fb_code_origin resolve_origin(void *owner, uintptr_t address) {
   struct fb_code_origin origin = {0};
   struct link_map *map = NULL;
-  origin.retention = code_origin(owner ? owner->handle : NULL,
-                                 (const void *)address, &map, &origin.serial);
+  origin.retention =
+      code_origin(owner, (const void *)address, &map, &origin.serial);
   if (!map) {
     return origin;
   }
 
   pthread_mutex_lock(&modules_lock);
-  for (int i = 0; i < FB_MODULES; i++) {
-    if (modules[i].id && modules[i].map == map &&
-        modules[i].serial == origin.serial) {
-      origin.module = modules[i].id;
-      break;
-    }
-  }
+  origin.module = gw_guest_image_provider(map, origin.serial);
   pthread_mutex_unlock(&modules_lock);
   return origin;
 }
@@ -284,11 +311,10 @@ void fg_elf_operation(struct fb_call *cmd) {
     cmd->result.j = (jlong)resolve_origin(NULL, cmd->function).module;
     return;
   }
-  int index = fb_module_index(cmd->module);
   if (cmd->op == FB_CODE_ORIGIN) {
     struct fb_code_origin *out = (struct fb_code_origin *)cmd->args[0].l;
-    struct guest_module *owner = index < 0 ? NULL : &modules[index];
-    if (!out || (cmd->module && (!owner || owner->id != cmd->module))) {
+    void *owner = NULL;
+    if (!out || (cmd->module && !image_handle(cmd->module, &owner))) {
       cmd->error = EINVAL;
       return;
     }
@@ -296,26 +322,27 @@ void fg_elf_operation(struct fb_call *cmd) {
     return;
   }
 
-  if (index < 0) {
+  if (fb_module_index(cmd->module) < 0) {
     cmd->error = EINVAL;
     return;
   }
-  struct guest_module *module = &modules[index];
   if (cmd->op == FB_LOAD) {
-    open_image(cmd, module);
+    open_image(cmd);
   } else if (cmd->op == FB_LOOKUP) {
-    if (module->id != cmd->module) {
+    void *handle;
+    if (!image_handle(cmd->module, &handle)) {
       cmd->error = EINVAL;
       return;
     }
-    cmd->result.j =
-        module->handle ? (jlong)(uintptr_t)dlsym(module->handle, cmd->sig) : 0;
+    cmd->result.j = handle ? (jlong)(uintptr_t)dlsym(handle, cmd->sig) : 0;
     if (cmd->args[0].l && cmd->result.j) {
       *(struct fb_code_origin *)cmd->args[0].l =
-          resolve_origin(module, (uintptr_t)cmd->result.j);
+          resolve_origin(handle, (uintptr_t)cmd->result.j);
     }
+  } else if (cmd->op == FB_ABORT_LOAD || cmd->op == FB_UNLOAD) {
+    close_image(cmd);
   } else {
-    close_image(cmd, module);
+    cmd->error = EINVAL;
   }
 }
 
@@ -376,15 +403,14 @@ void fg_execute(struct fb_call *cmd) {
   cmd->diagnostic[0] = 0;
   uint64_t previous = gmodule;
   gmodule = cmd->module;
-  int index = fb_module_index(cmd->module);
-  struct guest_module *m = index < 0 ? NULL : &modules[index];
 
   if (cmd->op == FB_OWNER || cmd->op == FB_CODE_ORIGIN) {
     run_elf_operation(cmd);
     goto done;
   }
 
-  if (!m) {
+  int index = fb_module_index(cmd->module);
+  if (index < 0) {
     cmd->error = 7;
     goto done;
   }
@@ -393,39 +419,40 @@ void fg_execute(struct fb_call *cmd) {
     /* The image stays provisional until the Host commits or rolls it back. */
     run_elf_operation(cmd);
     if (!cmd->error) {
-      cmd->result.i = m->handle ? call_on_load(m) : JNI_ERR;
+      cmd->result.i = call_on_load(cmd->module);
     }
   } else {
-    if (m->id != cmd->module) {
+    enum gw_guest_image_presence presence =
+        gw_guest_image_probe(index, cmd->module);
+    if (presence == GW_GUEST_IMAGE_STALE) {
       cmd->error = 8;
       goto done;
     }
 
-    void *handle = m->handle;
     if (cmd->op == FB_COMMIT_LOAD) {
-      if (handle && !m->committed) {
-        m->committed = 1;
+      pthread_mutex_lock(&modules_lock);
+      int committed = gw_guest_image_commit(cmd->module);
+      pthread_mutex_unlock(&modules_lock);
+      if (committed) {
         atomic_fetch_add(&G->loads, 1);
       } else {
         cmd->error = 6;
       }
 
     } else if (cmd->op == FB_PREPARE_UNLOAD) {
-      if (!handle || !m->committed || m->unload_prepared) {
-        cmd->error = 11;
-        goto done;
-      }
       /* Invoke OnUnload while the image stays mapped. Host unregisters VM
          entries before allowing the separate final dlclose command. */
-      m->unload_prepared = 1;
-      call_on_unload(m);
+      if (!prepare_unload(cmd->module, 0)) {
+        cmd->error = 11;
+      }
     } else if (cmd->op == FB_ABORT_LOAD || cmd->op == FB_UNLOAD) {
       /* Abort never runs OnUnload. The new Host prepares unload separately;
          the inline path only supports the legacy command ordering. A failed
          dlclose retains this record and makes the Host quarantine the bridge.
        */
-      if (cmd->op == FB_UNLOAD && handle && !m->unload_prepared) {
-        call_on_unload(m);
+      if (cmd->op == FB_UNLOAD && !prepare_unload(cmd->module, 1)) {
+        cmd->error = 11;
+        goto done;
       }
 
       run_elf_operation(cmd);
@@ -435,7 +462,7 @@ void fg_execute(struct fb_call *cmd) {
     } else if (fb_native_operation(cmd->op)) {
       /* Both call paths use args[0] for the receiver and args[1..] for the
          declared parameters. Only the general path needs a Guest CIF. */
-      if (!handle) {
+      if (presence != GW_GUEST_IMAGE_CALLABLE) {
         cmd->error = 9;
         goto done;
       }

@@ -69,6 +69,24 @@ pub fn build(b: *std.Build) void {
     const guest_install = b.addInstallFileWithDir(guest.getEmittedBin(), .prefix, "guest_handoff.o");
     b.step("guest-handoff", "Compile the same-carrier Guest handoff").dependOn(&guest_install.step);
 
+    // Mixed Host/Guest sanitizer fixtures link this without the shared
+    // bootstrap and descriptor exports already provided by host_store.o.
+    const images = b.addObject(.{
+        .name = "guest_image_registry",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/guest/guest_image_registry.zig"),
+            .target = platform_target,
+            .optimize = .ReleaseFast,
+            .pic = true,
+            .error_tracing = false,
+            .stack_check = false,
+            .stack_protector = false,
+        }),
+    });
+    images.bundle_compiler_rt = false;
+    const images_install = b.addInstallFileWithDir(images.getEmittedBin(), .prefix, "guest_image_registry.o");
+    b.step("guest-images", "Compile the Guest image store for native fixtures").dependOn(&images_install.step);
+
     const host_handoff = b.createModule(.{
         .root_source_file = b.path("src/host/direct_handoff.zig"),
     });
