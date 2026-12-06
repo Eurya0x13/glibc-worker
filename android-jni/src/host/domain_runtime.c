@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "domain_runtime.h"
+#include "borrowed_admission.h"
 #include "direct_handoff.h"
 #include "dlopen_backend.h"
 #include "loader_backend_internal.h"
@@ -21,12 +22,6 @@ struct gw_jni_bootstrap gw_jni_startup;
 static pthread_mutex_t owner_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t borrowed_gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t borrowed_changed = PTHREAD_COND_INITIALIZER;
-static _Atomic unsigned borrowed_waiters;
-static _Atomic uint64_t borrowed_epoch;
-static int borrowed_writer;
-static struct fb_context *borrowed_carriers;
-static _Thread_local struct fb_context *borrowed_reader;
-static _Thread_local unsigned borrowed_calls, borrowed_loads;
 static _Thread_local struct jni_domain_context *current;
 static _Thread_local struct signal_slot *current_signal;
 _Atomic int domains_created, domains_finished;
@@ -161,177 +156,107 @@ int gw_domain_borrowed(void) {
   return (gw_jni_startup.required & GW_DOMAIN_CAP_BORROWED) != 0;
 }
 
-static void unpublish_reader(struct fb_context *reader) {
-  atomic_store(&reader->borrowed_active, 0);
-  if (atomic_load(&borrowed_waiters)) {
-    pthread_mutex_lock(&borrowed_gate);
-    pthread_cond_broadcast(&borrowed_changed);
-    pthread_mutex_unlock(&borrowed_gate);
-  }
+static void borrowed_lock(void) {
+  pthread_mutex_lock(&borrowed_gate);
 }
 
-static void register_reader(struct fb_context *reader) {
-  if (!atomic_load_explicit(&reader->borrowed_registered,
-                            memory_order_relaxed)) {
-    reader->borrowed_next = borrowed_carriers;
-    borrowed_carriers = reader;
-    atomic_store_explicit(&reader->borrowed_registered, 1,
-                          memory_order_release);
-  }
+static void borrowed_broadcast(void) {
+  pthread_cond_broadcast(&borrowed_changed);
 }
 
-static int other_readers_active(void) {
-  for (struct fb_context *reader = borrowed_carriers; reader;
-       reader = reader->borrowed_next) {
-    if (reader != borrowed_reader && atomic_load(&reader->borrowed_active)) {
-      return 1;
-    }
-  }
-  return 0;
+static void borrowed_unlock(void) {
+  pthread_mutex_unlock(&borrowed_gate);
 }
 
-/* Read admission is open in even epochs. The reader publishes before its
-   second epoch read. Sequential consistency means either the writer sees
-   the publication or the reader sees the writer advance the epoch. */
-static int publish_reader(struct fb_context *reader) {
-  if (!atomic_load_explicit(&reader->borrowed_registered,
-                            memory_order_acquire)) {
-    return 0;
-  }
-
-  uint64_t epoch = atomic_load(&borrowed_epoch);
-  if (epoch & 1) {
-    return 0;
-  }
-
-  atomic_store(&reader->borrowed_active, 1);
-  if (atomic_load(&borrowed_epoch) != epoch) {
-    unpublish_reader(reader);
-    return 0;
-  }
-  return 1;
+static _Noreturn void bad_borrowed_leave(void) {
+  REQUIRE(0);
 }
+
+static const struct gw_borrowed_lock_ops borrowed_locks = {
+    .lock = borrowed_lock,
+    .broadcast = borrowed_broadcast,
+    .unlock = borrowed_unlock,
+    .bad_leave = bad_borrowed_leave};
+
+_Static_assert(sizeof(struct gw_borrowed_carrier_state) == 16 &&
+                   offsetof(struct gw_borrowed_carrier_state, reader) == 8 &&
+                   sizeof(struct gw_borrowed_admission) == 48 &&
+                   offsetof(struct gw_borrowed_admission, carriers) == 16,
+               "borrowed carrier Zig admission ABI");
+_Static_assert(offsetof(struct fb_context, borrowed_registered) ==
+                       offsetof(struct fb_context, borrowed_active) + 4 &&
+                   offsetof(struct fb_context, borrowed_next) ==
+                       offsetof(struct fb_context, borrowed_active) + 8 &&
+                   offsetof(struct fb_context, borrowed_active) %
+                           _Alignof(struct fb_context *) ==
+                       0,
+               "borrowed reader layout inside the shared context");
+
+static struct gw_borrowed_admission borrowed_admission = {
+    .reader_offset = offsetof(struct fb_context, borrowed_active),
+    .transport_epoch = &session.borrowed_tls_epoch,
+    .locks = &borrowed_locks};
+static _Thread_local struct gw_borrowed_carrier_state borrowed_carrier;
 
 /* ELF mutations need idle foreign carriers until the owner refreshes TLS.
-   Java callers can hold VM monitors and must never wait for a transaction.
-   Only retirement and thread exit wait, outside those monitor paths. */
-static int borrowed_begin(int exclusive, int wait, struct fb_context *reader) {
+   Only retirement and thread exit may wait. Keep pthread_cond_wait on the C
+   stack so libc still owns cancellation at that boundary. */
+static int borrowed_begin(enum gw_borrowed_mode mode, int wait,
+                          struct fb_context *reader) {
   if (!gw_domain_borrowed()) {
     return 0;
   }
 
-  unsigned *depth = exclusive ? &borrowed_loads : &borrowed_calls;
-  if (*depth) {
-    ++*depth;
+  enum gw_borrowed_plan plan = gw_borrowed_fast_enter(
+      &borrowed_admission, &borrowed_carrier, mode, wait, reader);
+  if (plan == GW_BORROWED_ENTERED) {
     return 0;
   }
 
-  if (!exclusive && publish_reader(reader)) {
-    borrowed_reader = reader;
-    *depth = 1;
-    return 0;
-  }
-
-  int waiting = wait && !borrowed_calls;
-  int error = 0;
-  pthread_mutex_lock(&borrowed_gate);
-  if (waiting) {
-    /* Register before probing. A final reader either observes the waiter
-       and signals under the mutex or its departure is visible to the probe. */
-    atomic_fetch_add(&borrowed_waiters, 1);
-  }
-
-  for (;;) {
-    if (exclusive && !borrowed_writer) {
-      atomic_fetch_add(&borrowed_epoch, 1);
-      if (!other_readers_active()) {
-        borrowed_writer = 1;
-        atomic_store_explicit(&session.borrowed_tls_epoch,
-                              atomic_load(&borrowed_epoch),
-                              memory_order_release);
-        break;
-      }
-
-      /* Reopen before a busy return or sleep. A queued writer must not
-         make an otherwise admissible native call fail. */
-      atomic_fetch_add(&borrowed_epoch, 1);
-    } else if (!exclusive && (!borrowed_writer || borrowed_loads)) {
-      register_reader(reader);
-      atomic_store(&reader->borrowed_active, 1);
-      borrowed_reader = reader;
-      break;
-    }
-
-    if (!waiting) {
-      error = EBUSY;
-      break;
-    }
+  enum gw_borrowed_attempt attempt = plan == GW_BORROWED_WAIT_LOCKED
+                                         ? GW_BORROWED_BEGIN_WAIT
+                                         : GW_BORROWED_NO_WAIT;
+  borrowed_lock();
+  int result;
+  while ((result = gw_borrowed_enter_locked(
+              &borrowed_admission, &borrowed_carrier, mode, attempt, reader)) ==
+         GW_BORROWED_RETRY) {
     pthread_cond_wait(&borrowed_changed, &borrowed_gate);
+    attempt = GW_BORROWED_RESUME_WAIT;
   }
-
-  if (waiting) {
-    atomic_fetch_sub(&borrowed_waiters, 1);
-  }
-  if (!error) {
-    *depth = 1;
-  }
-  pthread_mutex_unlock(&borrowed_gate);
-  return error;
+  borrowed_unlock();
+  return result;
 }
 
-static void borrowed_end(int exclusive) {
-  if (!gw_domain_borrowed()) {
-    return;
+static void borrowed_end(enum gw_borrowed_mode mode) {
+  if (gw_domain_borrowed()) {
+    gw_borrowed_leave(&borrowed_admission, &borrowed_carrier, mode);
   }
-
-  unsigned *depth = exclusive ? &borrowed_loads : &borrowed_calls;
-  REQUIRE(*depth);
-  if (--*depth) {
-    return;
-  }
-
-  if (!exclusive) {
-    struct fb_context *reader = borrowed_reader;
-    borrowed_reader = NULL;
-    unpublish_reader(reader);
-    return;
-  }
-
-  pthread_mutex_lock(&borrowed_gate);
-  atomic_store_explicit(&session.borrowed_tls_epoch, 0, memory_order_release);
-  borrowed_writer = 0;
-  atomic_fetch_add(&borrowed_epoch, 1);
-  if (atomic_load_explicit(&borrowed_waiters, memory_order_relaxed)) {
-    pthread_cond_broadcast(&borrowed_changed);
-  }
-  pthread_mutex_unlock(&borrowed_gate);
 }
 
 int gw_domain_call_begin(struct fb_context *reader) {
-  return borrowed_begin(0, 0, reader);
+  return borrowed_begin(GW_BORROWED_READ, 0, reader);
 }
 
 void gw_domain_call_end(void) {
-  borrowed_end(0);
+  borrowed_end(GW_BORROWED_READ);
 }
 
 uint64_t gw_domain_loader_epoch(void) {
-  return borrowed_loads ? atomic_load_explicit(&session.borrowed_tls_epoch,
-                                               memory_order_acquire)
-                        : 0;
+  return gw_borrowed_current_epoch(&borrowed_admission, &borrowed_carrier);
 }
 
 int gw_domain_loader_begin(void) {
-  return borrowed_begin(1, 0, NULL);
+  return borrowed_begin(GW_BORROWED_WRITE, 0, NULL);
 }
 
 /* The retirement worker runs outside the VM loader monitor. */
 int gw_domain_loader_wait(void) {
-  return borrowed_begin(1, 1, NULL);
+  return borrowed_begin(GW_BORROWED_WRITE, 1, NULL);
 }
 
 void gw_domain_loader_end(void) {
-  borrowed_end(1);
+  borrowed_end(GW_BORROWED_WRITE);
 }
 
 static int reject_damaged_router(struct fb_call *call, int sequence) {
@@ -785,7 +710,7 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
   int error;
   if (gw_domain_borrowed()) {
     struct fb_context *w = fb_context_at(gw_host_bridge, host->id);
-    error = borrowed_begin(0, thread_exiting, w);
+    error = borrowed_begin(GW_BORROWED_READ, thread_exiting, w);
   } else {
     error = signal_prepare_release(current_signal, thread_exiting);
   }

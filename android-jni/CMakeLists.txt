@@ -53,6 +53,7 @@ add_custom_command(OUTPUT ${binding_objects}
           --global-cache-dir ${CMAKE_CURRENT_SOURCE_DIR}/build/zig-global-cache
           host-store -Dtarget=${zig_target} -Dcpu=baseline
   DEPENDS src/common/bootstrap_wire.zig build.zig src/host/host_store.zig src/host/binding_store.zig src/host/binding_store.h
+          src/host/borrowed_admission.zig src/host/borrowed_admission.h
           src/host/close_transaction.zig src/host/close_transaction.h
           src/host/command_frame.zig src/host/command_frame.h
           src/host/array_copy.zig
