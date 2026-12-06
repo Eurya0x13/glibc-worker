@@ -97,7 +97,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
   declaring-class lookup, and parameter metadata work to paths that
   need it. Unify explicit and automatic unregister transactions to
   reduce VM calls under lock and scans of historical capacity.
-- [ ] **9. Make the Guest pthread contract explicit.** Document the
+- [x] **9. Make the Guest pthread contract explicit.** Document the
   Host helper's thread identity, callback semantics, and wait costs
   separately. Identify the ELF executor from its origin and route
   GNU owner operations consistently.

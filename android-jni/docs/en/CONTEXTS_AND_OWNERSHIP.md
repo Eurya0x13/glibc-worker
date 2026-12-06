@@ -10,6 +10,20 @@ A Host thread's first bridge entry binds a private context and an adopted Guest 
 
 `GW_CONTEXTS` is initial inline capacity, default 16 and build range 2..256, including owner context. Host callers and Guest attachments share one dynamic directory. Exhaustion grows by 16; both sides CAS-claim a FREE slot without waiting for older threads to release slots. Safe exit/detach/startup failure permits slot reuse while retaining capacity.
 
+A Guest pthread keeps its GNU TID and TLS. The Host helper attaches to the
+VM with a distinct TID, Java Thread identity, and real JNIEnv. The helper
+services reverse JNI with sequenced notifications while the Guest pthread
+can pump nested calls on its own stack. Attachment and detachment wait
+for the helper's acknowledgement. A Host-origin carrier uses the direct
+path for ordinary reverse JNI.
+
+The Zig ELF executor distinguishes the GNU owner, a carrier, and a Guest
+pthread. The owner runs bridge-mediated image loads, closes, symbol
+lookups, and code-origin queries. Requests from the other two origins
+queue behind the ELF mutex and wait for a futex acknowledgement. Native
+`JNI_OnLoad` and `JNI_OnUnload` run on the designated JNI context after or
+before the corresponding ELF operation.
+
 Ordinary frames start at 12 depths per context and grow by 16. Host commands and Guest JNI RPC use stable frame addresses; existing request/response, arguments and results never move. Twelve is not an execution limit. VM/native stacks, memory and signed-index overflow checks still bound recursion.
 
 Growth failure preserves an exception or raises OutOfMemoryError at Host entry; Guest attach clears JNIEnv and returns JNI_ENOMEM. An independent emergency RPC can report failure, query/clear exceptions and perform required releases without allocating another frame. It does not bypass thread identity. Integer boundaries reject as exhaustion before signed overflow.

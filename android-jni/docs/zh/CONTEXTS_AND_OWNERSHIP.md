@@ -10,6 +10,16 @@ Host 线程首次进入桥时绑定独立上下文及收养的 Guest 域，保�
 
 `GW_CONTEXTS` 是初始内联容量，默认 16，构建时可设 2..256；包含 owner 上下文。Host 调用线程和 Guest 附着线程共享同一动态目录。没有空闲项时按 16 项增长，双方以 CAS 竞争单个 FREE 槽，不会等待其他线程归还旧槽来满足新的附着。退出、detach 或启动失败安全完成后，槽可复用；容量保留。
 
+Guest pthread 保持自己的 GNU TID 和 TLS。附着 VM 的 Host helper 有独立的 TID、
+Java Thread 身份和真实 JNIEnv。helper 通过带序号的通知处理反向 JNI，
+Guest pthread 可在自己的栈上处理嵌套调用。附着和分离都等待 helper 确认。
+Host 来源载体的普通反向 JNI 使用直接交接。
+
+Zig ELF 执行器区分 GNU owner、载体和 Guest pthread。桥接装载、关闭、查符号和
+代码归属查询由 owner 执行。其余两种来源经过 ELF 锁排队，并等待 futex 确认。
+`JNI_OnLoad` 和 `JNI_OnUnload` 仍在指定 JNI 上下文中执行，分别位于相应 ELF
+操作之后和之前。
+
 普通调用帧初始为每上下文 12 层，超过后按 16 层增长。Host 命令与 Guest JNI RPC 使用同一套稳定帧地址，已有 request/response、参数和返回值不移动。正常深度不再受 12 限制；实际可用深度仍受 VM/线程栈、内存及有符号索引溢出检查约束，不承诺无限递归。
 
 增长失败时，Host 入口保留原异常或抛 OutOfMemoryError；Guest AttachCurrentThread 清空输出 JNIEnv 并返回 JNI_ENOMEM。Guest 另有一个独立应急 RPC，不需要分配新的调用帧即可报告失败、查询/清除异常或执行必要释放；它不绕过 JNI 线程身份规则。整数边界按资源不足拒绝，不能发生有符号溢出后继续访问。

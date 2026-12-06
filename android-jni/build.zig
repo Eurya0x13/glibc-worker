@@ -36,7 +36,7 @@ pub fn build(b: *std.Build) void {
         guest_query.cpu_features_add.addFeature(@intFromEnum(std.Target.aarch64.Feature.reserve_x18));
     }
     const guest_module = b.createModule(.{
-        .root_source_file = b.path("src/guest/direct_handoff.zig"),
+        .root_source_file = b.path("src/guest/guest_handoff.zig"),
         .target = b.resolveTargetQuery(guest_query),
         .optimize = .ReleaseFast,
         .pic = true,

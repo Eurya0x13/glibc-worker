@@ -231,8 +231,8 @@ void fg_elf_operation(struct fb_call *cmd) {
   }
 }
 
-#ifdef GW_JNI_BORROWED_SERVICE
-#define run_elf_operation gw_borrowed_elf_operation
+#ifdef GW_DOMAIN_JNI
+#define run_elf_operation gw_guest_elf_operation
 #else
 #define run_elf_operation fg_elf_operation
 #endif

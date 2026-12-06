@@ -11,7 +11,7 @@ extern __thread JNIEnv fg_env;
 extern JavaVM fg_vm;
 void fg_execute(struct fb_call *);
 void fg_elf_operation(struct fb_call *);
-void gw_borrowed_elf_operation(struct fb_call *);
+void gw_guest_elf_operation(struct fb_call *);
 int fg_valid(JNIEnv *);
 jvalue fg_rpc(JNIEnv *, int, const jvalue *, unsigned count);
 void fg_pump(void);

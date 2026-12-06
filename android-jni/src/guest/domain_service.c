@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "domain_transport.h"
 #include "direct_handoff.h"
+#include "elf_executor.h"
 #include "guest_internal.h"
 #include "nonlocal-mask.h"
 #include <dlfcn.h>
@@ -34,11 +35,12 @@ static const struct {
 
 static struct jni_domain_session *session;
 static __thread struct jni_domain_context *current;
+static _Thread_local int owner_thread;
+static pthread_mutex_t elf_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct gw_elf_mailbox elf_mailbox;
+
 #ifdef GW_JNI_BORROWED_SERVICE
 static struct jni_domain_context *borrowed_contexts;
-static pthread_mutex_t elf_lock = PTHREAD_MUTEX_INITIALIZER;
-static _Atomic(struct fb_call *) elf_request;
-static _Atomic int elf_done;
 static int elf_uncertain;
 
 static int publish_carrier_tls(void) {
@@ -69,25 +71,6 @@ static void run_elf_operation(struct fb_call *cmd) {
     snprintf(cmd->diagnostic, sizeof cmd->diagnostic,
              "Cannot refresh borrowed Guest TLS (%d)", elf_uncertain);
   }
-}
-
-void gw_borrowed_elf_operation(struct fb_call *cmd) {
-  if (!current) {
-    run_elf_operation(cmd);
-    return;
-  }
-
-  /* The owner handles one request at a time, including read-only lookups from
-   * concurrent carriers. The command frame stays live until the owner replies.
-   */
-  pthread_mutex_lock(&elf_lock);
-  atomic_store_explicit(&elf_done, 0, memory_order_relaxed);
-  atomic_store_explicit(&elf_request, cmd, memory_order_release);
-  fb_event_notify(&fb_context_at(G, 0)->guest_event);
-  while (!atomic_load_explicit(&elf_done, memory_order_acquire)) {
-    wait_word(&elf_done, 0);
-  }
-  pthread_mutex_unlock(&elf_lock);
 }
 
 static int allocate_context(struct jni_domain_context *c) {
@@ -123,16 +106,40 @@ static int free_context(struct jni_domain_context *c) {
   return error;
 }
 
-static void poll_elf_operation(void) {
-  struct fb_call *call =
-      atomic_exchange_explicit(&elf_request, NULL, memory_order_acquire);
-  if (call) {
-    run_elf_operation(call);
-    atomic_store_explicit(&elf_done, 1, memory_order_release);
-    wake_word(&elf_done);
-  }
+#else
+static void run_elf_operation(struct fb_call *cmd) {
+  fg_elf_operation(cmd);
 }
 #endif
+
+static void lock_elf_mailbox(void) {
+  pthread_mutex_lock(&elf_lock);
+}
+
+static void unlock_elf_mailbox(void) {
+  pthread_mutex_unlock(&elf_lock);
+}
+
+static void notify_elf_owner(void) {
+  fb_event_notify(&fb_context_at(G, 0)->guest_event);
+}
+
+static const struct gw_elf_executor_ops elf_ops = {
+    .lock = lock_elf_mailbox,
+    .unlock = unlock_elf_mailbox,
+    .notify_owner = notify_elf_owner,
+    .park = wait_word,
+    .wake = wake_word,
+    .execute = run_elf_operation,
+};
+
+void gw_guest_elf_operation(struct fb_call *cmd) {
+  int source = owner_thread ? GW_ELF_OWNER
+               : current    ? GW_ELF_CARRIER
+                            : GW_ELF_GUEST_PTHREAD;
+  gw_elf_submit(&elf_mailbox, source, cmd, &elf_ops);
+}
+
 static int (*install_thread_hook)(void (*)(int));
 static int (*allocate_domain)(void *, size_t, void **, void **, void **);
 static int (*bind_domain)(void *);
@@ -600,6 +607,7 @@ int main(int argc, char **argv) {
     __builtin_unreachable();
   }
   session = (void *)(uintptr_t)strtoull(argv[1], NULL, 16);
+  owner_thread = 1;
   struct jni_domain_handshake *hello = &session->handshake;
   uint64_t supported = GW_DOMAIN_CAP_ADOPTION | GW_DOMAIN_CAP_STOP_QUIESCENT;
 #ifdef GW_JNI_BORROWED_SERVICE
@@ -727,9 +735,7 @@ int main(int argc, char **argv) {
         park_owner();
       }
     }
-#ifdef GW_JNI_BORROWED_SERVICE
-    poll_elf_operation();
-#endif
+    gw_elf_poll(&elf_mailbox, &elf_ops);
     full_guest_poll();
     fb_event_wait(event, observed);
   }

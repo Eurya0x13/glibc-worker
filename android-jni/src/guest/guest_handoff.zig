@@ -1,0 +1,7 @@
+//! The GNU service links this object with its own libc and platform adapters.
+pub const invoke = @import("direct_handoff.zig").invoke;
+
+comptime {
+    _ = @import("direct_handoff.zig");
+    _ = @import("elf_executor.zig");
+}
