@@ -54,6 +54,7 @@ add_custom_command(OUTPUT ${binding_objects}
           host-store -Dtarget=${zig_target} -Dcpu=baseline
   DEPENDS src/common/bootstrap_wire.zig build.zig src/host/host_store.zig src/host/binding_store.zig src/host/binding_store.h
           src/host/close_transaction.zig src/host/close_transaction.h
+          src/host/command_frame.zig src/host/command_frame.h
           src/host/array_copy.zig
           src/host/direct_handoff.zig src/common/handoff_frame.zig
           src/host/forward_entry.zig src/host/forward_entry.h

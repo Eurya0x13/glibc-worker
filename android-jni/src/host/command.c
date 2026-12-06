@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "host_internal.h"
+#include "command_frame.h"
 #include "dlopen_backend.h"
 #include "typed_native.h"
 #ifdef GW_DOMAIN_JNI
@@ -15,6 +16,18 @@ extern void gw_domain_abort_call(struct fb_call *, int);
 
 _Static_assert(FB_SYMBOL_CAPACITY == GW_LOADER_SYMBOL_CAPACITY,
                "Loader and JNI symbol fields must agree");
+
+__attribute__((noinline, cold)) static void throw_native_error(
+    struct host_context *c, int error) {
+  /* FindClass may re-enter this carrier and replace the shared diagnostic. */
+  char diagnostic[sizeof c->diagnostic];
+  const size_t length = strlen(c->diagnostic) + 1;
+  memcpy(diagnostic, c->diagnostic, length);
+  fh_throw(c->env, FB_FAILURE_STATE,
+           diagnostic[0] ? diagnostic : "Guest native invocation failed");
+  c->command_error = error;
+  memcpy(c->diagnostic, diagnostic, length);
+}
 
 /* Post one fb_call at the current nesting depth and block for its reply.
    Re-entrant by design: a native call may re-enter Java and issue deeper
@@ -50,8 +63,13 @@ static jvalue run_command(struct host_context *c, int op, uintptr_t fn,
   }
 
   struct fb_context *w = fb_context_at(gw_host_bridge, c->id);
-  if (c->emergency || c->depth < 0 || c->depth >= INT_MAX - 1 || !w ||
-      !fb_ensure_frame(w, c->depth + 1)) {
+  const int index = c->depth;
+  struct fb_call *r = NULL;
+  if (!c->emergency && index >= 0 && index < INT_MAX - 1 && w &&
+      fb_ensure_frame(w, index + 1)) {
+    r = fb_call_at(w, index);
+  }
+  if (!r) {
     c->command_error = GW_E_CAPACITY;
     snprintf(c->diagnostic, sizeof c->diagnostic,
              "Cannot grow Host bridge frames");
@@ -82,43 +100,30 @@ static jvalue run_command(struct host_context *c, int op, uintptr_t fn,
   int recover = gw_domain_host_active();
   uint64_t publication_mask = recover ? gw_nonlocal_mask_block() : 0;
 #endif
-  struct fb_call *r = fb_call_at(w, c->depth++);
-  r->op = op;
 #ifdef GW_DOMAIN_JNI
   if (fb_mutates_guest_tls(op)) {
     r->tls_epoch = gw_domain_loader_epoch();
   }
 #endif
-  r->module = c->module;
-  r->function = fn;
-  r->error = 0;
-  r->result = zero;
-  r->diagnostic[0] = 0;
-  if (op == FB_NATIVE_TYPED) {
-    r->native_shape = shape;
-  } else if (plan) {
-    memcpy(&r->native_plan, plan,
-           offsetof(struct gw_jni_plan, types) + plan->count);
-  } else if (symbol) {
-    memcpy(r->sig, symbol, symbol_length + 1);
-  } else {
-    r->sig[0] = 0;
-  }
-  if (args) {
-    memcpy(r->args, args, count * sizeof *args);
-  } else {
-    memset(r->args, 0, count * sizeof *r->args);
-  }
 
-  int seq = gw_rpc_next_sequence(atomic_load(&r->request));
+  const struct gw_command_input input = {.plan = plan,
+                                         .symbol = symbol,
+                                         .arguments = args,
+                                         .argument_count = count,
+                                         .symbol_length = symbol_length,
+                                         .module = c->module,
+                                         .function = fn,
+                                         .shape = shape,
+                                         .operation = op};
+  const int seq = gw_host_command_push(r, &c->depth, &input);
 #if GW_RPC_PROFILE
-  unsigned handoff_depth = (unsigned)(c->depth - 1);
+  unsigned handoff_depth = (unsigned)index;
   if (fb_native_operation(op) && handoff_depth < GW_HANDOFF_DEPTH) {
     gw_handoff_begin(&gw_rpc_current->handoff, handoff_depth);
   }
 #endif
   atomic_store_explicit(&r->request, seq, memory_order_release);
-  struct fb_event *event = &fb_context_at(gw_host_bridge, c->id)->host_event;
+  struct fb_event *event = &w->host_event;
   GW_RPC_SCOPE_END(pack);
 #ifdef GW_DOMAIN_NONLOCAL
   struct gw_nonlocal_scope unwind;
@@ -139,7 +144,7 @@ static jvalue run_command(struct host_context *c, int op, uintptr_t fn,
     extern int gw_domain_command(struct host_context *, struct fb_call *, int);
     if (!gw_domain_command(c, r, seq)) {
 #endif
-      fb_event_notify(&fb_context_at(gw_host_bridge, c->id)->guest_event);
+      fb_event_notify(&w->guest_event);
 
       /* A final response implies that synchronous reverse JNI calls have
          already returned. Avoid polling their slots again on the completed
@@ -173,40 +178,31 @@ static jvalue run_command(struct host_context *c, int op, uintptr_t fn,
 
 #if GW_RPC_PROFILE
   if (fb_native_operation(op) && handoff_depth < GW_HANDOFF_DEPTH) {
-    gw_handoff_finish(
-        &gw_rpc_current->handoff, handoff_depth,
-        (struct gw_handoff_record){
-            .function = fn,
-            .module = c->module,
-            .api = UINT64_MAX,
-            .context = (unsigned)c->id,
-            .depth = handoff_depth,
-            .host_tid = fb_context_at(gw_host_bridge, c->id)->host_tid,
-            .guest_tid = fb_context_at(gw_host_bridge, c->id)->guest_tid,
-            .request = (unsigned)seq});
+    gw_handoff_finish(&gw_rpc_current->handoff, handoff_depth,
+                      (struct gw_handoff_record){.function = fn,
+                                                 .module = c->module,
+                                                 .api = UINT64_MAX,
+                                                 .context = (unsigned)c->id,
+                                                 .depth = handoff_depth,
+                                                 .host_tid = w->host_tid,
+                                                 .guest_tid = w->guest_tid,
+                                                 .request = (unsigned)seq});
   }
 #endif
 
   GW_RPC_SCOPE(finish, GW_RPC_HOST_COMMAND_FINISH, -1);
-  c->command_error = r->error;
+  const struct gw_command_reply reply =
+      gw_host_command_pop(r, &c->depth, index, c->diagnostic);
+  int error = reply.error;
 #ifdef GW_DOMAIN_JNI
-  if (r->error == GW_DOMAIN_ELF_UNCERTAIN) {
+  if (error == GW_DOMAIN_ELF_UNCERTAIN) {
     gw_dlopen_quarantine();
-    c->command_error = GW_E_QUARANTINED;
+    error = GW_E_QUARANTINED;
   }
 #endif
-  /* A nested command can have left a diagnostic in the shared Host context.
-     Publish this reply's text even when it is empty. */
-  if (r->diagnostic[0]) {
-    snprintf(c->diagnostic, sizeof c->diagnostic, "%s", r->diagnostic);
-  } else {
-    c->diagnostic[0] = 0;
-  }
-  c->depth--;
-  if (r->error && fb_native_operation(op)) {
-    fh_throw(
-        c->env, FB_FAILURE_STATE,
-        c->diagnostic[0] ? c->diagnostic : "Guest native invocation failed");
+  c->command_error = error;
+  if (error && fb_native_operation(op)) {
+    throw_native_error(c, error);
   }
   GW_RPC_SCOPE_END(finish);
 #if GW_RPC_PROFILE
@@ -222,7 +218,7 @@ static jvalue run_command(struct host_context *c, int op, uintptr_t fn,
 #ifdef GW_DOMAIN_JNI
   gw_domain_call_end();
 #endif
-  return r->result;
+  return reply.value;
 }
 
 jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,

@@ -33,6 +33,9 @@ int gw_domain_context_stop(struct host_context *ctx, int exiting) {
 static int pending, last_class, globals_created, globals_deleted, weaks_created,
     weaks_deleted;
 static _Atomic int fail_memory, fail_tls, tls_scope, fail_pages, fail_private;
+static struct host_context *command_reentry;
+static const char command_diagnostic[] = "outer command failed";
+static const char *expected_diagnostic;
 void *__real_calloc(size_t, size_t);
 
 static _Atomic int fail_signature;
@@ -97,6 +100,14 @@ static jthrowable exception(JNIEnv *e) {
 
 static jclass find_class(JNIEnv *e, const char *name) {
   (void)e;
+  if (command_reentry) {
+    struct host_context *c = command_reentry;
+    command_reentry = NULL;
+    CHECK(c->depth == 0);
+    CHECK(fh_command(c, FB_LOOKUP, 0, "reentry", NULL).i == 73);
+    CHECK(c->depth == 0 && !c->command_error && !c->diagnostic[0]);
+  }
+
   last_class = !strcmp(name, "java/lang/OutOfMemoryError") ? FB_FAILURE_MEMORY
                : !strcmp(name, "java/lang/StackOverflowError")
                    ? FB_FAILURE_DEPTH
@@ -109,7 +120,11 @@ static jclass find_class(JNIEnv *e, const char *name) {
 
 static jint throw_new(JNIEnv *e, jclass cls, const char *text) {
   (void)e;
-  (void)text;
+  if (expected_diagnostic) {
+    CHECK(!strcmp(text, expected_diagnostic));
+    expected_diagnostic = NULL;
+  }
+
   pending = (int)(uintptr_t)cls;
   return JNI_OK;
 }
@@ -160,6 +175,32 @@ static const struct JNINativeInterface vm = {.ExceptionCheck = has_exception,
                                              .DeleteGlobalRef = delete_global};
 static JNIEnv environment = &vm;
 
+static void serve_test_command(void) {
+  struct fb_context *context = &bridge.ctx[0];
+  struct fb_call *call = &context->call[0];
+  int request = atomic_load_explicit(&call->request, memory_order_acquire);
+  if (request == atomic_load(&call->response)) {
+    return;
+  }
+
+  if (call->op == FB_NATIVE) {
+    assert(request == INT_MIN && call->function == 29 && call->module == 31);
+    assert(call->native_plan.count == 1 && call->native_plan.result == 'I' &&
+           call->native_plan.types[0] == 'I' && call->args[1].i == 17);
+    call->error = GW_E_ARGUMENT;
+    call->result.i = 47;
+    memcpy(call->diagnostic, command_diagnostic, sizeof command_diagnostic);
+  } else {
+    assert(request == INT_MIN + 1 && call->op == FB_LOOKUP);
+    assert(!strcmp(call->sig, "reentry") && !call->args[0].j &&
+           !call->result.j && !call->error && !call->diagnostic[0]);
+    call->result.i = 73;
+  }
+
+  atomic_store_explicit(&call->response, request, memory_order_release);
+  fb_event_notify(&context->host_event);
+}
+
 static void *server(void *unused) {
   (void)unused;
   gw_host_current = &service_context;
@@ -174,6 +215,9 @@ static void *server(void *unused) {
       atomic_store_explicit(&w->state, FB_ATTACH_FAILED, memory_order_release);
       fb_event_notify(&w->guest_event);
     }
+    if (action == 4) {
+      serve_test_command();
+    }
 
     for (int i = -1; i < fb_frame_capacity(&bridge.ctx[0]); i++) {
       struct fb_rpc *r =
@@ -186,6 +230,30 @@ static void *server(void *unused) {
     sched_yield();
   }
   return NULL;
+}
+
+/* Error construction can itself invoke JNI. Reuse the same production slot
+   while the outer call still needs its result, error and diagnostic. */
+static void reentrant_command_failure(void) {
+  struct host_context c = {.env = &environment, .id = 0, .module = 31};
+  struct fb_call *slot = &bridge.ctx[0].call[0];
+  atomic_store(&slot->request, INT_MAX);
+  atomic_store(&slot->response, INT_MAX);
+
+  atomic_store(&mode, 4);
+  command_reentry = &c;
+  expected_diagnostic = command_diagnostic;
+  jvalue input[] = {{.j = 0}, {.i = 17}};
+  jvalue reply = fh_command(&c, FB_NATIVE, 29, "(I)I", input);
+  atomic_store(&mode, 0);
+
+  CHECK(!command_reentry && !expected_diagnostic);
+  CHECK(reply.i == 47 && !c.depth && c.command_error == GW_E_ARGUMENT);
+  CHECK(!strcmp(c.diagnostic, command_diagnostic) &&
+        pending == FB_FAILURE_STATE);
+  CHECK(atomic_load(&slot->request) == INT_MIN + 1 &&
+        atomic_load(&slot->response) == INT_MIN + 1);
+  pending = 0;
 }
 
 /* The caller leaves two slots free. Keep one in the outer frame and force
@@ -300,6 +368,7 @@ int main(void) {
   assert(!pthread_create(&worker, NULL, server, NULL));
   JNIEnv *guest = &fg_env;
   CHECK((*guest)->GetVersion(guest) == 0x00010008);
+  reentrant_command_failure();
 
   /* Failed frame growth uses an allocation-independent emergency RPC. */
   gdepth = FB_DEPTH;

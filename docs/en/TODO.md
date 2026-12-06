@@ -161,8 +161,10 @@ same outputs when measuring a performance change.
   - [x] Migrate Guest image identity and dependency lookup bookkeeping.
 - [ ] **android-jni.**
   - [x] Move primitive array leases and their JNI adapters to Zig.
-  - [ ] Migrate the remaining call frames, JNI references, and loader
-    coordination.
+  - [x] Move Host command-frame preparation and retirement to Zig.
+  - [ ] Move carrier-local JNI references to Zig and avoid shared-table locks
+    for their allocation, lookup, and cleanup.
+  - [ ] Migrate the remaining loader coordination.
 - [ ] **jvm-jni.**
   - [x] Move reviewed profile and loader-family data to Zig.
   - [x] Move installation, residency, and hook restoration to Zig.

@@ -1,6 +1,8 @@
 package probe.borrowed;
 
 public final class NativeMethods {
+  private static final int DEEP_REENTRY = 24;
+
   private NativeMethods() {}
 
   private static native long export(int base, long offset, double weight, long tp, int tid);
@@ -98,7 +100,7 @@ public final class NativeMethods {
 
     Object kept = new Object();
     Object erased = new Object();
-    if (reenterWithArguments(kept, erased, null, 6) != 7) {
+    if (reenterWithArguments(kept, erased, null, DEEP_REENTRY) != DEEP_REENTRY + 1) {
       throw new AssertionError("Nested multi-argument JNI reference lifetime changed");
     }
     expectStaleReference();
