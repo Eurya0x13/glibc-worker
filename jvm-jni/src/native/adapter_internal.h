@@ -2,6 +2,7 @@
 #define GW_JVM_ADAPTER_INTERNAL_H
 #include "jvm_adapter.h"
 #include <pthread.h>
+#include <stddef.h>
 
 /* Static recipe for one hooked native: the declaring class, the name and
  * descriptor RegisterNatives must match, the libjava export holding the
@@ -21,6 +22,17 @@ struct gw_jvm_shape {
   struct gw_jvm_hook_shape hooks[3];
 };
 
+_Static_assert(sizeof(struct gw_jvm_hook_shape) == 48 &&
+                   sizeof(struct gw_jvm_shape) == 160 &&
+                   offsetof(struct gw_jvm_shape, hooks) == 16,
+               "JVM hook recipe Zig ABI");
+_Static_assert(GW_JVM_CLASSLOADER_8 == 1 && GW_JVM_CLASSLOADER_10 == 2 &&
+                   GW_JVM_CLASSLOADER_10_THROW == 3 &&
+                   GW_JVM_NATIVE_LIBRARIES_15 == 4 &&
+                   GW_JVM_NATIVE_LIBRARIES_18 == 5 &&
+                   GW_JVM_NATIVE_LIBRARIES_19 == 6,
+               "JVM loader family Zig ABI");
+
 /* Resolved state for one slot: the pinned owner class, the replacement
  * entry used for registration and the original entry used for rollback. */
 struct gw_jvm_hook {
@@ -35,7 +47,6 @@ struct gw_jvm_hook {
 struct gw_jvm_adapter {
   pthread_mutex_t lock;
   int installed;
-  struct gw_jvm_profile_v2 profile;
   const struct gw_jvm_shape *shape;
   const struct gw_loader_api_v1 *backend;
   void *libjava;
@@ -48,8 +59,27 @@ struct gw_jvm_adapter {
   struct gw_jvm_hook hooks[3];
 };
 extern struct gw_jvm_adapter gw_jvm;
+
+#pragma GCC visibility push(hidden)
 /* NULL for an unknown family. */
 const struct gw_jvm_shape *gw_jvm_shape(uint32_t family);
+/* Read under the adapter lock. Zig copies a reviewed replacement and owns
+ * its storage. The configured default comes from the build profile header. */
+extern const struct gw_jvm_profile_v2 gw_jvm_default_profile;
+const struct gw_jvm_profile_v2 *gw_jvm_profile_current(void);
+
+enum gw_jvm_profile_update_result {
+  GW_JVM_PROFILE_STORED,
+  GW_JVM_PROFILE_INVALID,
+  GW_JVM_PROFILE_INSTALLED,
+};
+enum gw_jvm_profile_update_result gw_jvm_profile_update(
+    const struct gw_jvm_profile_v2 *);
+/* Locks the adapter and reports whether it is installed. */
+int gw_jvm_profile_lock(void);
+void gw_jvm_profile_unlock(void);
+#pragma GCC visibility pop
+
 /* Raises UnsatisfiedLinkError unless an exception is already pending. */
 void gw_jvm_throw(JNIEnv *, const struct gw_loader_error *);
 /* GW_OK: published into the impl object. GW_PASS: not a Guest image, caller

@@ -9,6 +9,6 @@ comptime {
     _ = @import("profile_state.zig");
     _ = @import("jni_layout");
     _ = @import("bootstrap_wire");
-    _ = @import("borrowed_carrier");
+    @import("borrowed_carrier").exportRetirement();
     @import("domain_context").exportControlReader();
 }

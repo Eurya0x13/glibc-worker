@@ -52,7 +52,7 @@ extern "C" {
 int gw_borrowed_owner_start(const struct gw_borrowed_owner_config *,
                             pid_t *tid);
 
-/* GNU-owner entrypoint. Compile the SDK's internal/borrowed-carrier-owner.c
+/* GNU-owner entrypoint. Link the SDK's libglibc_worker_borrowed_owner_gnu.a
  * with the GNU toolchain. Supply nonzero loader TLS module IDs and keep their
  * images mapped. Capacity exhaustion returns ENOSPC with an empty lease.
  * EOWNERDEAD retains storage when reclamation is uncertain. */

@@ -9,6 +9,11 @@ comptime {
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
+    var platform_query = target.query;
+    if (target.result.cpu.arch == .aarch64) {
+        platform_query.cpu_features_add.addFeature(@intFromEnum(std.Target.aarch64.Feature.reserve_x18));
+    }
+    const platform_target = b.resolveTargetQuery(platform_query);
     const frame = b.createModule(.{
         .root_source_file = b.path("src/common/handoff_frame.zig"),
     });
@@ -20,12 +25,13 @@ pub fn build(b: *std.Build) void {
     });
     const module = b.createModule(.{
         .root_source_file = b.path("src/host/host_store.zig"),
-        .target = target,
+        .target = platform_target,
         .optimize = .ReleaseSafe,
         .pic = true,
         .error_tracing = false,
         .stack_check = false,
         .stack_protector = false,
+        .link_libc = true,
     });
     module.addImport("handoff_frame", frame);
     module.addImport("jni_layout", layout);
@@ -39,13 +45,9 @@ pub fn build(b: *std.Build) void {
     b.step("host-store", "Compile and install the private Host object").dependOn(&install.step);
     b.getInstallStep().dependOn(&install.step);
 
-    var guest_query = target.query;
-    if (target.result.cpu.arch == .aarch64) {
-        guest_query.cpu_features_add.addFeature(@intFromEnum(std.Target.aarch64.Feature.reserve_x18));
-    }
     const guest_module = b.createModule(.{
         .root_source_file = b.path("src/guest/guest_handoff.zig"),
-        .target = b.resolveTargetQuery(guest_query),
+        .target = platform_target,
         .optimize = .ReleaseFast,
         .pic = true,
         .error_tracing = false,

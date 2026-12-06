@@ -33,7 +33,8 @@ fixture="$core/tests/embedded-jni"
 opts=(-std=gnu17 -O2 -ffixed-x18 -Wall -Wextra -Werror
   -I"$fixture" -I"$core_headers" -I"$core/src/domain" -I"$core/src/runtime")
 aarch64-linux-gnu-gcc "${opts[@]}" -fPIE -pie "$fixture/owner.c" \
-  "$core_headers/internal/borrowed-carrier-owner.c" -Wl,-z,now -ldl -o "$stage/libtrial_service.so"
+  "$core_prefix/lib/libglibc_worker_borrowed_owner_gnu.a" -Wl,-z,now -ldl \
+  -o "$stage/libtrial_service.so"
 aarch64-linux-gnu-strip --strip-debug "$variant/libm.so.6" -o "$stage/libtrial_m.so"
 aarch64-linux-gnu-strip --strip-debug "$variant/obj/libc.so" -o "$stage/libtrial_libc.so"
 aarch64-linux-gnu-strip --strip-debug "$variant/obj/elf/ld.so" -o "$stage/libtrial_loader.so"

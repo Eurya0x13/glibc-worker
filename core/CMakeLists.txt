@@ -24,7 +24,8 @@ else()
   set(core_zig_target native)
 endif()
 set(core_runtime_object "${CMAKE_CURRENT_BINARY_DIR}/core_runtime.o")
-add_custom_command(OUTPUT "${core_runtime_object}"
+set(gnu_owner_archive "${CMAKE_CURRENT_BINARY_DIR}/lib/libglibc_worker_borrowed_owner_gnu.a")
+add_custom_command(OUTPUT "${core_runtime_object}" "${gnu_owner_archive}"
   COMMAND ${GW_ZIG_EXECUTABLE} build --build-file "${CMAKE_CURRENT_SOURCE_DIR}/build.zig"
     --prefix "${CMAKE_CURRENT_BINARY_DIR}" --cache-dir "${CMAKE_CURRENT_BINARY_DIR}/zig-cache"
     --global-cache-dir "${CMAKE_CURRENT_SOURCE_DIR}/build/zig-global-cache"
@@ -32,10 +33,13 @@ add_custom_command(OUTPUT "${core_runtime_object}"
   DEPENDS build.zig src/core_runtime.zig src/bootstrap/owner.zig
     src/bootstrap/borrowed_carrier.zig
     src/domain/context.zig src/domain/signal_contract.zig
+    src/domain/borrowed_carrier_owner.zig
   VERBATIM)
+add_custom_target(core_zig_artifacts DEPENDS "${core_runtime_object}" "${gnu_owner_archive}")
 set_source_files_properties("${core_runtime_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
 add_library(core STATIC src/bootstrap/loader_image.c src/bootstrap/clone.S
   ${core_runtime_object} src/domain/host-fault-chain.c)
+add_dependencies(core core_zig_artifacts)
 add_library(domains STATIC src/domain/switch.S src/domain/start.S
   src/domain/signals.c src/domain/signal-entry.S src/domain/signal-router.c
   src/domain/signal-quiescence.c
@@ -116,10 +120,11 @@ if(BUILD_TESTING)
   target_compile_options(borrowed_retire_test PRIVATE -UNDEBUG)
   add_test(NAME borrowed_retire COMMAND borrowed_retire_test)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_executable(borrowed_tls_snapshot_test tests/borrowed_tls_snapshot.c
-      src/domain/borrowed-carrier-owner.c)
+    add_executable(borrowed_tls_snapshot_test tests/borrowed_tls_snapshot.c)
+    add_dependencies(borrowed_tls_snapshot_test core_zig_artifacts)
     target_include_directories(borrowed_tls_snapshot_test PRIVATE include)
-    target_link_libraries(borrowed_tls_snapshot_test PRIVATE ${CMAKE_DL_LIBS})
+    target_link_libraries(borrowed_tls_snapshot_test PRIVATE "${gnu_owner_archive}" ${CMAKE_DL_LIBS})
+    target_link_options(borrowed_tls_snapshot_test PRIVATE -Wl,--export-dynamic)
     target_compile_options(borrowed_tls_snapshot_test PRIVATE -UNDEBUG)
     add_test(NAME borrowed_tls_snapshot COMMAND borrowed_tls_snapshot_test)
   endif()
@@ -318,7 +323,6 @@ install(FILES src/domain/signal-stack.S src/domain/signal-pending.c
         src/domain/guest-signal-io.c src/domain/guest-signal-dispatch.c
         src/domain/guest-descriptor-syscall.c src/domain/borrowed-signal-frame.c
         src/domain/borrowed-signal-broker.c src/domain/borrowed-recovery.c
-        src/domain/borrowed-carrier-owner.c
         src/domain/guest-signalfd.c src/runtime/signalfd-hook.h
         src/domain/job-control.h
         src/domain/guest-ready.c src/domain/guest-epoll.c
@@ -330,6 +334,7 @@ install(FILES src/domain/signal-stack.S src/domain/signal-pending.c
 install(TARGETS core domains signal_interpose signal_bootstrap nonlocal_interpose EXPORT GlibcWorkerCoreTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(FILES "${gnu_owner_archive}" DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(EXPORT GlibcWorkerCoreTargets NAMESPACE glibc_worker::
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GlibcWorkerCore)
 configure_package_config_file(cmake/GlibcWorkerCoreConfig.cmake.in

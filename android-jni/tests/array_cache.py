@@ -6,6 +6,8 @@ import json
 import subprocess
 from pathlib import Path
 
+from host_build import build
+
 
 def main():
     root = Path(__file__).resolve().parents[2]
@@ -24,6 +26,8 @@ def main():
         parser.error(
             "Prepare Android JNI headers with the integration build first"
         )
+    store = out / "host_store.o"
+    build(store)
     command = [
         args.cc,
         "-std=gnu17",
@@ -46,6 +50,8 @@ def main():
         command += ["-I", str(root / include)]
     command += [
         str(root / "android-jni/tests/native/array_cache_limits.c"),
+        str(store),
+        "-Wl,--wrap=malloc",
         "-o",
         str(out / "array-cache-limits"),
     ]

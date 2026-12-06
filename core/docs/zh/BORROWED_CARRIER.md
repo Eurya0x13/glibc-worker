@@ -30,8 +30,9 @@ AArch64 保留 `TPIDR_EL0`，x86_64 保留 `%fs` 基址。
 ## SDK 生命周期
 
 Host 引入 [borrowed_carrier.h](../../include/borrowed_carrier.h) 并链接
-`glibc_worker::core`。用 GNU 编译器和 `-ldl` 将已安装 SDK 的
-`include/glibc-worker/core/internal/borrowed-carrier-owner.c` 编入 GNU owner 程序。
+`glibc_worker::core`。用 GNU 编译器和 `-ldl` 将 GNU owner 程序与
+配套 Core SDK 的 `lib/libglibc_worker_borrowed_owner_gnu.a` 链接。
+该归档包含 GNU owner 实现，并使用配套的 GNU libc。
 
 1. 把配套的 loader、库搜索路径和 GNU owner 程序传给
    `gw_borrowed_owner_start`。返回值表示线程是否创建成功。发送工作前先等待应用层的

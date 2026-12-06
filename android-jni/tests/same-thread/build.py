@@ -146,10 +146,22 @@ host_sources = [
     root / "core/src/bootstrap/clone.S",
     root / "core/src/bootstrap/loader_image.c",
     root / "bionic-dlopen/src/loader.c",
-    root / "bionic-dlopen/src/elf_route.c",
+    root / "bionic-dlopen/src/elf_file.c",
     *sorted((project / "src/host").glob("*.c")),
 ]
 host_flags = ["-Wl,--export-dynamic", "-I" + str(host_ffi / "include")]
+native_target = ["--target", f"{triple}.29"] if android else []
+elf_object = out / "elf_route.o"
+subprocess.run(
+    [
+        "python3",
+        str(root / "scripts/build-elf-route.py"),
+        str(elf_object),
+        *native_target,
+    ],
+    check=True,
+)
+host_objects = [elf_object]
 profile = None
 if android:
     assets = args.jre_build.resolve() / "tests/android/assets/android-jre"
@@ -186,9 +198,19 @@ if args.system_load:
         jvm / "system-load.c",
         *[
             root / "jvm-jni/src/native" / (n + ".c")
-            for n in ("adapter", "profiles", "families", "calls")
+            for n in ("adapter", "calls", "proxies")
         ],
     ]
+    subprocess.run(
+        [
+            "python3",
+            str(root / "jvm-jni/tests/scripts/build-native.py"),
+            str(out),
+            *native_target,
+        ],
+        check=True,
+    )
+    host_objects.append(out / "jvm_adapter.o")
     # Use the explicitly selected artifact and its native-loading family.
     if android:
         family = profile["family"]
@@ -258,6 +280,7 @@ compile(
     host_sources,
     [
         *host_flags,
+        *host_objects,
         core_zig / "core_runtime.o",
         out / "host_store.o",
         host_ffi / "lib/libffi.a",
@@ -472,6 +495,7 @@ runtime = args.runtime.resolve()
 loader = "ld-linux-aarch64.so.1" if arm else "ld-linux-x86-64.so.2"
 files = [
     *host_sources,
+    *host_objects,
     *guest_sources,
     project / "src/guest/native_plan.h",
     source / "module.c",

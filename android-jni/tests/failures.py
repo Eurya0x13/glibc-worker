@@ -30,6 +30,11 @@ subprocess.run(
 )
 obj = out / "host_store.o"
 build(obj)
+route_object = out / "elf_route.o"
+subprocess.run(
+    ["python3", str(root / "scripts/build-elf-route.py"), str(route_object)],
+    check=True,
+)
 includes = [
     "android-jni/include",
     "android-jni/src/common",
@@ -49,13 +54,12 @@ sources = [
     "android-jni/src/host/binding_table.c",
     "android-jni/src/host/slot_allocator.c",
     "android-jni/src/host/command.c",
-    "android-jni/src/host/array_copy.c",
     "android-jni/src/host/loader_backend.c",
     "android-jni/src/guest/full_guest.c",
     "android-jni/src/guest/guest_loader.c",
     "android-jni/src/guest/rpc.c",
     "bionic-dlopen/src/loader.c",
-    "bionic-dlopen/src/elf_route.c",
+    "bionic-dlopen/src/elf_file.c",
 ]
 ffi = shlex.split(
     subprocess.check_output(
@@ -84,6 +88,7 @@ cmd = [
     *("-I" + str(root / p) for p in includes),
     *(str(root / p) for p in sources),
     str(obj),
+    str(route_object),
     *ffi,
     "-ldl",
     "-pthread",

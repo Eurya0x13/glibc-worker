@@ -35,9 +35,10 @@ Use the paired GNU loader and libc from that build.
 ## SDK lifecycle
 
 Include [borrowed_carrier.h](../../include/borrowed_carrier.h) and link
-`glibc_worker::core` into the Host. Compile
-`include/glibc-worker/core/internal/borrowed-carrier-owner.c` from the installed
-SDK into the GNU owner program with the GNU compiler and `-ldl`.
+`glibc_worker::core` into the Host. Use the GNU compiler and `-ldl` to link
+the GNU owner program against `lib/libglibc_worker_borrowed_owner_gnu.a`
+from the matching Core SDK. The archive contains GNU owner code and uses
+the paired GNU libc.
 
 1. Pass the paired loader, library search path and GNU owner program to
    `gw_borrowed_owner_start`. Its return reports thread creation. Wait for

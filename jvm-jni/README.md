@@ -10,7 +10,8 @@ JRE8/11/17/21/25 passed adapter-contract tests on real desktop VMs. Pinned Andro
 
 ## Standalone build
 
-Run from this project:
+Building the native adapter requires Zig 0.16.0. The installed libraries
+are consumable through the C ABI. Run from this project:
 
 ```sh
 ./build.sh -DCMAKE_PREFIX_PATH="/path/to/android-jni/install;/path/to/loader/install;/path/to/core/install" \

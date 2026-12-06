@@ -1,4 +1,4 @@
-//! Compile the Core runtime without adding a second libc to a Host.
+//! Compile the Host runtime and a separate GNU carrier archive.
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -12,9 +12,10 @@ pub fn build(b: *std.Build) void {
     if (b.resolveTargetQuery(query).result.cpu.arch == .aarch64) {
         query.cpu_features_add.addFeature(@intFromEnum(std.Target.aarch64.Feature.reserve_x18));
     }
+    const host = b.resolveTargetQuery(query);
     const root = b.createModule(.{
         .root_source_file = b.path("src/core_runtime.zig"),
-        .target = b.resolveTargetQuery(query),
+        .target = host,
         .optimize = .ReleaseFast,
         .pic = true,
         .error_tracing = false,
@@ -25,4 +26,34 @@ pub fn build(b: *std.Build) void {
     object.bundle_compiler_rt = false;
     const install = b.addInstallFileWithDir(object.getEmittedBin(), .prefix, "core_runtime.o");
     b.getInstallStep().dependOn(&install.step);
+
+    const gnu = b.resolveTargetQuery(.{
+        .cpu_arch = host.result.cpu.arch,
+        .cpu_model = .baseline,
+        .cpu_features_add = query.cpu_features_add,
+        .os_tag = .linux,
+        .abi = .gnu,
+    });
+    const owner = b.createModule(.{
+        .root_source_file = b.path("src/domain/borrowed_carrier_owner.zig"),
+        .target = gnu,
+        .optimize = .ReleaseFast,
+        .pic = true,
+        .link_libc = true,
+        .error_tracing = false,
+        .stack_check = false,
+        .stack_protector = false,
+    });
+    owner.addImport("carrier_abi", b.createModule(.{
+        .root_source_file = b.path("src/bootstrap/borrowed_carrier.zig"),
+    }));
+    const library = b.addLibrary(.{
+        .name = "glibc_worker_borrowed_owner_gnu",
+        .root_module = owner,
+        .linkage = .static,
+    });
+    library.bundle_compiler_rt = false;
+    const library_install = b.addInstallArtifact(library, .{});
+    b.getInstallStep().dependOn(&library_install.step);
+    b.step("gnu-owner", "Install the archive for the GNU owner").dependOn(&library_install.step);
 }

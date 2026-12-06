@@ -238,8 +238,7 @@ def compile_native(work, lib, cc, jdk, profile, jit_stress, core_sdk):
         domain / "borrowed-signal-frame.c",
         domain / "borrowed-signal-broker.c",
         domain / "borrowed-recovery.c",
-        core_sdk
-        / "include/glibc-worker/core/internal/borrowed-carrier-owner.c",
+        core_sdk / "lib/libglibc_worker_borrowed_owner_gnu.a",
         domain / "guest-signal-io.c",
         domain / "guest-descriptor-syscall.c",
         domain / "guest-signalfd.c",

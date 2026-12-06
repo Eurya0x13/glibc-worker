@@ -3,10 +3,56 @@
 #include "internal/jni_bytes.h"
 #include "jni_vm_adapter.h"
 #include "dlopen_backend.h"
+#include "jre-adapter-profile.h"
 #include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+
+#if !defined(GW_JVM_PROFILE_NAME) || !defined(GW_JVM_LIBJAVA_SHA256) || \
+    !defined(GW_JVM_LIBJVM_SHA256) || !defined(GW_JVM_PROFILE_FAMILY)
+#error \
+    "Define GW_JVM_PROFILE_NAME, GW_JVM_LIBJAVA_SHA256, GW_JVM_LIBJVM_SHA256 " \
+    "and GW_JVM_PROFILE_FAMILY"
+#endif
+
+_Static_assert(sizeof(struct gw_jvm_profile_v2) == 272 &&
+                   offsetof(struct gw_jvm_profile_v2, family) == 8 &&
+                   offsetof(struct gw_jvm_profile_v2, libjvm_sha256) == 205,
+               "JVM profile Zig ABI");
+
+const struct gw_jvm_profile_v2 gw_jvm_default_profile = {
+    .abi_version = GW_JVM_PROFILE_ABI_V2,
+    .struct_size = sizeof(struct gw_jvm_profile_v2),
+    .family = GW_JVM_PROFILE_FAMILY,
+    .name = GW_JVM_PROFILE_NAME,
+    .libjava_sha256 = GW_JVM_LIBJAVA_SHA256,
+    .libjvm_sha256 = GW_JVM_LIBJVM_SHA256};
+
+struct gw_jvm_adapter gw_jvm = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+int gw_jvm_profile_lock(void) {
+  pthread_mutex_lock(&gw_jvm.lock);
+  return gw_jvm.installed;
+}
+
+void gw_jvm_profile_unlock(void) {
+  pthread_mutex_unlock(&gw_jvm.lock);
+}
+
+int gw_jvm_jni_set_profile(const struct gw_jvm_profile_v2 *profile,
+                           struct gw_loader_error *error) {
+  switch (gw_jvm_profile_update(profile)) {
+    case GW_JVM_PROFILE_STORED:
+      return GW_OK;
+    case GW_JVM_PROFILE_INSTALLED:
+      return gw_dlopen_fail(error, GW_E_BUSY, "JVM adapter is installed");
+    case GW_JVM_PROFILE_INVALID:
+      return gw_dlopen_fail(error, GW_E_ARGUMENT,
+                            "Invalid JVM family, profile ABI or SHA256");
+  }
+  __builtin_unreachable();
+}
 
 /* Drops every JNI reference, the libjava handle and all resolved ids. Safe
  * only when no proxy is reachable from the VM: install never happened, or
@@ -188,7 +234,7 @@ static int resolve_hooks(JNIEnv *env, const char *path) {
  * whose VM dependency is the VM selected by this JNIEnv. Never load another
  * libjava/JVM merely to probe compatibility. Loaded artifacts must remain
  * immutable throughout installation and use (no file-replacement races). */
-static int verify_running_vm(JNIEnv *env) {
+static int verify_running_vm(JNIEnv *env, const char *expected_digest) {
   JavaVM *selected = NULL, *listed = NULL;
   if ((*env)->GetJavaVM(env, &selected) != JNI_OK || !selected) {
     return 0;
@@ -206,7 +252,7 @@ static int verify_running_vm(JNIEnv *env) {
   jsize count = 0;
   return enumerate(&listed, 1, &count) == JNI_OK && count == 1 &&
          listed == selected && source.dli_fname &&
-         verify_image(env, source.dli_fname, gw_jvm.profile.libjvm_sha256);
+         verify_image(env, source.dli_fname, expected_digest);
 }
 
 /* Try every original, including registrations after a partial failure, and
@@ -268,16 +314,17 @@ static int install_hooks(JNIEnv *env) {
  * completes before the first RegisterNatives, so failure leaves the VM
  * untouched or fully restored. */
 static int prepare(JNIEnv *env, const char *path,
+                   const struct gw_jvm_profile_v2 *profile,
                    struct gw_loader_error *error) {
   gw_jvm.backend = gw_loader_query(GW_LOADER_ABI_V1,
                                    offsetof(struct gw_loader_api_v1, retire));
-  gw_jvm.shape = gw_jvm_shape(gw_jvm.profile.family);
+  gw_jvm.shape = gw_jvm_shape(profile->family);
   if (!gw_jvm.backend || !gw_jvm.shape || !resolve_helper(env)) {
     return gw_dlopen_fail(error, GW_E_BRIDGE,
                           "Cannot resolve JVM adapter helper");
   }
 
-  if (!verify_image(env, path, gw_jvm.profile.libjava_sha256)) {
+  if (!verify_image(env, path, profile->libjava_sha256)) {
     return gw_dlopen_fail(error, GW_E_IMAGE,
                           "JVM adapter profile does not match libjava SHA256");
   }
@@ -288,7 +335,7 @@ static int prepare(JNIEnv *env, const char *path,
         error, GW_E_IMAGE,
         "Reviewed libjava path is not resident in target process");
   }
-  if (!verify_running_vm(env)) {
+  if (!verify_running_vm(env, profile->libjvm_sha256)) {
     return gw_dlopen_fail(
         error, GW_E_IMAGE,
         "Target VM identity or actual libjvm SHA256 mismatch");
@@ -328,11 +375,12 @@ int gw_jvm_adapter_install(JNIEnv *env, const char *directory,
   }
 
   pthread_mutex_lock(&gw_jvm.lock);
+  const struct gw_jvm_profile_v2 *profile = gw_jvm_profile_current();
   int rc = GW_ERROR;
   if (gw_jvm.installed) {
     rc = gw_dlopen_fail(error, GW_E_BUSY, "JVM adapter is installed");
   } else {
-    rc = prepare(env, path, error);
+    rc = prepare(env, path, profile, error);
     if (rc != GW_OK && !gw_jvm.installed) {
       release(env);
     }
@@ -342,11 +390,9 @@ int gw_jvm_adapter_install(JNIEnv *env, const char *directory,
     printf(
         "JVM_ARTIFACT {\"family\":%u,\"libjava_sha256\":\"%s\","
         "\"libjvm_sha256\":\"%s\",\"resident\":true,\"vm_bound\":true}\n",
-        gw_jvm.profile.family, gw_jvm.profile.libjava_sha256,
-        gw_jvm.profile.libjvm_sha256);
+        profile->family, profile->libjava_sha256, profile->libjvm_sha256);
     printf("LOAD_PROXY installed=1 family=%u profile=%s libjava_sha256=%s\n",
-           gw_jvm.profile.family, gw_jvm.profile.name,
-           gw_jvm.profile.libjava_sha256);
+           profile->family, profile->name, profile->libjava_sha256);
   }
 
   pthread_mutex_unlock(&gw_jvm.lock);

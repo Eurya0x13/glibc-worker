@@ -25,6 +25,7 @@ zig_out=$(dirname "$GW_GUEST_OUT")/generated/guest-zig
   --global-cache-dir "$project_root/build/zig-global-cache" \
   -Dtarget="$zig_target" -Dcpu=baseline
 dispatch=${GW_GUEST_DISPATCH:-}
+guest_libraries=()
 if [[ ${GW_NATIVE_UNWIND_INTEGRATION:-0} == 1 ]]; then
   if [[ -n $dispatch ]]; then
     echo "Borrowed JNI does not use the TP-switching unwind transport" >&2
@@ -65,12 +66,13 @@ includes=(-I"$project_root/include"
   -I"$(dirname "$GW_JNI_GENERATED")" -I"$GW_FFI_GUEST/include")
 target="$GW_GUEST_OUT"
 if [[ -n $dispatch ]]; then
+  : "${GW_CORE_GNU_OWNER_LIB:?Set the installed Core GNU owner archive}"
   flags+=(-DGW_JNI_BORROWED_SERVICE -shared '-Wl,-z,defs,-z,now'
     '-Wl,-soname,libguest_dispatch.so')
   if [[ ${GW_ABI:?Set the target ABI} == arm64-v8a ]]; then
     flags+=(-ffixed-x18)
   fi
-  unwind_sources+=("$GW_CORE_INCLUDE/internal/borrowed-carrier-owner.c")
+  guest_libraries+=("$GW_CORE_GNU_OWNER_LIB")
   target="$dispatch"
 fi
 
@@ -78,7 +80,7 @@ fi
   "$project_root/src/guest/domain_service.c" "$project_root/src/guest/full_guest.c" \
   "$project_root/src/guest/rpc.c" "$project_root/src/guest/guest_loader.c" "$GW_FFI_GUEST/lib/libffi.a" \
   "$zig_out/guest_handoff.o" "${unwind_sources[@]}" \
-  "$GW_CORE_INCLUDE/internal/signal-stack.S" \
+  "$GW_CORE_INCLUDE/internal/signal-stack.S" "${guest_libraries[@]}" \
   -ldl -pthread -o "$target"
 
 if [[ -n $dispatch ]]; then

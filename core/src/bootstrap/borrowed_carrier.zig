@@ -2,21 +2,21 @@
 //! unverified provider's storage.
 const linux = @import("std").os.linux;
 
-const Operation = *const fn (*anyopaque, u64) callconv(.c) c_int;
-const Carrier = extern struct {
-    token: ?*anyopaque,
-    storage: ?*anyopaque,
-    size: usize,
-    tp: usize,
-    errno_offset: usize,
-    ticket: u64,
-    enter: ?Operation,
-    leave: ?Operation,
-    finish: ?Operation,
-    detach: ?Operation,
-    reap: ?Operation,
-    self: ?*const fn () callconv(.c) usize,
-    errno_slot: ?*const fn () callconv(.c) ?*c_int,
+pub const Operation = *const fn (*anyopaque, u64) callconv(.c) c_int;
+pub const Carrier = extern struct {
+    token: ?*anyopaque = null,
+    storage: ?*anyopaque = null,
+    size: usize = 0,
+    tp: usize = 0,
+    errno_offset: usize = 0,
+    ticket: u64 = 0,
+    enter: ?Operation = null,
+    leave: ?Operation = null,
+    finish: ?Operation = null,
+    detach: ?Operation = null,
+    reap: ?Operation = null,
+    self: ?*const fn () callconv(.c) usize = null,
+    errno_slot: ?*const fn () callconv(.c) ?*c_int = null,
 };
 
 fn retire(lease: ?*const Carrier) callconv(.c) c_int {
@@ -42,5 +42,8 @@ comptime {
     if (@sizeOf(Carrier) != 104 or @offsetOf(Carrier, "ticket") != 40 or
         @offsetOf(Carrier, "finish") != 64 or @offsetOf(Carrier, "detach") != 72)
         @compileError("GNU carrier lease C ABI");
+}
+
+pub fn exportRetirement() void {
     @export(&retire, .{ .name = "gw_borrowed_carrier_retire" });
 }

@@ -2,7 +2,9 @@
 
 [English](../en/ARRAY_COPY_CACHE.md) | [简体中文](../zh/ARRAY_COPY_CACHE.md)
 
-`src/host/array_copy.c` provides a bounded Host copy cache for JNI Get/ReleasePrimitiveTypeArrayElements. It neither returns raw JVM heap pointers nor changes TLS/RPC protocols.
+`src/host/array_copy.zig` owns the bounded Host copy cache for JNI
+Get/ReleasePrimitiveTypeArrayElements. It stores only Host buffers.
+The C ABI check verifies the JNI table slots against the Host header.
 
 ## Selection
 
@@ -36,7 +38,14 @@ Set the disable bit in gw_host_bridge_config.flags. Test-app `--array-copy-cache
 
 The cache reduces repeated allocation/page-touch, not actual copying. Thresholds do not guarantee equal benefit on every VM/workload. Pin JRE, APK, cache state and workload; compare latency, faults, retained capacity and full save/exit. Microbenchmark percentages are not game/mod gains.
 
-From the workspace root, `python3 android-jni/tests/array_cache.py` checks bounds, COMMIT lifetime, exceptions, 12-borrow slot fallback, cross-thread return, 32 MiB budget and cleanup under ASan/UBSan. `tests/native/allocator_pages.c` independently probes Android allocator page return: it temporarily changes its own M_DECAY_TIME, compares repeated allocations with retained buffers, and uses mincore for residency. Never link it into products or change app allocator policy through it.
+From the workspace root, `python3 android-jni/tests/array_cache.py` links
+the ReleaseSafe Zig pool with the ASan/UBSan mock JNI fixture. It covers
+COMMIT lifetime, exceptions, slot and byte limits, cross-thread return,
+and cleanup with an outstanding lease. `tests/native/allocator_pages.c`
+independently probes Android allocator page return. It temporarily changes
+its own M_DECAY_TIME, compares repeated allocations with retained buffers,
+and uses mincore for residency. Never link it into products or change app
+allocator policy through it.
 
 ## Source mechanisms
 

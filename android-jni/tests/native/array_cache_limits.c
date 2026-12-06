@@ -1,10 +1,13 @@
-/* Isolated ownership/budget regression with a minimal VM. Including the
- * implementation permits checking retained bytes and outstanding leases; real
- * HotSpot tests cover the eight primitive types and JVM exception semantics. */
+/* Isolated ownership and budget regression with a minimal VM. Real HotSpot
+ * tests cover the eight primitive types and JVM exception semantics. */
 #include <assert.h>
+#include <errno.h>
 #include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include "../../src/host/array_copy.c"
+#include "array_copy_abi.h"
+#include "host_internal.h"
 
 struct array {
   jsize length;
@@ -14,6 +17,18 @@ struct array {
 static _Atomic unsigned fallback_gets, fallback_releases;
 static jthrowable pending;
 static int fail_region;
+static int fail_cache_allocation;
+
+void *__real_malloc(size_t);
+
+void *__wrap_malloc(size_t bytes) {
+  if (fail_cache_allocation && bytes == 1048576) {
+    fail_cache_allocation = 0;
+    errno = ENOMEM;
+    return NULL;
+  }
+  return __real_malloc(bytes);
+}
 
 static jsize length(JNIEnv *env, jarray a) {
   (void)env;
@@ -103,6 +118,12 @@ static struct array make_array(jsize n) {
   return a;
 }
 
+static struct gw_array_copy_stats stats(void) {
+  struct gw_array_copy_stats result;
+  fh_array_copy_snapshot(&result);
+  return result;
+}
+
 struct release_arg {
   struct array *a;
   jbyte *p;
@@ -119,11 +140,11 @@ int main(void) {
   struct array a = make_array(1048576);
   jboolean copy = JNI_FALSE;
   jbyte *p = fh_get_byte_elements(&vm, (jbyteArray)&a, &copy);
-  assert(p && copy && !fallback_gets && allocated == 1048576);
+  assert(p && copy && !fallback_gets && stats().retained_bytes == 1048576);
   p[0] = 41;
   pending = (jthrowable)2;
   fh_release_byte_elements(&vm, (jbyteArray)&a, p, JNI_COMMIT);
-  assert(pending == (jthrowable)2 && a.data[0] == 41 && slots[0].active);
+  assert(pending == (jthrowable)2 && a.data[0] == 41 && stats().active == 1);
   pending = NULL;
   jbyte *q = fh_get_byte_elements(&vm, (jbyteArray)&a, NULL);
   assert(q && q != p);
@@ -141,7 +162,20 @@ int main(void) {
   fh_release_byte_elements(&vm, (jbyteArray)&a, p, JNI_ABORT);
   free(a.data);
   fh_array_copy_finish();
-  assert(allocated == 0);
+  assert(!stats().retained_bytes);
+
+  a = make_array(1048576);
+  unsigned misses = (unsigned)stats().misses;
+  unsigned fallbacks = (unsigned)stats().fallback;
+  fail_cache_allocation = 1;
+  p = fh_get_byte_elements(&vm, (jbyteArray)&a, NULL);
+  struct gw_array_copy_stats failed_allocation = stats();
+  assert(p && !fail_cache_allocation && !failed_allocation.active &&
+         !failed_allocation.retained_bytes &&
+         failed_allocation.misses == misses + 1 &&
+         failed_allocation.fallback == fallbacks + 1);
+  fh_release_byte_elements(&vm, (jbyteArray)&a, p, JNI_ABORT);
+  free(a.data);
 
   struct array arrays[12];
   struct release_arg args[12];
@@ -157,7 +191,7 @@ int main(void) {
     }
     args[i].p[0] = 27;
   }
-  assert(fallback_gets - before == 4 && allocated == 8u * 1572864);
+  assert(fallback_gets - before == 4 && stats().retained_bytes == 8u * 1572864);
   for (int i = 0; i < 12; ++i) {
     assert(!pthread_create(&threads[i], NULL, release_thread, &args[i]));
   }
@@ -167,7 +201,7 @@ int main(void) {
     free(arrays[i].data);
   }
   fh_array_copy_finish();
-  assert(allocated == 0);
+  assert(!stats().retained_bytes);
 
   before = fallback_gets;
   for (int i = 0; i < 5; ++i) {
@@ -176,13 +210,26 @@ int main(void) {
         &arrays[i], fh_get_byte_elements(&vm, (jbyteArray)&arrays[i], NULL)};
     assert(args[i].p);
   }
-  assert(allocated == 32u * 1048576 && fallback_gets - before == 1);
+  assert(stats().retained_bytes == 32u * 1048576 &&
+         fallback_gets - before == 1);
   for (int i = 0; i < 5; ++i) {
     release_thread(&args[i]);
     free(arrays[i].data);
   }
   fh_array_copy_finish();
-  assert(allocated == 0 && fallback_gets == fallback_releases);
+  assert(!stats().retained_bytes && fallback_gets == fallback_releases);
+
+  a = make_array(1048576);
+  p = fh_get_byte_elements(&vm, (jbyteArray)&a, NULL);
+  assert(p && stats().active == 1);
+  fh_array_copy_finish();
+  assert(stats().active == 1 && stats().retained_bytes == 1048576);
+  p[0] = 57;
+  fh_release_byte_elements(&vm, (jbyteArray)&a, p, 0);
+  assert(a.data[0] == 57 && !stats().active);
+  free(a.data);
+  fh_array_copy_finish();
+  assert(!stats().retained_bytes);
   puts(
       "ARRAY_CACHE_LIMITS result=PASS threshold=1048576 slots=8 "
       "budget=33554432");

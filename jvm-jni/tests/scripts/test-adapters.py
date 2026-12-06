@@ -91,6 +91,11 @@ def build_tests(output, jdk):
         '#define GW_JVM_LIBJVM_SHA256 ""\n'
         "#define GW_JVM_PROFILE_FAMILY GW_JVM_NATIVE_LIBRARIES_15\n"
     )
+    adapter_script = PROJECT / "tests/scripts/build-native.py"
+    run(["python3", adapter_script, output])
+    elf_object = output / "elf_route.o"
+    run(["python3", ROOT / "scripts/build-elf-route.py", elf_object])
+
     common = [
         os.environ.get("CC", "cc"),
         "-shared",
@@ -106,12 +111,14 @@ def build_tests(output, jdk):
     ]
     sources = [
         PROJECT / "src/native" / (name + ".c")
-        for name in ("adapter", "profiles", "calls", "families")
+        for name in ("adapter", "calls", "proxies")
     ]
     sources += [
         ROOT / "bionic-dlopen/src/loader.c",
-        ROOT / "bionic-dlopen/src/elf_route.c",
+        ROOT / "bionic-dlopen/src/elf_file.c",
         PROJECT / "tests/adapter/native/backend.c",
+        output / "jvm_adapter.o",
+        elf_object,
     ]
     dirs = [
         PROJECT / "include",

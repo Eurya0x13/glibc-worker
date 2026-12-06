@@ -78,6 +78,7 @@ fi
 GW_GUEST_OUT="$service" \
   GW_GUEST_DISPATCH="$dispatch" \
   GW_CORE_INCLUDE="$GW_CORE_PREFIX/include/glibc-worker/core" \
+  GW_CORE_GNU_OWNER_LIB="$GW_CORE_PREFIX/lib/libglibc_worker_borrowed_owner_gnu.a" \
   GW_DLOPEN_INCLUDE="$GW_DLOPEN_PREFIX/include/glibc-worker/bionic-dlopen" \
   GW_JNI_INCLUDE="$project/build/jni-include" \
   GW_JNI_GENERATED="$project/build/$GW_ABI/generated" \

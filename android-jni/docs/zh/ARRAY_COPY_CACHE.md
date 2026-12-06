@@ -2,7 +2,9 @@
 
 [English](../en/ARRAY_COPY_CACHE.md) | [简体中文](../zh/ARRAY_COPY_CACHE.md)
 
-`src/host/array_copy.c` 为 JNI Get/ReleasePrimitiveTypeArrayElements 提供有上限的 Host 副本缓存。它不返回 JVM 堆裸指针，也不改变两侧 TLS 和 RPC 协议。
+`src/host/array_copy.zig` 为 JNI Get/ReleasePrimitiveTypeArrayElements
+管理有上限的 Host 副本缓存，只保存 Host 缓冲区。C ABI 校验使用 Host
+头文件验证 JNI 表槽位。
 
 ## 选择策略
 
@@ -36,7 +38,12 @@ Host 用自己的 allocator 创建缓冲区，通过真实 JNI GetArrayRegion �
 
 缓存减少重复分配和触页，不消除实际内容复制。阈值是当前实现策略，不保证所有 JVM 或负载同样受益。收益验证必须固定 JRE、APK、缓存状态和工作负载，分别检查延迟、缺页、保留容量及完整保存退出；微基准百分比不能直接换算为模组或游戏收益。
 
-本地容量及所有权回归可运行 `python3 android-jni/tests/array_cache.py`（在工作区根目录），使用 ASan/UBSan 验证下限、COMMIT 活跃期、异常路径、12 个借用导致的槽位回退、跨线程归还、32 MiB 预算和清理。`tests/native/allocator_pages.c` 是独立 Android 进程的退页机制诊断：临时切换本进程的 `M_DECAY_TIME`，比较反复分配与保留缓冲区，并用 `mincore` 观察物理页驻留；它不应链接进产品或修改应用的 allocator 策略。
+从工作区根目录运行 `python3 android-jni/tests/array_cache.py`，将 ReleaseSafe
+Zig 缓冲池与 ASan/UBSan 的模拟 JNI 夹具链接。测试覆盖 COMMIT 生命周期、
+异常、槽位与字节预算、跨线程归还，以及仍有借用时的清理。
+`tests/native/allocator_pages.c` 是独立的 Android 退页诊断。它临时切换本进程
+的 `M_DECAY_TIME`，对照反复分配和保留缓冲区，并用 `mincore` 观察物理页驻留。
+该诊断只用于测试进程。
 
 ## 机制源码
 

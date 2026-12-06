@@ -10,6 +10,8 @@ JRE8、11、17、21、25 已通过真实桌面 VM 的适配器契约测试；And
 
 ## 独立构建
 
+构建原生适配器需要 Zig 0.16.0。安装后的库通过 C ABI 接入。
+
 ```sh
 ./build.sh -DCMAKE_PREFIX_PATH="/path/to/android-jni/install;/path/to/loader/install;/path/to/core/install" \
   -DGW_JNI_INCLUDE_DIR=/path/to/neutral-jni-header \

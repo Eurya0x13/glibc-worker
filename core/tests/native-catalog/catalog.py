@@ -119,6 +119,23 @@ def build(args, output):
     if relocation not in relocations:
         raise ValueError(f"Missing initial-exec TLS relocation: {relocation}")
 
+    arch = "aarch64" if args.abi == "arm64-v8a" else "x86_64"
+    gnu_owner = output / "catalog-gnu-owner"
+    command(
+        "zig",
+        "build",
+        "--build-file",
+        CORE / "build.zig",
+        "gnu-owner",
+        "--prefix",
+        gnu_owner,
+        "--cache-dir",
+        gnu_owner / "cache",
+        "--global-cache-dir",
+        CORE / "build/zig-global-cache",
+        f"-Dtarget={arch}-linux-gnu",
+        "-Dcpu=baseline",
+    )
     command(
         cc,
         *flags,
@@ -131,19 +148,19 @@ def build(args, output):
         "-Wl,-z,now",
         HERE / "catalog-guest.c",
         HERE / "carrier-owner.c",
-        CORE / "src/domain/borrowed-carrier-owner.c",
         HERE / "rockswalk.c",
+        gnu_owner / "lib/libglibc_worker_borrowed_owner_gnu.a",
         "-ldl",
         "-pthread",
         "-o",
         output / "catalog-guest",
     )
+    shutil.rmtree(gnu_owner)
     bootstrap = CORE / "src/bootstrap"
     for compiler, name, jni in (
         (cc, "catalog-linux", desktop_jni),
         (android_cc, "catalog-android", []),
     ):
-        arch = "aarch64" if args.abi == "arm64-v8a" else "x86_64"
         abi = "android.29" if name == "catalog-android" else "gnu"
         core_zig = output / (name + "-core")
         command(

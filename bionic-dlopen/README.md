@@ -35,7 +35,7 @@ Classifier bounds are 128 program headers, 512 dynamic entries, 256-byte names i
 
 `execution_scopes.c` checks ancestor/recursive scopes, thread ownership and cross-thread close; `close_waits.c` checks two/three-thread close cycles and unborrowed targets; `loader_quarantine.c` covers four quarantine cases. See [execution scopes](docs/en/EXECUTION_SCOPES.md) for execution borrows versus transferable lifetime pins.
 
-`tests/elf_route.py` checks real Android/GNU ELF, exact SONAME matching, unmarked images, malformed metadata and resource limits under ASan/UBSan. It can consume upper-layer test DSOs. C tests also ensure AUTO errors neither return PASS nor call Guest transport. jvm-jni owns real dual-libc lifecycle integration.
+`tests/elf_route.py` checks bounded metadata, exact SONAME matching and invalid inputs. The Zig classifier runs with safety checks and the C test harness uses ASan/UBSan. Pass `--libraries` to include real Android and GNU DSOs. C tests also ensure AUTO errors cannot fall back or call the Guest transport. jvm-jni covers dual-libc lifecycle integration.
 
 The backend is configured once per process. STOPPED and quarantine cannot be reconfigured. Stop checks/stops the loading backend; it does not cancel calls or destroy GNU runtime. Embedders must stop producers, return borrows and close modules. Close waits and transport execution have no universal deadline. Watchdog quarantine does not prove published calls stopped accessing resources; stacks, buffers and images must remain until safe. The embedder owns process disposal.
 

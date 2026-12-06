@@ -70,14 +70,13 @@ Transport must retain images, entries and contexts possibly referenced by VM/Gue
 
 ## Validation
 
-CTest loader_contract covers transactions/generations/busy close/stop; execution_scopes covers ancestors, recursion, 64-module borrows, ownership, pin/scope separation and cross-thread close; close_waits covers two/three-thread cycles, pin waits and unborrowed targets; quarantine_0..3 covers failed load/close, waiting pin/scope closers, terminal quarantine and retention. These do not independently establish dual libc. ELF inputs are explicit:
+CTest loader_contract covers transactions/generations/busy close/stop; execution_scopes covers ancestors, recursion, 64-module borrows, ownership, pin/scope separation and cross-thread close; close_waits covers two/three-thread cycles, pin waits and unborrowed targets; quarantine_0..3 covers failed load/close, waiting pin/scope closers, terminal quarantine and retention. These do not independently establish dual libc. Run the metadata fixtures directly:
 
 ```sh
-python3 tests/elf_route.py --libraries /path/to/test-dsos \
-  --core-include /path/to/core/include --output build/elf-route.json
+python3 tests/elf_route.py --output build/elf-route.json
 ```
 
-Set `GW_ABI=arm64-v8a` for ARM64 artifacts. Desktop ASan/UBSan classifies metadata only; integration hosts validate Guest execution/lifecycle.
+Pass `--libraries /path/to/test-dsos` to add real ELF artifacts, and set `GW_ABI=arm64-v8a` for ARM64 inputs. Zig safety checks cover classification and ASan/UBSan apply to the C harness. Integration hosts validate Guest execution and lifecycle.
 
 ### Optional Linux dual-libc test
 

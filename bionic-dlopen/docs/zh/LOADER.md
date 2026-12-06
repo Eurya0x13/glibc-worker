@@ -61,14 +61,13 @@ transport 仍须负责保留可能被 VM 或 Guest 线程引用的映像、入�
 
 ## 验证
 
-CTest 的 `loader_contract` 使用纯 C transport 检查事务、代数、忙碌关闭及停止约束；`execution_scopes` 检查祖先/递归关闭、64 模块借用、线程归属、pin 与 scope 隔离、句柄代数及正常跨线程关闭；`close_waits` 检查两/三线程 scope 关闭环拒绝、pin 等待和无活跃借用目标关闭；`quarantine_0..3` 检查失败装载、失败关闭以及 pin/scope 等待关闭中的终态隔离和资源保留。它们不宣称独立建立双 libc。真实 ELF 分类测试显式指定输入，不依赖固定上层路径：
+CTest 的 `loader_contract` 使用纯 C transport 检查事务、代数、忙碌关闭及停止约束；`execution_scopes` 检查祖先/递归关闭、64 模块借用、线程归属、pin 与 scope 隔离、句柄代数及正常跨线程关闭；`close_waits` 检查两/三线程 scope 关闭环拒绝、pin 等待和无活跃借用目标关闭；`quarantine_0..3` 检查失败装载、失败关闭以及 pin/scope 等待关闭中的终态隔离和资源保留。它们不宣称独立建立双 libc。可直接运行元数据测试。
 
 ```sh
-python3 tests/elf_route.py --libraries /path/to/test-dsos \
-  --core-include /path/to/core/include --output build/elf-route.json
+python3 tests/elf_route.py --output build/elf-route.json
 ```
 
-目标 ARM64 输入需设置 `GW_ABI=arm64-v8a`，分类器在桌面 ASan/UBSan 下只解析元数据。真实 Guest 执行与生命周期由集成宿主验证。
+通过 `--libraries /path/to/test-dsos` 可加测真实 ELF，ARM64 输入需设置 `GW_ABI=arm64-v8a`。分类器启用 Zig 安全检查，C 测试程序使用 ASan/UBSan。Guest 执行和生命周期由集成宿主验证。
 
 ### 可选的 Linux 双 libc 测试
 

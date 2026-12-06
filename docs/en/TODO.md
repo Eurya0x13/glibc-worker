@@ -142,14 +142,26 @@ Host/Guest execution boundaries. Use typed ownership, slices, error
 sets, and scoped cleanup where they express the contract. Keep assembly
 and thin platform adapters at the ABI boundary.
 
-- [ ] **Core.** Move GNU carrier admission and TLS snapshot ownership
-  to Zig. Continue with ELF bootstrap, signal state, and native recovery.
-- [ ] **bionic-dlopen.** Move ELF routing to a bounded Zig parser, then
-  migrate module admission, dependency ownership, and retirement.
-- [ ] **android-jni.** Move primitive array leases to Zig, then migrate
-  the remaining call frames, JNI references, and loader coordination.
-- [ ] **jvm-jni.** Move reviewed profile and loader-family data to Zig,
-  then migrate the remaining adapter state around the VM calling ABI.
+Give each allocation and piece of mutable state an explicit owner. Keep the
+owning libc's allocator at cross-domain boundaries. Review what each lock
+protects, which threads share the state, and whether allocation or callbacks
+can move outside the critical section. Use the original workload and the
+same outputs when measuring a performance change.
+
+- [ ] **Core.**
+  - [x] Move GNU carrier admission and TLS snapshot ownership to Zig.
+  - [ ] Migrate ELF bootstrap, signal state, and native recovery.
+- [ ] **bionic-dlopen.**
+  - [x] Move ELF routing to a bounded Zig parser.
+  - [ ] Consolidate module generations, scopes, and borrow counts in the
+    Zig registry. Then migrate dependency ownership and retirement.
+- [ ] **android-jni.**
+  - [x] Move primitive array leases and their JNI adapters to Zig.
+  - [ ] Migrate the remaining call frames, JNI references, and loader
+    coordination.
+- [ ] **jvm-jni.**
+  - [x] Move reviewed profile and loader-family data to Zig.
+  - [ ] Migrate the remaining adapter state around the VM calling ABI.
 - [ ] Validate each replaced entry point and remove its superseded C
   implementation. Verify Linux and both Android SDK targets, with
   runtime tests on ARM64 and x86_64 Android for changed platform paths.

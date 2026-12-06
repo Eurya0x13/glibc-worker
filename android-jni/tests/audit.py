@@ -19,6 +19,11 @@ jdk = Path(javac).resolve().parents[1]
 binary = out / "transport"
 host_store = out / "host_store.o"
 build(host_store)
+route_object = out / "elf_route.o"
+subprocess.run(
+    ["python3", str(ROOT / "scripts/build-elf-route.py"), str(route_object)],
+    check=True,
+)
 command = [
     os.environ.get("SANITIZER_CC", "clang"),
     "-std=gnu17",
@@ -55,10 +60,11 @@ command = [
             "android-jni/src/host/failure.c",
             "android-jni/src/host/loader_transport.c",
             "bionic-dlopen/src/loader.c",
-            "bionic-dlopen/src/elf_route.c",
+            "bionic-dlopen/src/elf_file.c",
         )
     ),
     str(host_store),
+    str(route_object),
     "-o",
     str(binary),
 ]

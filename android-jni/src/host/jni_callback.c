@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <unistd.h>
 #include "host_internal.h"
+#include "array_copy_abi.h"
 #include "direct_handoff.h"
 #ifdef GW_DOMAIN_NONLOCAL
 #include "domain_runtime.h"
