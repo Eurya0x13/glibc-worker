@@ -38,6 +38,12 @@ public final class NativeMethods {
   private native Object roundtripCallbackLocals();
   private native int reenterWithArguments(Object kept, Object erased, Object absent, int depth);
   private native Object returnEntryArgument(Object kept, Object absent);
+  private native boolean verifyWideLocalArguments(Object a0, Object a1, Object a2, Object a3,
+      Object a4, Object a5, Object a6, Object a7, Object a8, Object a9, Object a10, Object a11,
+      Object a12, Object a13, Object a14, Object a15, Object a16, Object a17, Object a18,
+      Object a19, Object a20, Object a21, Object a22, Object a23, Object a24, Object a25,
+      Object a26, Object a27, Object a28, Object a29, Object a30, Object a31, Object a32,
+      Object a33, Object a34, Object a35);
 
   public static int checkRegistered() {
     return registered("abcd");
@@ -110,6 +116,13 @@ public final class NativeMethods {
     expectStaleReference();
     if (roundtripCallbackLocals() != this) {
       throw new AssertionError("A callback local could not be promoted and returned");
+    }
+    expectStaleReference();
+    if (!verifyWideLocalArguments(kept, erased, kept, erased, kept, erased, kept, erased, kept,
+            erased, kept, erased, kept, erased, kept, erased, kept, erased, kept, erased, kept,
+            erased, kept, erased, kept, erased, kept, erased, kept, erased, kept, erased, kept,
+            erased, kept, erased)) {
+      throw new AssertionError("Wide entry references did not stay on the calling carrier");
     }
     expectStaleReference();
   }

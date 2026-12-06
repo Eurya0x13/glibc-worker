@@ -83,8 +83,7 @@ static void pack_native_arguments(struct host_context *c,
   }
 
 #if GW_ENTRY_LOCAL_REFERENCES
-  if (count && entry_ref &&
-      fh_add_entry_refs(c, entry_ref, args, slots, count)) {
+  if (entry_ref && fh_add_entry_refs(c, entry_ref, args, slots, count)) {
     return;
   }
 #else
@@ -321,7 +320,7 @@ int fh_binding_prepare(struct binding *b, uint64_t module, uintptr_t guest,
       gw_native_shape(b->plan.count, b->plan.types, b->plan.result);
 #endif
 #if GW_ENTRY_LOCAL_REFERENCES
-  b->entry_local = gw_domain_borrowed() && b->plan.count <= FB_INLINE_ARGS;
+  b->entry_local = gw_domain_borrowed();
 #endif
   atomic_init(&b->active, 0);
   b->args[0] = b->args[1] = &ffi_type_pointer;

@@ -9,6 +9,10 @@ static _Thread_local int calls;
 static _Thread_local jobject outer_reference, saved_reference;
 static _Thread_local jobject outer_argument;
 
+static int is_carrier_local(jobject token) {
+  return token && (uint32_t)(uintptr_t)token >= UINT32_C(0xffffffe0);
+}
+
 JNIEXPORT jlong JNICALL Java_probe_borrowed_NativeMethods_captureEntryReference(
     JNIEnv *env, jobject self) {
   (void)env;
@@ -117,24 +121,30 @@ static int rejects_local(JNIEnv *env, jobject token) {
 JNIEXPORT jobject JNICALL
 Java_probe_borrowed_NativeMethods_roundtripCallbackLocals(JNIEnv *env,
                                                           jobject self) {
+  enum { LOCAL_COUNT = 64 };
+
   jobject outer = (*env)->NewLocalRef(env, self);
-  if (!outer || (*env)->PushLocalFrame(env, 16) != JNI_OK) {
+  if (!is_carrier_local(outer) ||
+      (*env)->PushLocalFrame(env, LOCAL_COUNT) != JNI_OK) {
     return NULL;
   }
 
-  /* Keep enough results alive to exercise both carrier and shared storage. */
-  jobject locals[16];
+  /* Exceed the inline callback capacity. Growth should keep the results on
+   * this carrier and must preserve both the parent frame and token epochs. */
+  jobject locals[LOCAL_COUNT];
   for (unsigned i = 0; i < sizeof locals / sizeof *locals; i++) {
     locals[i] = (*env)->NewLocalRef(env, outer);
-    if (!locals[i]) {
+    if (!is_carrier_local(locals[i])) {
       (*env)->PopLocalFrame(env, NULL);
       return NULL;
     }
   }
 
-  jobject promoted = (*env)->PopLocalFrame(env, locals[15]);
-  if (!promoted || !(*env)->IsSameObject(env, outer, promoted) ||
-      !rejects_local(env, locals[0]) || !rejects_local(env, locals[15])) {
+  jobject last = locals[LOCAL_COUNT - 1];
+  jobject promoted = (*env)->PopLocalFrame(env, last);
+  if (!is_carrier_local(promoted) ||
+      !(*env)->IsSameObject(env, outer, promoted) ||
+      !rejects_local(env, locals[0]) || !rejects_local(env, last)) {
     return NULL;
   }
 
@@ -151,9 +161,8 @@ JNIEXPORT jint JNICALL Java_probe_borrowed_NativeMethods_reenterWithArguments(
     JNIEnv *env, jobject self, jobject kept, jobject erased, jobject absent,
     jint depth) {
   /* The low word identifies an entry token rather than a shared-table slot. */
-  if (!kept || !erased || absent || kept == erased ||
-      (uint32_t)(uintptr_t)kept < UINT32_C(0xffffffe0) ||
-      (uint32_t)(uintptr_t)erased < UINT32_C(0xffffffe0)) {
+  if (!is_carrier_local(kept) || !is_carrier_local(erased) || absent ||
+      kept == erased) {
     return -1;
   }
 
@@ -214,8 +223,36 @@ JNIEXPORT jobject JNICALL Java_probe_borrowed_NativeMethods_returnEntryArgument(
   (void)env;
   (void)self;
   saved_reference = kept;
-  return !absent && (uint32_t)(uintptr_t)kept >= UINT32_C(0xffffffe0) ? kept
-                                                                      : NULL;
+  return !absent && is_carrier_local(kept) ? kept : NULL;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_probe_borrowed_NativeMethods_verifyWideLocalArguments(
+    JNIEnv *env, jobject self, jobject a0, jobject a1, jobject a2, jobject a3,
+    jobject a4, jobject a5, jobject a6, jobject a7, jobject a8, jobject a9,
+    jobject a10, jobject a11, jobject a12, jobject a13, jobject a14,
+    jobject a15, jobject a16, jobject a17, jobject a18, jobject a19,
+    jobject a20, jobject a21, jobject a22, jobject a23, jobject a24,
+    jobject a25, jobject a26, jobject a27, jobject a28, jobject a29,
+    jobject a30, jobject a31, jobject a32, jobject a33, jobject a34,
+    jobject a35) {
+  const jobject refs[] = {a0,  a1,  a2,  a3,  a4,  a5,  a6,  a7,  a8,
+                          a9,  a10, a11, a12, a13, a14, a15, a16, a17,
+                          a18, a19, a20, a21, a22, a23, a24, a25, a26,
+                          a27, a28, a29, a30, a31, a32, a33, a34, a35};
+  if (!is_carrier_local(self) || !is_carrier_local(a0) ||
+      !is_carrier_local(a1) || (*env)->IsSameObject(env, a0, a1)) {
+    return JNI_FALSE;
+  }
+
+  for (unsigned i = 2; i < sizeof refs / sizeof *refs; i++) {
+    if (!is_carrier_local(refs[i]) || refs[i] == refs[i - 2] ||
+        !(*env)->IsSameObject(env, refs[i], refs[i % 2])) {
+      return JNI_FALSE;
+    }
+  }
+  saved_reference = a35;
+  return JNI_TRUE;
 }
 
 JNIEXPORT jlong JNICALL Java_probe_borrowed_NativeMethods_export(
@@ -266,6 +303,10 @@ static jint JNICALL wide(JNIEnv *env, jclass cls, jint a0, jint a1, jint a2,
                          jint a24, jint a25, jint a26, jint a27, jint a28,
                          jint a29, jint a30, jint a31, jint a32, jdouble weight,
                          jobject last) {
+  if (!is_carrier_local(cls) || !is_carrier_local(last)) {
+    return JNI_ERR;
+  }
+
   jmethodID callback =
       (*env)->GetStaticMethodID(env, cls, "wideCallback", wide_descriptor);
   if (!callback) {

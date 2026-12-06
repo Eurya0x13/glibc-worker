@@ -45,6 +45,27 @@ def main():
         )
     host_obj = output / "host_store.o"
     build(host_obj)
+    entry_tests = subprocess.run(
+        [
+            os.environ.get("ZIG", "zig"),
+            "test",
+            "-lc",
+            "--cache-dir",
+            str(output / "zig-cache"),
+            "--global-cache-dir",
+            str(PROJECT / "build/zig-global-cache"),
+            str(PROJECT / "src/host/entry_references.zig"),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    entry_log = output / "entry-references.log"
+    entry_log.write_text(entry_tests.stdout + entry_tests.stderr)
+    if entry_tests.returncode:
+        raise SystemExit(f"Entry reference tests failed: {entry_log}")
+
     ffi = shlex.split(
         subprocess.check_output(
             ["pkg-config", "--cflags", "--libs", "libffi"], text=True
@@ -113,12 +134,15 @@ def main():
             {
                 "result": "PASS",
                 "zig_version": "0.16.0",
+                "entry_reference_tests": "PASS",
                 "runs": rows,
                 "sources_sha256": {
                     name: hashlib.sha256(
                         (PROJECT / name).read_bytes()
                     ).hexdigest()
                     for name in (
+                        "src/host/entry_references.zig",
+                        "src/host/entry_references.h",
                         "src/host/slot_store.zig",
                         "src/host/slot_index.zig",
                         "src/host/resource_limits.h",

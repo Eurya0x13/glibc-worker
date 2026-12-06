@@ -162,7 +162,7 @@ same outputs when measuring a performance change.
 - [ ] **android-jni.**
   - [x] Move primitive array leases and their JNI adapters to Zig.
   - [x] Move Host command-frame preparation and retirement to Zig.
-  - [ ] Move carrier-local JNI references to Zig and avoid shared-table locks
+  - [x] Move carrier-local JNI references to Zig and avoid shared-table locks
     for their allocation, lookup, and cleanup.
   - [ ] Migrate the remaining loader coordination.
 - [ ] **jvm-jni.**

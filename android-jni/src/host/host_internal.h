@@ -4,6 +4,7 @@
 #include <ffi.h>
 #include <pthread.h>
 #include "full_bridge.h"
+#include "entry_references.h"
 #include "loader_backend_internal.h"
 #include "jni_capabilities.h"
 #pragma GCC visibility push(hidden)
@@ -24,21 +25,6 @@ int full_host_shutdown(void);
 
 /* Internal Host-only state. Never included by the GNU Guest. */
 enum { H_LOCAL = 1, H_GLOBAL, H_WEAK, H_METHOD, H_FIELD };
-
-/* Callback results spill to the shared store when these slots are occupied. */
-#define GW_ENTRY_CALLBACK_REFS 4
-
-/* Stored in the native entry's Host frame and owned by its calling carrier. */
-struct entry_local_frame {
-  struct entry_local_frame *previous;
-  uint64_t first_epoch;
-  unsigned count, live;
-  int level, has_table_refs;
-  unsigned callback_live;
-  uint64_t callback_epochs[GW_ENTRY_CALLBACK_REFS];
-  int callback_levels[GW_ENTRY_CALLBACK_REFS];
-  jobject references[FB_INLINE_ARGS + 1 + GW_ENTRY_CALLBACK_REFS];
-};
 
 #define GW_FIELD_CACHE_SLOTS 8
 

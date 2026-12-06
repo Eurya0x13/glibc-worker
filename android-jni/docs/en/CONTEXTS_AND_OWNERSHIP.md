@@ -34,6 +34,18 @@ A four-level radix directory has 256 branches per level and contiguous 16-entry 
 
 Shared pages contain POD, atomic sequences and stable addresses only. pthread, JNIEnv, allocator and private thread records remain domain-owned and must not be dereferenced by the other side. Per-context reference indexes use Zig dynamic vectors; growing indexes never moves published reference slots.
 
+An admitted borrowed carrier owns the local tokens for its native entry.
+The Zig ledger stores incoming references and callback results inline
+and grows overflow storage on the same carrier. An inner VM local frame
+can retire its tokens while preserving the outer entry's references.
+Retired tokens cannot match a later entry or a different carrier.
+
+Reverse JNI resolves carrier-local arguments before using the shared
+reference table. It acquires the shared reference lock only if an argument
+uses that table. Global references, weak references, and interned IDs still
+use shared storage. Entries with no private frame and failed private
+reservations use the shared fallback.
+
 Initial capacity is not a budget: bindings also need stacks, VM attachment and private state, subject to OS/VM limits. Reuse does not reset event epochs or discard frame directories. Shutdown/quarantine does not authorize revoking arbitrary work.
 
 A Host-origin context moves from reserved to running after adoption succeeds. Carrier teardown releases the domain before publishing the slot as free. Guest-origin attachments use the Host controller and keep their attachment until both sides have finished.
