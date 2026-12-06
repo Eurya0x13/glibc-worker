@@ -17,7 +17,8 @@
 
 ## 状态规则
 
-1. 仅 READY 后端的 LOADING/LIVE 模块接受新借用。隔离或计数耗尽时拒绝，不修改计数。
+1. LIVE 接受两种借用。LOADING 只允许同步初始化线程进入 scope，
+   直至开始回滚。隔离或计数耗尽时拒绝两种借用。
 2. close 在锁内检查当前线程是否持有目标模块；若持有，返回 `GW_ERROR/GW_E_BUSY`，模块状态和资源不变。
 3. 若目标还有活跃 scope/pin，且当前线程持有任意执行 scope，close 同样返回 BUSY，不改变目标状态。目标无活跃借用时允许关闭；当前线程没有执行 scope 时仍可正常等待其他线程归还借用。
 4. transport 的 current_module 探测后再次检查 scope 与目标 active，随后才允许 LIVE → CLOSING。保留 current_module 检查以兼容未使用新 scope 接口的旧 transport，但它不能代替祖先借用记录。

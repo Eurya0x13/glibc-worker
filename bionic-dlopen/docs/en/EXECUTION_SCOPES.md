@@ -17,7 +17,9 @@ Every successful enter increases module active count. Each leave consumes only i
 
 ## State rules
 
-1. Only LOADING/LIVE modules in a READY backend admit borrows. Quarantine/counter exhaustion rejects without changing counts.
+1. LIVE admits both borrow kinds. LOADING admits only scopes on its
+   synchronous initialization thread until rollback starts. Quarantine and
+   counter exhaustion reject both kinds.
 2. Under the lock, close checks whether this thread holds the target. If so, return `GW_ERROR/GW_E_BUSY` without changing state/resources.
 3. If the target still has any scope/pin and this thread holds any scope, return BUSY unchanged. An unborrowed target may close; a thread without scopes may wait for other threads.
 4. After transport current_module probing, recheck scopes and target active before LIVE → CLOSING. Retain current_module for old transports, but it cannot replace ancestor records.

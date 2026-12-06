@@ -13,6 +13,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "host_internal.h"
+#include "binding_store.h"
 #include "dlopen_backend.h"
 #include "domain_runtime.h"
 
@@ -27,6 +28,8 @@ jint gw_host_jni_version = JNI_VERSION_1_8;
 static struct host_context context;
 static int pending, pushed, popped, dropped, released, swept, fail_unregister;
 static int fail_command, reject_load, throw_load, throw_prepare, throw_close;
+static int hold_load_scope, fail_retire, rollback_attempts;
+static uint64_t transaction_id;
 static jint load_version = JNI_VERSION_1_8;
 static int operations[32], operation_count, cleanup[32], cleanup_count;
 static const char *exception_type;
@@ -199,6 +202,13 @@ void release_bindings(uint64_t id) {
   cleanup[cleanup_count++] = 101;
 }
 
+int fh_rollback_bindings(uint64_t id) {
+  assert(id == transaction_id && !gw_dlopen_scope_enter(id));
+  rollback_attempts++;
+  cleanup[cleanup_count++] = 102;
+  return fail_retire ? GW_BINDING_BUSY : GW_BINDING_OK;
+}
+
 void sweep_ids(JNIEnv *env, int all) {
   (void)env;
   assert(!all && !pending);
@@ -207,7 +217,10 @@ void sweep_ids(JNIEnv *env, int all) {
 
 int release_registrations(JNIEnv *env, uint64_t id) {
   (void)env;
-  assert(id == 17 && !pending);
+  assert(id == (transaction_id ? transaction_id : 17) && !pending);
+  if (transaction_id) {
+    assert(!gw_dlopen_scope_enter(id));
+  }
   cleanup[cleanup_count++] = 100;
 
   if (fail_unregister) {
@@ -239,6 +252,9 @@ static void complete_command(void) {
   cleanup[cleanup_count++] = command->op;
 
   if (command->op == FB_LOAD) {
+    if (hold_load_scope) {
+      assert(gw_dlopen_scope_enter(command->module));
+    }
     command->result.i = reject_load ? (jint)0x00190000 : load_version;
     if (throw_load) {
       pending = 42;
@@ -290,23 +306,87 @@ void full_host_poll(void) {
   complete_command();
 }
 
+static int resolve_image(void *unused, const char *path,
+                         char image[GW_LOADER_PATH],
+                         struct gw_loader_error *error, void *image_context) {
+  (void)unused;
+  (void)error;
+  (void)image_context;
+  snprintf(image, GW_LOADER_PATH, "%s", path);
+  return GW_OK;
+}
+
+static int load_transaction(void *env, uint64_t id, const char *image,
+                            int32_t *version, struct gw_loader_error *error) {
+  transaction_id = id;
+  *version = fh_transport_load(env, id, image, error);
+  return *version == JNI_ERR ? GW_ERROR : GW_OK;
+}
+
+static int unexpected_close(void *env, uint64_t id,
+                            struct gw_loader_error *error) {
+  (void)env;
+  (void)id;
+  (void)error;
+  abort();
+}
+
+static int unexpected_find(void *env, uint64_t id, const char *name,
+                           const char *descriptor, void **entry,
+                           struct gw_loader_error *error) {
+  (void)env;
+  (void)id;
+  (void)name;
+  (void)descriptor;
+  (void)entry;
+  (void)error;
+  abort();
+}
+
+static uint64_t current_module(void *env) {
+  (void)env;
+  return context.module;
+}
+
+static jint open_image(struct gw_loader_error *error) {
+  struct gw_dlopen_config config = {
+      .transport = {load_transaction, unexpected_close, unexpected_find,
+                    current_module},
+      .resolve_image = resolve_image};
+  assert(gw_dlopen_configure(&config, error) == GW_OK);
+  assert(gw_dlopen_activate(error) == GW_OK);
+
+  const struct gw_dlopen_api_v1 *loader =
+      gw_dlopen_query(GW_DLOPEN_ABI_V1, sizeof *loader);
+  struct gw_dlopen_library result;
+  if (loader->open(&environment, "/proc/self/exe", GW_OPEN_GUEST, &result,
+                   error) != GW_OK) {
+    assert(!result.handle && !result.metadata);
+    return JNI_ERR;
+  }
+  return result.metadata;
+}
+
 static void scenario(unsigned test) {
   struct gw_loader_error error = {0};
   context.env = &environment;
 
   if (test == 0) {
-    assert(fh_transport_load(&environment, 17, "image", &error) ==
-           JNI_VERSION_1_8);
+    assert(open_image(&error) == JNI_VERSION_1_8);
     assert(operation_count == 2 && operations[0] == FB_LOAD &&
            operations[1] == FB_COMMIT_LOAD);
     assert(!gw_dlopen_is_quarantined() && !released);
   } else if (test == 1 || test == 2) {
     reject_load = throw_load = 1;
     fail_unregister = test == 2;
-    assert(fh_transport_load(&environment, 17, "image", &error) == JNI_ERR);
+    assert(open_image(&error) == JNI_ERR);
     assert(pending == 42); /* Cleanup failure must not replace original. */
     assert(operation_count == (test == 1 ? 2 : 1));
-    assert(released == (test == 1 ? 1 : 0));
+    assert(rollback_attempts == (test == 1 ? 1 : 0) && !released);
+    if (test == 1) {
+      assert(cleanup_count == 4 && cleanup[0] == FB_LOAD && cleanup[1] == 100 &&
+             cleanup[2] == 102 && cleanup[3] == FB_ABORT_LOAD && swept == 1);
+    }
     assert(gw_dlopen_is_quarantined() == (test == 2));
   } else if (test >= 3 && test <= 6) {
     fail_unregister = test == 4;
@@ -329,8 +409,9 @@ static void scenario(unsigned test) {
       reject_load = 0;
       fail_command = FB_COMMIT_LOAD;
     }
-    assert(fh_transport_load(&environment, 17, "image", &error) == JNI_ERR);
-    assert(!released && gw_dlopen_is_quarantined());
+    assert(open_image(&error) == JNI_ERR);
+    assert(!released && !swept && gw_dlopen_is_quarantined());
+    assert(rollback_attempts == (test == 7 ? 1 : 0));
   } else if (test == 9) {
     char long_sig[FB_SIG + 1];
     memset(long_sig, 'I', FB_SIG);
@@ -365,9 +446,22 @@ static void scenario(unsigned test) {
     return;
   } else if (test == 11) {
     load_version = 0x00090000; /* Host negotiated 1.8, Guest returned JNI9. */
-    assert(fh_transport_load(&environment, 17, "image", &error) == JNI_ERR);
-    assert(!gw_dlopen_is_quarantined() && released == 1 &&
+    assert(open_image(&error) == JNI_ERR);
+    assert(!gw_dlopen_is_quarantined() && rollback_attempts == 1 &&
            error.code == GW_E_VERSION);
+    return;
+  } else if (test == 18 || test == 19) {
+    reject_load = throw_load = 1;
+    hold_load_scope = test == 18;
+    fail_retire = test == 19;
+    assert(open_image(&error) == JNI_ERR);
+    assert(pending == 42 && error.code == GW_E_QUARANTINED &&
+           gw_dlopen_is_quarantined() && operation_count == 1 && !swept);
+    assert(rollback_attempts == fail_retire &&
+           cleanup_count == (fail_retire ? 3 : 1));
+    if (hold_load_scope) {
+      assert(gw_dlopen_scope_leave(transaction_id));
+    }
     return;
   } else if (test == 12) {
     struct fb_call *hello = &bridge.ctx[0].call[0];
@@ -538,7 +632,7 @@ static void pending_case(int lost) {
 }
 
 int main(void) {
-  for (unsigned test = 0; test < 18; test++) {
+  for (unsigned test = 0; test < 20; test++) {
     pid_t pid = fork();
     assert(pid >= 0);
     if (!pid) {
@@ -557,7 +651,7 @@ int main(void) {
   pending_case(1);
 
   puts(
-      "{\"result\":\"PASS\",\"scenarios\":20,\"cleanup_order\":true,"
+      "{\"result\":\"PASS\",\"scenarios\":22,\"cleanup_order\":true,"
       "\"completed_reply_skips_poll\":true,\"nested_callback\":true,"
       "\"quarantine\":true,\"exception_preserved\":true,"
       "\"pending_call_retained\":true,\"late_reply\":true,"

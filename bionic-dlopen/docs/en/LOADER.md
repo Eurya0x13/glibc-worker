@@ -34,6 +34,14 @@ Guest tags to prevent wrong fallback.
 
 The same device/inode cannot have duplicate active opens. Safe load-failure rollback restores state; generations reject stale handles after reuse. Capacity is fixed at 64 modules, not an unlimited runtime namespace.
 
+While an image is loading, only its synchronous transport load thread can
+enter its execution scope. Transferable pins and other threads are admitted
+after commit. A transport withdrawing provisional entries or closing a
+failed image must call `gw_dlopen_begin_load_rollback` first. This revokes
+the initialization thread's admission and checks for outstanding borrows.
+On failure, retain the image and any published entries and report the error.
+A successfully authorized rollback still returns a failed open.
+
 ## Concurrency and close
 
 Pair `gw_dlopen_scope_enter/leave` while executing module code or servicing synchronous callbacks. Scopes belong to the current Host thread and must return there before exit. Failed enter has no matching leave; recursion returns each count. Closing any held ancestor returns GW_E_BUSY before CLOSING, without teardown/quarantine. Find automatically scopes transport lookup but does not permanently pin its returned entry.

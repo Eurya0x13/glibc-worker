@@ -2,6 +2,7 @@
    Guest image is still mapped; uncertainty is terminal for this bridge. */
 #include <stdio.h>
 #include "host_internal.h"
+#include "binding_store.h"
 #include "dlopen_backend.h"
 #ifdef GW_DOMAIN_JNI
 #include "domain_runtime.h"
@@ -95,8 +96,38 @@ static int quarantine(struct gw_loader_error *error, const char *reason) {
   return gw_loader_fail(error, GW_E_QUARANTINED, reason);
 }
 
+static void rollback_load(struct host_context *c, uint64_t id,
+                          struct gw_loader_error *error) {
+  if (gw_dlopen_begin_load_rollback(id, error) != GW_OK) {
+    if (!gw_dlopen_is_quarantined()) {
+      quarantine(error, "Guest rollback lost initialization ownership");
+    }
+    return;
+  }
+
+  JNIEnv *env = c->env;
+  jthrowable pending = take_exception(env);
+  if (release_registrations(env, id) != JNI_OK) {
+    quarantine(error,
+               "Load rollback cannot unregister VM entries; resources "
+               "retained; discard process");
+  } else if (fh_rollback_bindings(id) != GW_BINDING_OK) {
+    quarantine(error, "Load rollback cannot retire private native bindings");
+  } else {
+    fh_command(c, FB_ABORT_LOAD, 0, NULL, NULL);
+    merge_exception(env, &pending);
+    if (c->command_error) {
+      quarantine(error,
+                 "Guest rollback failed; resources retained; discard process");
+    } else {
+      sweep_ids(env, 0);
+    }
+  }
+  restore_exception(env, pending);
+}
+
 /* Guest load transaction: run JNI_OnLoad and commit on an accepted version;
-   on rejection unregister, abort and sweep so no partial binding survives.
+   on rejection close admission before withdrawing native entries and ELF.
    Any uncertain rollback quarantines the process rather than freeing
    resources that may still be reachable. */
 jint fh_transport_load(JNIEnv *env, uint64_t id, const char *image,
@@ -130,24 +161,12 @@ jint fh_transport_load(JNIEnv *env, uint64_t id, const char *image,
         c->diagnostic[0]
             ? c->diagnostic
             : "Guest JNI_OnLoad version rejected or exception pending");
-    jthrowable pending = take_exception(env);
-    if (release_registrations(env, id) != JNI_OK) {
-      quarantine(error,
-                 "Load rollback cannot unregister VM entries; resources "
-                 "retained; discard process");
-    } else {
-      fh_command(c, FB_ABORT_LOAD, 0, NULL, NULL);
-      merge_exception(env, &pending);
-      if (c->command_error) {
-        quarantine(
-            error,
-            "Guest rollback failed; resources retained; discard process");
-      } else {
-        release_bindings(id);
-        sweep_ids(env, 0);
-      }
+    /* Keep the original load diagnostic after safe rollback. */
+    struct gw_loader_error rollback_error = {0};
+    rollback_load(c, id, &rollback_error);
+    if (rollback_error.code && error) {
+      *error = rollback_error;
     }
-    restore_exception(env, pending);
   }
   leave_frame(c, saved);
   return accepted ? out.i : JNI_ERR;

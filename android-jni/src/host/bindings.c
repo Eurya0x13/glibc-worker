@@ -126,12 +126,6 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
     }
     return; /* Do not reserve a context or start another Guest worker. */
   }
-  struct host_context *c = fh_context(env, NULL);
-
-  if (!c) {
-    return; /* fh_context left a typed exception. */
-  }
-
   GW_RPC_SCOPE(boundary, GW_RPC_STAGE_COUNT, -1);
   GW_RPC_SCOPE(pre, GW_RPC_HOST_TRAMPOLINE_PRE, -1);
 
@@ -142,7 +136,7 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
 
   atomic_fetch_add(&b->active, 1);
   if (!gw_loader_scope_enter(b->module)) {
-    fh_throw(env, FB_FAILURE_STATE, "Guest library is retired or closing");
+    fh_throw(env, FB_FAILURE_STATE, "Guest library is not accepting calls");
     atomic_fetch_sub(&b->active, 1);
     GW_RPC_SCOPE_END(pre);
     GW_RPC_SCOPE_END(boundary);
@@ -154,11 +148,8 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
     return;
   }
 
-  uint64_t previous = c->module;
-  c->module = b->module;
-  int prior = c->local_depth;
-  if ((*env)->PushLocalFrame(env, 512) != JNI_OK) {
-    c->module = previous;
+  struct host_context *c = fh_context(env, NULL);
+  if (!c || (*env)->PushLocalFrame(env, 512) != JNI_OK) {
     uint64_t module = b->module;
     atomic_fetch_sub(&b->active, 1);
     gw_loader_scope_leave(module);
@@ -172,6 +163,9 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
     return;
   }
 
+  uint64_t previous = c->module;
+  c->module = b->module;
+  int prior = c->local_depth;
   c->local_depth++;
   int previous_marshal_error = c->marshal_error;
   c->marshal_error = 0;
@@ -334,6 +328,9 @@ struct binding *make_binding(uint64_t module, uintptr_t guest, const char *sig,
   pthread_mutex_lock(&bindings_lock);
   int created, status;
   struct binding *b = binding_get(module, guest, sig, &created, &status);
+  if (b) {
+    binding_expose(module);
+  }
   pthread_mutex_unlock(&bindings_lock);
 
   if (!b) {
@@ -346,6 +343,13 @@ void release_bindings(uint64_t module) {
   pthread_mutex_lock(&bindings_lock);
   binding_release(module);
   pthread_mutex_unlock(&bindings_lock);
+}
+
+int fh_rollback_bindings(uint64_t module) {
+  pthread_mutex_lock(&bindings_lock);
+  int rc = binding_rollback(module);
+  pthread_mutex_unlock(&bindings_lock);
+  return rc;
 }
 
 void fh_bindings_finish(void) {
@@ -591,6 +595,7 @@ static jint register_owned(struct host_context *c, jclass cls,
     copy[i] = methods[i];
     copy[i].fnPtr = b->code;
   }
+  binding_expose(owner);
   pthread_mutex_unlock(&bindings_lock);
 
   /* A VM may install a prefix before reporting failure. Once passed to the

@@ -2,142 +2,166 @@
 
 [English](../en/TODO.md) | [简体中文](../zh/TODO.md)
 
-- [ ] Evaluate targeted C-to-Zig migrations on `experiment/zig-bindings`.
-  Preserve the public C ABI and compare correctness, build requirements and performance.
-- [ ] Verify hardware `SIGFPE` when an ARM64 device with writable `FPCR.IOE`
-  is available.
-  [Conditional acceptance](../../core/docs/en/BORROWED_CARRIER.md#arm64-hardware-sigfpe)
+## Why JNI overhead persists
 
-## Same-thread JNI performance
+1. **Same-thread handoff still uses the old request protocol.** Ordinary
+   borrowed carriers already pass frames directly. A reverse call still
+   validates and finds its context and frame, packs arguments, records a
+   hit, and publishes a request for Host validation, claiming, and
+   dispatch. The original Distant Horizons workload on ARM64 made eight
+   reverse JNI calls per Zstd decode and about 2.11–2.15 million per
+   second across two runs. Both runs recorded zero copied array borrows.
+   Small calls amplify the fixed handoff work. The archived samples
+   identify hot functions. Individual checks and state writes still
+   lack isolated cost measurements.
+2. **Several owners admit and clean up one call.** Forward entry updates
+   binding activity and module borrows, creates a VM local frame, and
+   publishes carrier read admission. Trampolines, ELF images, JNI
+   references, and carriers have distinct lifetime requirements. Each
+   layer added its own bookkeeping, which ordinary short calls also run.
+   In an earlier eight-thread original SQLite comparison, cache-line
+   isolation reduced the binding counter stage from 226 ns to 71 ns.
+   This is evidence of shared write cost for that scalar workload.
+3. **Cold operations serialize beyond their resource.** Module loads and
+   unloads exclude other active carriers. ELF changes enumerate TLS
+   modules again for each carrier and refresh its DTV. One retirement can
+   block a FIFO, and the shared reference and ID fallbacks use one lock.
+   Load, first call, reference fallback, and steady field access have
+   different costs and require distinct attribution.
+4. **Local tuning preceded the boundary review.** Same-thread execution
+   and concurrent carriers arrived in stages. Each round first proved
+   feature correctness and retained much of the old request and lifetime
+   machinery. Writing four argument slots directly saved about 0.25 ns
+   on ARM64, against a 3.08 ns maximum A/A difference. First establish
+   what work can leave the production path, then validate the change
+   with a real workload. Gains from changing Distant Horizons belong to
+   the mod. Use the original JAR and DSO to assess the bridge.
 
-Host and Guest share an address space and exchange synchronous calls through
-shared frames. A carrier switches execution domains on the same thread and can
-handle reverse JNI callbacks and nested calls. Some cross-thread waits use futex.
-The goal is to approach native ARM64 performance while preserving glibc JNI/JNA
-compatibility. Verify the reported gap with equivalent workloads, and measure
-the mix of argument and payload sizes in real use before prioritizing a path.
+[Existing measurement entry points](../../android-jni/docs/en/SDK_TESTS.md#execution-boundary-baseline)
 
-### 1. Audit the execution boundary
+## Implementation boundaries
 
-- [ ] Map the Host-to-Guest and Guest-to-Host call chains with source locations.
-  Audit stack switching, register preservation, context setup and restoration,
-  signal and exception paths, Guest TLS/DTV resolution, and cross-thread waits.
-  Count instructions and identify repeated state checks, thread-state lookups,
-  and indirect branches. Check callee-saved GPR/SIMD state, argument and return
-  registers, SP, LR, PAC, BTI, and x18 where applicable.
-- [ ] Trace shared frames from reservation and initialization through argument
-  packing, dispatch, return, and retirement. Check allocations, full clears,
-  duplicate copies and resolutions, lock scope, and frame growth on nested
-  reentry. Include restoration after errors and unwind.
-- [ ] Inventory the tests and benchmarks. End the first round with a
-  source-linked architecture audit, a preliminary performance risk report,
-  and the baseline test plan. Distinguish code observations, measured costs,
-  and hypotheses that still need a benchmark.
+The Host owns VM entries, JNI references, exceptions, and the process signal
+chain. The Guest owns GNU ELF, TLS, threads, and native library execution.
+Core owns verified startup and domain switching. The JNI bridge takes
+only calls that cross domains and resource borrows both sides must
+acknowledge. Use explicit integration contracts for process-shared
+resources. Advertise Guest signals and native nonlocal recovery for the
+artifacts that implement them.
 
-### 2. Establish a native baseline and measure each cost
+Use Zig by default for new lifetime state machines, tokens, call frames,
+and binding descriptors. Keep the public C ABI and the necessary C and
+assembly platform adapters. Verify each item separately. For performance
+comparisons use the same original JAR, Guest DSO, LOD inputs, call semantics,
+and verifiable output. Change only the bridge and retain artifact identities
+and paired samples. Cover exceptions, reentry, thread exit, concurrent
+unload, and cleanup failures. Order the work by correctness dependencies.
 
-- [x] Add a standalone C benchmark for scalar calls, empty round trips, frame
-  reuse, argument packing, synthetic callbacks and reentry, and futex round
-  trips. [Run instructions](../../android-jni/docs/en/SDK_TESTS.md#cooperative-call-costs)
-- [ ] Complete the comparison matrix. Keep the standalone suite runnable
-  without Minecraft or a JVM. Use the existing SDK fixtures for cases that
-  require real JNI references, callbacks, or Guest TLS.
+## 1. Loading and retirement
 
-  | Case | Work to measure |
-  | --- | --- |
-  | B0 | Native direct-call baseline with an observable result. |
-  | B1 | Empty round trip using the production transition and the applicable carrier wrapper. |
-  | B2 | Frame reservation, initialization, push/pop, reuse, growth, and retirement with minimal Guest work. |
-  | B3 | Integer, float, pointer, JNI reference, array, buffer, and mixed signatures. Separate conversion and data copying. |
-  | B4 | Reverse callback and nested Guest reentry at multiple depths. Separate switches, frame work, reference handling, contention, and restoration. |
-  | B5 | Futex wait/wake, mutex, condition variable, cross-thread waiting, and wakeup latency. Record OS scheduling switches separately from domain transitions. |
+- [x] **1. Unify failed-load rollback.** Separate internal initialization
+  access from external execution admission. Stop new execution and check
+  outstanding borrows before revoking registrations and closing the ELF.
+- [ ] **2. Unify close status.** Let `JNI_OnUnload` revoke its own
+  registrations. Propagate errors from VM unbinding, Zig trampoline
+  retirement, and ELF close. Retain resources and quarantine when safe
+  reclamation cannot be established.
+- [ ] **3. Cover concurrent close and stop.** Include probes and observers
+  in the lifetime of in-flight operations. Check observer locking so
+  callers can safely release configuration context after stop returns.
+- [ ] **4. Separate registration ownership from code provenance.** Record
+  the actual ELF provider's generation and lifetime guarantee. Define
+  which providers live through `DT_NEEDED` and which are managed
+  separately.
+- [ ] **5. Narrow load and unload coordination.** Separate module
+  retirement, owner management, and TLS publication. Allow retirement
+  to make progress, avoid FIFO head-of-line blocking, and reduce repeated
+  enumeration and refresh across carriers. Verify that old DTVs remain
+  safe to access before narrowing reclamation.
 
-- [ ] Run warm, repeated batches of 10,000, 100,000, and 1,000,000 calls with
-  equal inputs and checked results. Report mean, p50, p95, p99, throughput, and
-  CPU time. Identify whether percentiles describe calls or batch averages.
-  Track cold setup separately. Use Simpleperf for cycles, instructions, cache
-  misses, and scheduler switches where supported. Use Perfetto to attribute
-  waits and wakeups. Record device and counter availability with each result.
-- [ ] Reuse the existing metrics where possible. Count both transition
-  directions, frame pushes/pops and allocations, function and reference
-  resolutions, bytes copied, maximum reentry depth, TLS helper calls, and futex
-  waits/wakes. Keep counts per thread or carrier and use sampled or batched
-  timing to limit overhead.
+## 2. JNI handoff
 
-### 3. Evaluate targeted changes
+- [ ] **6. Shorten ordinary same-carrier reverse JNI.** Distinguish
+  direct handoff, cross-thread notification, and recoverable calls.
+  Reuse the validated context and frame at the current depth. Eliminate
+  verified redundant publication and lookup. Start with field reads
+  and writes and array borrow and release from the original Zstd
+  workload, calling the real `JNIEnv` table.
+- [ ] **7. Consolidate forward JNI lifetime handling.** Document the
+  owners and release conditions for trampolines, images, carriers, and
+  VM local references. Common signatures can use prebound entries.
+  Preserve JNI local frames, exceptions, and possible native reentry
+  when simplifying the ordinary return path.
+- [ ] **8. Shrink shared reference and ID lock regions.** Keep
+  carrier-local tokens and the warm field-ID cache. Move reflection,
+  declaring-class lookup, and parameter metadata work to paths that
+  need it. Unify explicit and automatic unregister transactions to
+  reduce VM calls under lock and scans of historical capacity.
+- [ ] **9. Make the Guest pthread contract explicit.** Document the
+  Host helper's thread identity, callback semantics, and wait costs
+  separately. Identify the ELF executor from its origin and route
+  GNU owner operations consistently.
+- [ ] **10. Unify signature and protocol capacity handling.** Separate
+  symbol names from method descriptors and reuse parsed plans. Address
+  the current limits of 32 arguments, a 256-byte descriptor field, and
+  64 methods per registration. Report capacity boundaries explicitly
+  and cover valid VM signatures and nested calls.
 
-- [x] Add typed Guest calls for frequent JNI signatures, direct same-thread frame
-  handoff, and argument packing sized to the call in both directions. Measure
-  `GetLongField` and `SetLongField` through BambooJDK's JNI table on ARM64.
-- [ ] Separate ordinary borrowed-carrier switches from full context recovery on
-  ARM64. Measure carrier-state publication, register save and restore, and
-  return separately. Evaluate a switch that retains the unchanged Android
-  thread pointer and a direct ordinary return. Check matching unwind metadata,
-  x18 and floating-point state, and signal delivery at the transition
-  instructions together. Measure x86_64 separately.
-  [Wine ARM64 dispatcher](https://github.com/wine-mirror/wine/blob/master/dlls/ntdll/unix/signal_arm64.c#L1914-L1976)
-  · [Wine transition-window recovery](https://github.com/wine-mirror/wine/blob/master/dlls/ntdll/unix/signal_arm64.c#L1441-L1460)
-- [ ] Separate Guest call specialization from VM-to-Host entry cost. Measure
-  the remaining libffi closure, local JNI frame and reference handling after
-  Guest specialization. Evaluate a typed Host entry only for validated JNI
-  descriptors and calling conventions. Evaluate generated stubs for common
-  integer and floating-point signatures with resolved targets. Keep the
-  general ABI path for references, arrays, buffers, and complex signatures.
-  Preserve exception handling and binding lifetime.
-  [Berberis JNI generator](https://android.googlesource.com/platform/frameworks/libs/binary_translation/+/refs/heads/main/jni/gen_jni_trampolines.py#95)
-  · [Native bridge admission](https://android.googlesource.com/platform/frameworks/libs/binary_translation/+/refs/heads/main/native_bridge/native_bridge.cc#437)
-- [ ] Measure forward argument packing and reverse callback packing separately.
-  Evaluate writing arguments and results into the call-owned frame where possible.
-  Include separate frames for nested calls and observe lifetime with GNU-thread
-  callbacks and concurrent unload in the same candidate.
-  [FEX ThunkLibs](https://github.com/FEX-Emu/FEX/blob/main/ThunkLibs/README.md#implementation-outline)
-  · [FEX callback dispatcher](https://github.com/FEX-Emu/FEX/blob/main/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp)
-- [ ] Separate object-token and field-ID resolution, reverse JNI transport, and
-  actual VM field access. Count primitive reads and writes in the real workload
-  before changing this path. Keep field access on the VM's JNI table so the VM
-  handles safepoints, field watches and fault recovery.
-  [HotSpot 21 ARM64 fast JNI accessors](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/cpu/aarch64/jniFastGetField_aarch64.cpp#L106-L187)
-- [ ] Evaluate carrier-local frame reuse and preallocation. Check context setup
-  at first admission and steady-state reuse separately. Support frame growth
-  and rollback on allocation or callback failure, with independent storage for
-  every suspended frame.
-- [ ] Check reverse callback and reentry for repeated carrier setup, handle
-  resolution, frame allocation, and state restoration. Verify that runtime
-  locks are released before calling Host or Guest user code.
-- [ ] Compare native Bionic TLS access with borrowed Guest TLS. Measure warm
-  reads/writes, DTV lookup, module resolution, and TLS initialization separately.
-  Evaluate safe cached state using measurements. Preserve Bionic ownership of
-  the physical thread pointer and Guest TLS lifetimes.
-- [ ] Check whether ordinary same-thread calls issue futex operations. For
-  measured cross-thread costs, isolate contention, redundant wakes, spurious
-  wakeups, and wait-state transitions.
+## 3. Core and runtime capabilities
 
-For each candidate, document the source locations, measured cause, expected
-gain, correctness risks, verification, and rollback. Implement one measured
-change at a time and retain the baseline and candidate results. Validate the
-ABI, unwind and signal state before reducing saved registers or changing stack
-transitions. Preserve allocator ownership, Host/Guest TLS, JNI exceptions,
-reference lifetimes, callback order, reentry, and the general dispatch path.
-Rerun the applicable signal, exception, reentry, GNU-thread callback, and
-close/reload regressions before accepting a performance result.
+- [ ] **11. Validate the protocol before accessing variable layouts.**
+  Use a stable startup record to check Host/Guest artifact identities,
+  capacity, and ABI. Report readiness and failure through one channel.
+- [ ] **12. Separate production from fixture capabilities.** Remove
+  conformance symbol hooks from production loading and fixture state
+  from the shared layout. Document and test actual artifacts for the
+  borrowed SDK, optional recovery, and fixtures separately.
+- [ ] **13. Unify GNU owner and context construction.** Put process-wide
+  owner state, startup acknowledgement, and per-architecture context
+  layout in core. Give JNI explicit entry points and remove manual
+  register-array indices across layers.
+- [ ] **14. Complete TLS ownership.** Validate carrier leases, hardware
+  TP, and quiescence before refresh. Define which DSO pins and retires
+  C++ `thread_local` destructors, or reject images outside that
+  capability on admission. Distinguish ELF attestation from ABI,
+  dependency, and TLS review.
+- [ ] **15. Unify fault ownership.** Make real routing follow the
+  Host/Guest fault contract for `SIGTRAP`, `SIGSYS`, and switch
+  windows. Give Host integration ownership of signal registration,
+  x18 protection, and invalidation.
+- [ ] **16. Repair the diagnostic path.** Verify diagnostic initialization
+  during borrowed-carrier admission. Identify instrumented and release
+  artifacts separately and exercise the applicable SDK.
 
-### 4. Verify the launcher workload
+## 4. Builds, artifacts, and adapters
 
-- [ ] Explain the frame-time regression in the BambooLauncher Distant Horizons
-  workload. Establish A/A variance, then alternate A/B after Java compilation
-  and the LOD workload reach comparable states. Record compilation tiers and
-  CPU frequency while the render thread runs. Measure running, runnable, and
-  blocked time inside and outside buffer swaps. Correlate long presentation gaps
-  with swap, scheduler, and fence events. Record completed LOD jobs and database
-  output along the same route.
+- [ ] **17. Unify build identity and publication.** Record Host and Guest
+  compiler options, provider capabilities, and matching identifiers
+  per ABI and execution mode. Stage the full ELF, JAR, alias, and
+  manifest set before publishing it as one artifact. Verify compiler
+  gains with equivalent artifacts.
+- [ ] **18. Exercise the shipped Android SDK.** Distinguish evidence
+  from Linux/QEMU, Android emulators, and ARM64 devices. Extend ARM64
+  release-artifact validation for borrowed calls, x18 and signals,
+  unload, and reload.
+- [ ] **19. Align ELF routing, runtime libraries, and JVM adapters.**
+  Unify SONAME rules, aliases, and the default runtime inventory.
+  Define the routing choice for indirect GNU dependencies. Launchers
+  maintain private JVM adapters and provide the bridge with explicit
+  load ownership and actual method descriptors.
 
-Require repeatable gains beyond A/A variance, equivalent output, and no
-regression in frame tails or completed work. Keep raw logs and samples in local
-build directories.
+## Other work
+
+- [ ] Evaluate targeted C-to-Zig migrations with independent value on
+  `experiment/zig-bindings`. Preserve the public C ABI and compare
+  correctness, build requirements, and performance.
+- [ ] Verify hardware `SIGFPE` on an ARM64 device with writable
+  `FPCR.IOE`. [Conditional acceptance](../../core/docs/en/BORROWED_CARRIER.md#arm64-hardware-sigfpe)
 
 ### Paused investigation
 
-- [ ] Diagnose the Scudo abort during Distant Horizons shutdown on ARM64. Trace
-  allocation, access and release of native buffers shared across JNI, including
-  Zstd direct buffers and raw addresses. Identify the first invalid access or
-  release and verify save and return to the title screen for each candidate.
+- [ ] Diagnose the Scudo abort during Distant Horizons shutdown on ARM64.
+  Trace allocation, access, and release of native buffers shared across JNI,
+  including Zstd direct buffers and raw addresses. Locate the first invalid
+  access or release and verify that each candidate can save and return to
+  the title screen.

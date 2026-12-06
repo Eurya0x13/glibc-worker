@@ -118,6 +118,7 @@ jvalue fh_native_command(struct host_context *, const struct binding *,
 struct binding *make_binding(uint64_t, uintptr_t, const char *,
                              struct gw_loader_error *);
 void release_bindings(uint64_t);
+int fh_rollback_bindings(uint64_t);
 void fh_bindings_finish(void);
 const char *fh_binding_backend(void);
 int release_registrations(JNIEnv *, uint64_t);

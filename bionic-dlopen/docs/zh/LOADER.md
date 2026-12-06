@@ -30,6 +30,11 @@ ABI，可以用 `GW_OPEN_GUEST` 打开入口，再由 Guest loader 解析其依�
 
 同一设备/inode 不能重复活跃打开。安全完成的加载失败回滚模块状态；代数让旧句柄在槽位重用后仍被拒绝。固定槽容量是 64，不是无限运行时命名空间。
 
+映像正在加载时，只有同步执行 transport load 回调的线程可以进入其执行 scope。
+可转移 pin 和其他线程在提交后方可进入。transport 若要撤回临时入口或关闭失败映像，
+必须先调用 `gw_dlopen_begin_load_rollback`。该函数撤销初始化线程的准入并检查在途借用。
+检查失败时保留映像与已发布的入口，并返回错误。获准执行回滚后，open 仍返回失败。
+
 ## 并发和关闭
 
 执行模块代码或服务其同步回调时，必须配对 `gw_dlopen_scope_enter/leave`。scope 归当前 Host 线程所有，成功进入后须在同一线程、线程退出前归还；失败进入不能调用 leave。递归进入按次数归还。关闭当前线程持有的任意祖先模块返回 `GW_E_BUSY`，拒绝发生在进入 CLOSING 之前，不调用 teardown、不隔离桥。`find` 在 transport 查找期间自动持有 scope；返回的入口不会因此永久保活。

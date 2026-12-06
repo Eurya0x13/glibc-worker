@@ -25,6 +25,8 @@ static int quarantined, context_calls, context_failure, frame_failure,
     reference_failure, rpc_calls, memory_failure;
 static const char *exception_class;
 static int mutation_probe, mutation_checks, unregister_calls;
+static uint64_t rollback_module;
+static void *registered_entry;
 static uint64_t reverse_owner[4];
 static const JNINativeMethod *mutation_methods;
 
@@ -137,6 +139,7 @@ static jint register_methods(JNIEnv *env, jclass cls,
   (void)cls;
   assert(count == 3 && methods[0].fnPtr && methods[2].fnPtr);
   register_calls++;
+  registered_entry = methods[0].fnPtr;
 
   if (mutation_probe == 1) {
     mutation_probe = 0;
@@ -254,7 +257,7 @@ jvalue fh_native_command(struct host_context *c, const struct binding *b,
 
 int gw_loader_scope_enter(uint64_t module) {
   assert(module);
-  return 1;
+  return module != rollback_module;
 }
 
 int gw_loader_scope_leave(uint64_t module) {
@@ -579,6 +582,50 @@ static void uncertain_unregister(const JNINativeMethod *methods) {
          !WEXITSTATUS(status));
 }
 
+static void rejected_publication(void) {
+  pid_t child = fork();
+  assert(child >= 0);
+  if (!child) {
+    context = (struct host_context){.env = &env, .module = 31};
+    jclass cls = (jclass)(uintptr_t)7;
+    JNINativeMethod methods[] = {{"a", "(J)J", (void *)(uintptr_t)1},
+                                 {"b", "(J)J", (void *)(uintptr_t)2},
+                                 {"c", "(J)J", (void *)(uintptr_t)3}};
+
+    /* A real VM may publish a prefix even when RegisterNatives fails. */
+    reject_registration = 1;
+    assert(fh_register(&context, cls, methods, 3) == JNI_ERR);
+    assert(exception_pending && registered_entry && registration_weaks == 1);
+    exception_pending = 0;
+    rollback_module = context.module;
+    assert(release_registrations(&env, rollback_module) == JNI_OK);
+    assert(fh_rollback_bindings(rollback_module) == GW_BINDING_OK);
+    assert(!registration_weaks && atomic_load(&counters.live_closures) == 3);
+
+    /* A late VM dispatch uses the old closure after a fresh load reused the
+       image address and descriptor. It must stop before acquiring a carrier. */
+    struct gw_loader_error error;
+    struct binding *live = make_binding(32, 1, "(J)J", &error);
+    assert(live && live->code != registered_entry);
+    invoke(live);
+    int prior_contexts = context_calls;
+    int prior_calls = rpc_calls;
+    typedef jlong (*native_fn)(JNIEnv *, jclass, jlong);
+    assert(((native_fn)registered_entry)(&env, cls, 10) == 0);
+    assert(exception_pending && context_calls == prior_contexts &&
+           rpc_calls == prior_calls);
+
+    release_bindings(32);
+    fh_bindings_finish();
+    assert(atomic_load(&counters.live_closures) == 3);
+    _exit(0); /* The old VM entry remains callable until process disposal. */
+  }
+
+  int status;
+  assert(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+         !WEXITSTATUS(status));
+}
+
 static void production_backend(void) {
   struct gw_loader_error error = {0};
   struct binding *first = make_binding(21, 1, "(J)J", &error);
@@ -827,6 +874,7 @@ int main(void) {
   store_stress();
   store_failures();
   production_backend();
+  rejected_publication();
   assert(atomic_load(&counters.errors) ==
          3); /* Busy rejection, weak promotion OOM, unregister failure. */
 

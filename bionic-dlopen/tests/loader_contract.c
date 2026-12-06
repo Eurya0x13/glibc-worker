@@ -1,5 +1,6 @@
 #include "dlopen_backend.h"
 #include <assert.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,20 @@
  */
 static const struct gw_dlopen_api_v1 *api;
 static int resolves, opens, closes, fail_next;
+static uint64_t failed_id;
+
+static void *probe_initialization(void *context) {
+  uint64_t id = *(uint64_t *)context;
+  struct gw_loader_error error;
+  void *entry = (void *)(uintptr_t)1;
+
+  assert(!gw_dlopen_enter(id) && !gw_dlopen_scope_enter(id));
+  assert(api->find(NULL, id, "answer", NULL, &entry, &error) == GW_ERROR &&
+         error.code == GW_E_HANDLE && !entry);
+  assert(gw_dlopen_begin_load_rollback(id, &error) == GW_ERROR &&
+         error.code == GW_E_HANDLE);
+  return NULL;
+}
 
 static int answer(int value) {
   return value + 7;
@@ -29,12 +44,25 @@ static int resolve(void *context, const char *path, char image[GW_LOADER_PATH],
 static int load(void *context, uint64_t id, const char *image,
                 int32_t *metadata, struct gw_loader_error *error) {
   (void)context;
-  (void)id;
   (void)image;
   opens++;
 
   if (fail_next) {
     fail_next = 0;
+    failed_id = id;
+    assert(api->module_state(id) == GW_MODULE_LOADING);
+    assert(!gw_dlopen_enter(id) && gw_dlopen_scope_enter(id));
+
+    pthread_t thread;
+    assert(!pthread_create(&thread, NULL, probe_initialization, &id));
+    assert(!pthread_join(thread, NULL));
+
+    void *entry = NULL;
+    assert(api->find(NULL, id, "answer", NULL, &entry, error) == GW_OK &&
+           ((int (*)(int))entry)(35) == 42);
+    assert(gw_dlopen_scope_leave(id));
+    assert(gw_dlopen_begin_load_rollback(id, error) == GW_OK);
+    assert(!gw_dlopen_scope_enter(id) && !gw_dlopen_enter(id));
     return gw_dlopen_fail(error, GW_E_LOAD, "controlled C adapter failure");
   }
 
@@ -197,8 +225,12 @@ int main(int argc, char **argv) {
   fail_next = 1;
   assert(api->open(NULL, path, GW_OPEN_GUEST, &lib, &error) == GW_ERROR);
   assert(!lib.handle && error.code == GW_E_LOAD);
+  assert(api->module_state(failed_id) == GW_MODULE_STALE);
   assert(api->open(NULL, path, GW_OPEN_GUEST, &lib, &error) == GW_OK);
-  assert(lib.handle != old);
+  assert(lib.handle != old && lib.handle != failed_id);
+  assert(!gw_dlopen_scope_enter(failed_id) &&
+         gw_dlopen_scope_enter(lib.handle));
+  assert(gw_dlopen_scope_leave(lib.handle));
   assert(api->find(NULL, old, "answer", NULL, &entry, &error) == GW_ERROR);
   assert(error.code == GW_E_HANDLE);
   assert(api->close(NULL, lib.handle, &error) == GW_OK);

@@ -61,6 +61,10 @@ static _Thread_local struct {
   unsigned count;
 } scopes[FB_MODULES];
 
+/* A provisional image may be used only by the thread running its load
+   callback. One ticket per slot also permits nested loads on that thread. */
+static _Thread_local uint64_t initializing[FB_MODULES];
+
 /* True when this thread holds at least one executing scope on the exact
    id; a retired generation of the same slot never counts. Reads only the
    thread-local scope table, so it needs no module lock. */
@@ -74,10 +78,14 @@ static uint64_t module_borrows(const struct module *m) {
          MODULE_BORROWS;
 }
 
-static int borrow_module(struct module *m, uint64_t generation) {
+static int borrow_module(struct module *m, uint64_t generation,
+                         uint64_t initialization_id) {
   uint64_t word = atomic_load_explicit(&m->lifetime, memory_order_relaxed);
   do {
-    if (word >> 32 != generation || !(word & MODULE_ADMIT) ||
+    if (word >> 32 != generation ||
+        (!(word & MODULE_ADMIT) &&
+         (!initialization_id ||
+          initializing[m - modules] != initialization_id)) ||
         (word & MODULE_BORROWS) == MODULE_BORROWS) {
       return 0;
     }
@@ -217,14 +225,14 @@ uint64_t gw_dlopen_last_handle(void) {
   return id;
 }
 
-/* Takes one borrow on a LOADING or LIVE module while the backend is READY.
+/* Takes one transferable borrow on a LIVE module while the backend is READY.
    Returns 0 without side effects when refused, so a failed enter must not
    be paired with leave. */
 int gw_dlopen_enter(uint64_t id) {
   pthread_mutex_lock(&lock);
   struct module *m = get_module(id);
   int ok =
-      !quarantined && state == READY && m && borrow_module(m, m->generation);
+      !quarantined && state == READY && m && borrow_module(m, m->generation, 0);
 
   if (ok) {
     m->pins++;
@@ -247,8 +255,8 @@ void gw_dlopen_leave(uint64_t id) {
   pthread_mutex_unlock(&lock);
 }
 
-/* Takes one executing-scope borrow on a LOADING or LIVE module while the
-   backend is READY and records it on the calling thread, stacking
+/* Takes one executing-scope borrow on a LIVE module or on this thread's
+   own provisional module and records it on the calling thread, stacking
    recursive and ancestor entries into one per-slot count. Unlike a plain
    enter the borrow is thread-bound - it cannot be released on or moved to
    another thread - and the live record pins the module's slot against a
@@ -261,7 +269,7 @@ int gw_dlopen_scope_enter(uint64_t id) {
       id != (FB_MODULE_TAG | (generation << 8) | (unsigned)(index + 1)) ||
       (scopes[index].count && scopes[index].id != id) ||
       gw_dlopen_is_quarantined() ||
-      !borrow_module(&modules[index], generation)) {
+      !borrow_module(&modules[index], generation, id)) {
     return 0;
   }
 
@@ -438,8 +446,7 @@ static uint64_t reserve(const char *path, const char *image,
       m->device = st.st_dev;
       m->inode = st.st_ino;
       snprintf(m->requested, sizeof m->requested, "%s", path);
-      atomic_store_explicit(&m->lifetime,
-                            ((uint64_t)m->generation << 32) | MODULE_ADMIT,
+      atomic_store_explicit(&m->lifetime, (uint64_t)m->generation << 32,
                             memory_order_release);
       break;
     }
@@ -450,6 +457,77 @@ static uint64_t reserve(const char *path, const char *image,
     gw_dlopen_fail(error, GW_E_CAPACITY, "Guest library table exhausted");
   }
   return id;
+}
+
+/* With the module lock held, certify that a provisional image can be
+   destroyed. Public admission has never opened and the owner has already
+   dropped its initialization ticket. Waiting could deadlock on this thread. */
+static int check_load_borrows(struct module *m, struct gw_loader_error *error) {
+  if (!module_borrows(m)) {
+    return GW_OK;
+  }
+
+  atomic_store_explicit(&quarantined, 1, memory_order_release);
+  pthread_cond_broadcast(&quiescent);
+  return gw_dlopen_fail(error, GW_E_QUARANTINED,
+                        "Guest initialization still borrowed; discard process");
+}
+
+int gw_dlopen_begin_load_rollback(uint64_t id, struct gw_loader_error *error) {
+  int index = fb_module_index(id);
+  if (index < 0 || initializing[index] != id) {
+    return gw_dlopen_fail(error, GW_E_HANDLE,
+                          "Guest rollback requires its initialization owner");
+  }
+
+  initializing[index] = 0;
+  pthread_mutex_lock(&lock);
+  int rc = quarantined ? quarantine_error(error)
+                       : check_load_borrows(&modules[index], error);
+  pthread_mutex_unlock(&lock);
+  return rc;
+}
+
+/* Publish a successful generation, or retire a drained provisional slot.
+   A quarantined transport retains its slot and all uncertain resources. */
+static int finish_load(uint64_t id, int accepted, int can_commit,
+                       int32_t metadata, struct gw_dlopen_library *result,
+                       struct gw_loader_error *error) {
+  pthread_mutex_lock(&lock);
+  struct module *m = get_module(id);
+  if (!quarantined && accepted && !can_commit) {
+    atomic_store_explicit(&quarantined, 1, memory_order_release);
+    pthread_cond_broadcast(&quiescent);
+    gw_dlopen_fail(error, GW_E_QUARANTINED,
+                   "Guest load reported success after rollback");
+  }
+
+  if (quarantined) {
+    if (error && error->message[0]) {
+      error->code = GW_E_QUARANTINED;
+    } else {
+      quarantine_error(error);
+    }
+  } else if (check_load_borrows(m, error) == GW_OK) {
+    if (accepted) {
+      m->state = GW_MODULE_LIVE;
+      last_handle = id;
+      atomic_fetch_or_explicit(&m->lifetime, MODULE_ADMIT,
+                               memory_order_release);
+      observe(GW_DLOPEN_OPENED, id, metadata);
+      result->handle = id;
+      result->metadata = metadata;
+      pthread_mutex_unlock(&lock);
+      return GW_OK;
+    }
+
+    m->state = 0;
+    m->id = 0;
+  }
+
+  observe(GW_DLOPEN_FAILED, id, 0);
+  pthread_mutex_unlock(&lock);
+  return GW_ERROR;
 }
 
 /* Full load transaction behind the vtable's open. AUTO (flags==0) first
@@ -513,44 +591,16 @@ static int loader_open(void *context, const char *path, uint32_t flags,
     goto done;
   }
 
+  int index = fb_module_index(id);
+  initializing[index] = id;
   int32_t metadata = 0;
   int accepted =
       config.transport.load(context, id, image, &metadata, error) == GW_OK;
+  int can_commit = initializing[index] == id;
+  initializing[index] = 0;
 
-  pthread_mutex_lock(&lock);
-  struct module *m = get_module(id);
-  if (quarantined) {
-    /* A failed rollback may leave VM entries pointing into this image.
-       Keep the slot, generation and transport resources permanently. */
-    accepted = 0;
-    if (error) {
-      error->code = GW_E_QUARANTINED;
-    }
-    if (!error || !error->message[0]) {
-      quarantine_error(error);
-    }
-    observe(GW_DLOPEN_FAILED, id, 0);
-  } else if (accepted) {
-    m->state = GW_MODULE_LIVE;
-    last_handle = id;
-    observe(GW_DLOPEN_OPENED, id, metadata);
-    result->handle = id;
-    result->metadata = metadata;
-    rc = GW_OK;
-  } else if (!stop_admission(m, 0)) {
-    stop_admission(m, 1);
-    atomic_store_explicit(&quarantined, 1, memory_order_release);
-    pthread_cond_broadcast(&quiescent);
-    quarantine_error(error);
-    observe(GW_DLOPEN_FAILED, id, 0);
-  } else {
-    m->state = 0;
-    m->id = 0;
-    observe(GW_DLOPEN_FAILED, id, 0);
-  }
-  pthread_mutex_unlock(&lock);
-
-  if (accepted) {
+  rc = finish_load(id, accepted, can_commit, metadata, result, error);
+  if (rc == GW_OK) {
     printf("LOADER_BACKEND operation=open handle=%llx image=%s\n",
            (unsigned long long)id, image);
   }

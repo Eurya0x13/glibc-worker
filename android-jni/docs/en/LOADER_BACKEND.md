@@ -59,9 +59,26 @@ One configuration, Guest and target VM are supported per process. There is no ge
 <a id="卸载与失败隔离"></a>
 ## Unload and quarantine
 
-Close performs Guest JNI_OnUnload while mapped, Host VM native unregistration, Guest dlclose, then trampoline release/ID sweep. Rejected OnLoad first withdraws registrations, then ABORT without OnUnload; release trampolines only after confirmation. Preserve the original Java exception through cleanup.
+Close performs Guest `JNI_OnUnload` while mapped, Host VM native
+unregistration, Guest `dlclose`, then trampoline release and ID sweep.
 
-Weak-class promotion OOM, in-flight class reservations, UnregisterNatives failure or Guest submit/cleanup failure permanently quarantine. Retain possibly reachable registrations, closures, images and contexts; do not roll back already completed safe cleanup. Return GW_E_QUARANTINED; the embedder must discard the process. No auto-kill or same-process recovery. Publication holds module borrows; CLOSING/quarantine reject new registrations, and retained trampolines reject new Guest calls.
+During `JNI_OnLoad`, the initialization thread can synchronously call a
+registered method from that image. Other threads can enter after commit.
+On rejection, the loader revokes initialization admission and checks for
+outstanding borrows before the bridge unregisters VM entries. The Zig
+registry frees private closures and keeps closures from an exposed module
+generation until process exit. A VM thread may already have fetched a
+closure address at the time of unregistration. That address continues to
+reject calls even if the same image is reloaded under a new generation.
+The bridge then aborts the ELF load without calling `JNI_OnUnload`.
+Cleanup preserves the original Java exception.
+
+Outstanding initialization borrows, weak-class promotion OOM, in-flight class
+reservations, `UnregisterNatives` failure or Guest submit/cleanup failure
+permanently quarantine the bridge. Retain possibly reachable registrations,
+closures, images and contexts. Return `GW_E_QUARANTINED` and require the
+embedder to discard the process. Publication holds module borrows.
+CLOSING and quarantine reject new registrations.
 
 This does not replace synchronization of cached entries/background threads or guarantee arbitrary concurrent unload. `python3 android-jni/tests/audit.py` injects production transport/command failures with VM/Guest substitutes, complementing normal device lifecycle tests. See [contexts/ownership](CONTEXTS_AND_OWNERSHIP.md) for thread binding, dynamic capacity, class handoff and dependency attribution.
 

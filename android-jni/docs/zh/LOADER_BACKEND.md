@@ -58,9 +58,20 @@ AUTO 分类损坏或不支持的 ELF 返回 IMAGE，分类器资源上限返回 
 
 ## 卸载与失败隔离
 
-正常 close 依次执行：Guest `JNI_OnUnload`（映像保持映射）、Host 注销该模块的 VM native 入口、Guest `dlclose`，最后释放跳板并清扫 ID。拒绝的 OnLoad 先撤回注册，再执行不含 OnUnload 的 ABORT，确认成功后才释放跳板。清理保留最初的 Java 异常，不用后续异常覆盖它。
+正常 close 依次执行 Guest `JNI_OnUnload`（映像保持映射）、Host 注销模块的
+VM native 入口、Guest `dlclose`，最后释放跳板并清扫 ID。
 
-弱类提升发生 OOM、注册预留仍在途、`UnregisterNatives` 失败或 Guest 提交/清理命令失败时，桥进入永久 quarantine。尚可能被使用的注册记录、closure、映像和上下文保留；已成功完成的清理不回滚。返回 `GW_E_QUARANTINED`，宿主必须丢弃进程。桥不自动杀应用，也不允许在同进程恢复。注册在发布 VM 入口期间持有模块借用，CLOSING 或 quarantine 后拒绝新注册；已保留的跳板拒绝新的 Guest 调用。
+`JNI_OnLoad` 执行期间，初始化线程可以同步调用该映像已注册的方法，其他线程在
+装载提交后方可进入。装载被拒绝时，loader 先撤销初始化准入并确认在途借用已经归还，
+然后桥注销 VM 入口。Zig 注册表回收未发布的跳板，将已对外发布的模块代数对应的
+跳板保留至进程退出，因为 VM 线程在注销时可能已经取到入口地址。即使同一映像使用
+新代数重新装载，旧入口也会拒绝调用。随后桥关闭失败的 ELF 映像，跳过 `JNI_OnUnload`。
+整个清理过程保留原始 Java 异常。
+
+初始化借用未归还、弱类提升发生 OOM、注册预留仍在途、`UnregisterNatives` 失败
+或 Guest 提交及清理命令失败时，桥进入永久隔离。尚可能被使用的注册记录、跳板、
+映像和上下文继续保留。返回 `GW_E_QUARANTINED`，宿主必须丢弃进程。
+注册在发布 VM 入口期间持有模块借用，CLOSING 或隔离后拒绝新注册。
 
 这不替代宿主对缓存入口和原生后台线程的同步，不能据此承诺任意并发卸载安全。桌面故障注入 `python3 android-jni/tests/audit.py` 使用生产 transport/command 和 VM/Guest 替身检查顺序、保留和异常语义；它与真机正常生命周期回归互补。
 

@@ -49,6 +49,12 @@ int gw_binding_store_discard(struct gw_binding_store *, uint64_t, uintptr_t,
 /* Retire every binding of one module (unload path); continues past refusals
    and reports BUSY if any closure was still active. */
 int gw_binding_store_release(struct gw_binding_store *, uint64_t);
+/* A VM or lookup caller can now cache a code address from this module. */
+void gw_binding_store_expose(struct gw_binding_store *, uint64_t);
+/* After failed-load admission and registrations are closed, retire private
+   bindings. Keep exposed closures on the retired generation until process
+   exit, since a VM may still dispatch to an address resolved earlier. */
+int gw_binding_store_rollback(struct gw_binding_store *, uint64_t);
 /* Free the store; BUSY while any module still owns entries. */
 int gw_binding_store_destroy(struct gw_binding_store *);
 

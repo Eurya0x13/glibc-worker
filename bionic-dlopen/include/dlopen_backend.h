@@ -19,7 +19,9 @@ struct gw_dlopen_library {
 
 /* All functions execute on the Host. The adapter owns the Guest RPC and any
  * function-call trampoline. context is opaque and may be NULL for a C client.
- * A successful load must finish its own commit; failures must roll back. */
+ * A successful load must finish its own commit. Before withdrawing
+ * published entries or closing a provisional image on failure, call
+ * gw_dlopen_begin_load_rollback on the synchronous load callback thread. */
 struct gw_dlopen_transport {
   int (*load)(void *context, uint64_t, const char *image, int32_t *metadata,
               struct gw_loader_error *);
@@ -94,14 +96,20 @@ int gw_dlopen_finish_close(void *, uint64_t, struct gw_loader_error *);
    process or attempt to repair an unknown VM/Guest state. */
 void gw_dlopen_quarantine(void);
 int gw_dlopen_is_quarantined(void);
+/* Closes initialization admission for the calling load callback before
+   destructive rollback. Outstanding borrows quarantine the loader; retain
+   the image and exposed entries in that case. GW_OK permits teardown; the
+   transport must then return failure even when cleanup succeeds. */
+int gw_dlopen_begin_load_rollback(uint64_t, struct gw_loader_error *);
 /* Pins a module, permitting a matching leave on another thread.
-   Succeeds only while READY on a LOADING/LIVE module; on 0 nothing was
+   Succeeds only while READY on a LIVE module; on 0 nothing was
    borrowed and the matching leave must be skipped. */
 int gw_dlopen_enter(uint64_t);
 /* Returns one borrow; the final leave of a CLOSING module lets the closer
    proceed. Must pair 1:1 with a successful enter. */
 void gw_dlopen_leave(uint64_t);
 /* Executing scope: pins the module and records it on the calling Host thread.
+   During LOADING only its synchronous load callback thread may enter.
    Includes recursive/ancestor scopes. Close on any locally held module, or
    close requiring a borrow wait while any local scope is held, returns BUSY
    before changing its state. Unwind scopes before retrying; do not spin on

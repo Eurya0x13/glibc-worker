@@ -87,6 +87,14 @@ void binding_release(uint64_t module) {
   }
 }
 
+void binding_expose(uint64_t module) {
+  gw_binding_store_expose(store, module);
+}
+
+int binding_rollback(uint64_t module) {
+  return gw_binding_store_rollback(store, module);
+}
+
 void binding_finish(void) {
   if (store && gw_binding_store_destroy(store) == GW_BINDING_OK) {
     store = NULL;

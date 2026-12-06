@@ -9,6 +9,8 @@
 struct binding *binding_get(uint64_t, uintptr_t, const char *, int *, int *);
 void binding_discard(struct binding *);
 void binding_release(uint64_t);
+void binding_expose(uint64_t);
+int binding_rollback(uint64_t);
 void binding_finish(void);
 int fh_binding_prepare(struct binding *, uint64_t, uintptr_t, const char *);
 int fh_binding_retire(struct binding *);

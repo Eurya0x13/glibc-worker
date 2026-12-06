@@ -50,9 +50,12 @@ const Chunk = struct {
 const Location = struct { chunk: *Chunk, index: u6 };
 const Index = std.HashMapUnmanaged(Key, Location, KeyContext, 80);
 
+const Publication = enum { private, exposed, withdrawn };
+
 const Module = struct {
     slots: std.ArrayList(Location) = .empty,
     index: Index = .empty,
+    publication: Publication = .private,
 
     fn deinit(self: *Module, store: *Store) void {
         std.debug.assert(self.slots.items.len == 0);
@@ -222,6 +225,8 @@ fn get(store_: ?*Store, module_id: u64, guest: usize, text: [*:0]const u8, lengt
         return argument_error;
     const module = store.moduleFor(module_id) catch return memory_error;
     defer store.dropEmpty(module_id, module);
+    if (module.publication == .withdrawn) return busy;
+
     const key = Key{ .guest = guest, .signature = text[0..length] };
     if (module.index.get(key)) |slot| {
         object_.* = store.object(slot).ptr;
@@ -240,6 +245,8 @@ fn get(store_: ?*Store, module_id: u64, guest: usize, text: [*:0]const u8, lengt
 fn discard(store_: ?*Store, module_id: u64, guest: usize, text: [*:0]const u8, length: usize) callconv(.c) c_int {
     const store = store_ orelse return argument_error;
     const module = store.modules.get(module_id) orelse return argument_error;
+    if (module.publication == .withdrawn) return busy;
+
     const slot = module.index.get(.{ .guest = guest, .signature = text[0..length] }) orelse return argument_error;
     const result = module.erase(store, slot, length);
     store.dropEmpty(module_id, module);
@@ -249,6 +256,8 @@ fn discard(store_: ?*Store, module_id: u64, guest: usize, text: [*:0]const u8, l
 fn release(store_: ?*Store, module_id: u64) callconv(.c) c_int {
     const store = store_ orelse return argument_error;
     const module = store.modules.get(module_id) orelse return ok;
+    if (module.publication == .withdrawn) return busy;
+
     var result: c_int = ok;
     var remaining = module.slots.items.len;
     while (remaining != 0) {
@@ -260,6 +269,27 @@ fn release(store_: ?*Store, module_id: u64) callconv(.c) c_int {
     }
     store.dropEmpty(module_id, module);
     return result;
+}
+
+fn expose(store_: ?*Store, module_id: u64) callconv(.c) void {
+    const store = store_ orelse return;
+    const module = store.modules.get(module_id) orelse return;
+    if (module.publication == .private) module.publication = .exposed;
+}
+
+fn rollback(store_: ?*Store, module_id: u64) callconv(.c) c_int {
+    const store = store_ orelse return ok;
+    const module = store.modules.get(module_id) orelse return ok;
+    switch (module.publication) {
+        .private => return release(store, module_id),
+        .exposed => module.publication = .withdrawn,
+        .withdrawn => {},
+    }
+
+    // The VM may have fetched the code address before unregistration. Keep
+    // the closure for this retired generation so late calls reach the
+    // loader's closed admission gate rather than freed executable memory.
+    return ok;
 }
 
 fn destroy(store_: ?*Store) callconv(.c) c_int {
@@ -281,5 +311,7 @@ comptime {
     @export(&get, .{ .name = "gw_binding_store_get", .visibility = .hidden });
     @export(&discard, .{ .name = "gw_binding_store_discard", .visibility = .hidden });
     @export(&release, .{ .name = "gw_binding_store_release", .visibility = .hidden });
+    @export(&expose, .{ .name = "gw_binding_store_expose", .visibility = .hidden });
+    @export(&rollback, .{ .name = "gw_binding_store_rollback", .visibility = .hidden });
     @export(&destroy, .{ .name = "gw_binding_store_destroy", .visibility = .hidden });
 }
