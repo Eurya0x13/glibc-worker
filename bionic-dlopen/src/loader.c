@@ -19,6 +19,9 @@ enum backend_state { UNCONFIGURED, CONFIGURED, READY, STOPPED };
 
 enum deferred_close { CLOSE_NONE, CLOSE_QUEUED, CLOSE_EXECUTING };
 
+#define MODULE_ADMIT UINT64_C(0x80000000)
+#define MODULE_BORROWS (MODULE_ADMIT - 1)
+
 /* One fixed-slot record. state==0 marks the slot free; generation is bumped
    on reuse, so handles issued by a previous tenant stay invalid. device and
    inode pin the image file against a second concurrent load; requested
@@ -26,7 +29,9 @@ enum deferred_close { CLOSE_NONE, CLOSE_QUEUED, CLOSE_EXECUTING };
 struct module {
   uint64_t id;
   unsigned generation;
-  int state, active, pins;
+  int state, pins;
+  /* One CAS validates the generation, tests admission and acquires a borrow. */
+  _Atomic uint64_t lifetime;
   enum deferred_close deferred_close;
   dev_t device;
   ino_t inode;
@@ -64,6 +69,54 @@ static int scope_held(uint64_t id) {
   return index >= 0 && scopes[index].id == id && scopes[index].count;
 }
 
+static uint64_t module_borrows(const struct module *m) {
+  return atomic_load_explicit(&m->lifetime, memory_order_acquire) &
+         MODULE_BORROWS;
+}
+
+static int borrow_module(struct module *m, uint64_t generation) {
+  uint64_t word = atomic_load_explicit(&m->lifetime, memory_order_relaxed);
+  do {
+    if (word >> 32 != generation || !(word & MODULE_ADMIT) ||
+        (word & MODULE_BORROWS) == MODULE_BORROWS) {
+      return 0;
+    }
+  } while (!atomic_compare_exchange_weak_explicit(&m->lifetime, &word, word + 1,
+                                                  memory_order_acquire,
+                                                  memory_order_relaxed));
+  return 1;
+}
+
+/* Only a closing module's last borrower has to notify its waiter. */
+static int release_module(struct module *m) {
+  uint64_t word =
+      atomic_fetch_sub_explicit(&m->lifetime, 1, memory_order_release);
+  return (uint32_t)word == 1;
+}
+
+/* Called with lock held. A thread holding an execution scope may close
+   another module only if it can atomically shut admission without waiting. */
+static int stop_admission(struct module *m, int can_wait) {
+  uint64_t word = atomic_load_explicit(&m->lifetime, memory_order_acquire);
+  do {
+    if (!can_wait && (word & MODULE_BORROWS)) {
+      return 0;
+    }
+  } while (!atomic_compare_exchange_weak_explicit(
+      &m->lifetime, &word, word & ~MODULE_ADMIT, memory_order_acq_rel,
+      memory_order_acquire));
+  return 1;
+}
+
+static int any_scope_held(void) {
+  for (unsigned i = 0; i < FB_MODULES; i++) {
+    if (scopes[i].count) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /* Called with lock held, before entering CLOSING. A thread may not wait
    for another module's borrowers while retaining executing scopes of its
    own: those scopes can be what the other borrowers need to finish. Scan
@@ -76,14 +129,10 @@ static int check_close_scopes(const struct module *m,
         "Cannot close a module held by this thread's execution scope");
   }
 
-  if (m->active) {
-    for (unsigned i = 0; i < FB_MODULES; i++) {
-      if (scopes[i].count) {
-        return gw_dlopen_fail(
-            error, GW_E_BUSY,
-            "Cannot wait for module borrows while holding an execution scope");
-      }
-    }
+  if (module_borrows(m) && any_scope_held()) {
+    return gw_dlopen_fail(
+        error, GW_E_BUSY,
+        "Cannot wait for module borrows while holding an execution scope");
   }
   return GW_OK;
 }
@@ -174,12 +223,10 @@ uint64_t gw_dlopen_last_handle(void) {
 int gw_dlopen_enter(uint64_t id) {
   pthread_mutex_lock(&lock);
   struct module *m = get_module(id);
-  int ok = !quarantined && state == READY && m &&
-           (m->state == GW_MODULE_LOADING || m->state == GW_MODULE_LIVE) &&
-           m->active < INT_MAX;
+  int ok =
+      !quarantined && state == READY && m && borrow_module(m, m->generation);
 
   if (ok) {
-    m->active++;
     m->pins++;
   }
   pthread_mutex_unlock(&lock);
@@ -193,9 +240,7 @@ void gw_dlopen_leave(uint64_t id) {
   struct module *m = get_module(id);
   if (m && m->pins > 0) {
     m->pins--;
-    m->active--;
-
-    if (!m->active && m->state == GW_MODULE_CLOSING) {
+    if (release_module(m)) {
       pthread_cond_broadcast(&quiescent);
     }
   }
@@ -210,25 +255,23 @@ void gw_dlopen_leave(uint64_t id) {
    later generation. Returns 0 without side effects when refused, so a
    failed enter must not be paired with leave. */
 int gw_dlopen_scope_enter(uint64_t id) {
-  pthread_mutex_lock(&lock);
-  struct module *m = get_module(id);
-  int ok = !quarantined && state == READY && m &&
-           (m->state == GW_MODULE_LOADING || m->state == GW_MODULE_LIVE) &&
-           m->active < INT_MAX;
-
-  if (ok) {
-    int index = fb_module_index(id);
-    /* A live scope prevents this module slot from being reused. */
-    if (scopes[index].count && scopes[index].id != id) {
-      ok = 0;
-    } else {
-      scopes[index].id = id;
-      scopes[index].count++;
-      m->active++;
-    }
+  int index = fb_module_index(id);
+  uint64_t generation = (uint32_t)(id >> 8);
+  if (index < 0 ||
+      id != (FB_MODULE_TAG | (generation << 8) | (unsigned)(index + 1)) ||
+      (scopes[index].count && scopes[index].id != id) ||
+      gw_dlopen_is_quarantined() ||
+      !borrow_module(&modules[index], generation)) {
+    return 0;
   }
-  pthread_mutex_unlock(&lock);
-  return ok;
+
+  scopes[index].id = id;
+  scopes[index].count++;
+  if (gw_dlopen_is_quarantined()) {
+    gw_dlopen_scope_leave(id);
+    return 0;
+  }
+  return 1;
 }
 
 /* Releases one executing scope on the calling thread. A stale, unheld or
@@ -237,23 +280,20 @@ int gw_dlopen_scope_enter(uint64_t id) {
    final release of a CLOSING module wakes the closer thread, exactly as
    the final plain leave does. */
 int gw_dlopen_scope_leave(uint64_t id) {
-  pthread_mutex_lock(&lock);
-  struct module *m = get_module(id);
-  int ok = m && scope_held(id);
-  if (ok) {
-    int index = fb_module_index(id);
-    scopes[index].count--;
-    if (!scopes[index].count) {
-      scopes[index].id = 0;
-    }
-
-    m->active--;
-    if (!m->active && m->state == GW_MODULE_CLOSING) {
-      pthread_cond_broadcast(&quiescent);
-    }
+  if (!scope_held(id)) {
+    return 0;
   }
-  pthread_mutex_unlock(&lock);
-  return ok;
+
+  int index = fb_module_index(id);
+  if (!--scopes[index].count) {
+    scopes[index].id = 0;
+  }
+  if (release_module(&modules[index])) {
+    pthread_mutex_lock(&lock);
+    pthread_cond_broadcast(&quiescent);
+    pthread_mutex_unlock(&lock);
+  }
+  return 1;
 }
 
 /* Installs transport, image resolver and observer exactly once
@@ -394,11 +434,13 @@ static uint64_t reserve(const char *path, const char *image,
       id = FB_MODULE_TAG | ((uint64_t)m->generation << 8) | (unsigned)(i + 1);
       m->id = id;
       m->state = GW_MODULE_LOADING;
-      m->active = 0;
       m->pins = 0;
       m->device = st.st_dev;
       m->inode = st.st_ino;
       snprintf(m->requested, sizeof m->requested, "%s", path);
+      atomic_store_explicit(&m->lifetime,
+                            ((uint64_t)m->generation << 32) | MODULE_ADMIT,
+                            memory_order_release);
       break;
     }
   }
@@ -495,6 +537,12 @@ static int loader_open(void *context, const char *path, uint32_t flags,
     result->handle = id;
     result->metadata = metadata;
     rc = GW_OK;
+  } else if (!stop_admission(m, 0)) {
+    stop_admission(m, 1);
+    atomic_store_explicit(&quarantined, 1, memory_order_release);
+    pthread_cond_broadcast(&quiescent);
+    quarantine_error(error);
+    observe(GW_DLOPEN_FAILED, id, 0);
   } else {
     m->state = 0;
     m->id = 0;
@@ -550,7 +598,7 @@ static int loader_find(void *context, uint64_t id, const char *symbol,
 static int drain_close(void *context, struct module *m, int deferred,
                        struct gw_loader_error *error) {
   uint64_t id = m->id;
-  while (m->active && !quarantined) {
+  while (module_borrows(m) && !quarantined) {
     pthread_cond_wait(&quiescent, &lock);
   }
   if (quarantined) {
@@ -574,6 +622,7 @@ static int drain_close(void *context, struct module *m, int deferred,
     rc = quarantine_error(error);
   } else {
     m->state = GW_MODULE_LIVE;
+    atomic_fetch_or_explicit(&m->lifetime, MODULE_ADMIT, memory_order_release);
   }
   pthread_mutex_unlock(&lock);
   return rc;
@@ -595,6 +644,7 @@ int gw_dlopen_defer_close(uint64_t id, struct gw_loader_error *error) {
     return rc;
   }
 
+  stop_admission(m, 1);
   m->state = GW_MODULE_CLOSING;
   m->deferred_close = CLOSE_QUEUED;
   pthread_mutex_unlock(&lock);
@@ -668,6 +718,12 @@ static int loader_close(void *context, uint64_t id,
   if (check_close_scopes(m, error) == GW_ERROR) {
     pthread_mutex_unlock(&lock);
     return GW_ERROR;
+  }
+  if (!stop_admission(m, !any_scope_held())) {
+    pthread_mutex_unlock(&lock);
+    return gw_dlopen_fail(
+        error, GW_E_BUSY,
+        "Cannot wait for module borrows while holding an execution scope");
   }
   m->state = GW_MODULE_CLOSING;
   return drain_close(context, m, 0, error);

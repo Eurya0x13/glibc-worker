@@ -30,7 +30,12 @@ BUSY means this close did not execute. It does not enqueue unloading/retry. Retu
 
 Fixed module capacity 64 permits a contiguous 64-entry TLS array per Host thread, with full generation-tagged handles and recursive counts. It records held modules/counts, not order or a full call stack. It allocates no heap memory and imposes no separate depth limit. Old generations cannot match reused slots.
 
-Only close with nonzero target active scans up to 64 thread-local entries. Scope enter/leave and each RPC gain no scan or wait-graph maintenance.
+An atomic word per module holds the generation, admission bit and borrow
+count. Scope enter validates and increments them in one operation. Scope
+leave takes the lifecycle mutex only to notify a closer on the final return.
+Close checks the caller's thread-local scopes and closes admission atomically
+with the borrow-count check. A caller holding another scope can only close a
+module that needs no drain.
 
 The loader holds a scope during transport.find. JNI holds scopes during native trampolines and registration publication, including synchronous Java callbacks and nested Guest calls. Return paths, including pending exceptions, release them. The innermost module field remains RPC/registration ownership metadata, not complete borrow history.
 
