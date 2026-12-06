@@ -117,4 +117,13 @@ pub fn build(b: *std.Build) void {
     tests.addImport("guest_handoff", guest_module);
     const test_run = b.addRunArtifact(b.addTest(.{ .root_module = tests }));
     b.step("test-handoff", "Test the Zig handoff protocol").dependOn(&test_run.step);
+
+    const jump_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/guest/guest_jump_records.zig"),
+            .target = target,
+            .optimize = .Debug,
+        }),
+    });
+    b.step("test-guest-jump-records", "Test Guest continuation records").dependOn(&b.addRunArtifact(jump_tests).step);
 }

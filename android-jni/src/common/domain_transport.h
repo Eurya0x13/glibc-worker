@@ -140,6 +140,8 @@ static inline struct gw_jni_wire_layout gw_jni_transport_layout(void) {
                      offsetof(mcontext_t, gregs) == 0 &&
                      offsetof(mcontext_t, fpregs) == 184 &&
                      sizeof(mcontext_t) == 256 &&
+                     offsetof(struct _libc_fpstate, cwd) == 0 &&
+                     offsetof(struct _libc_fpstate, mxcsr) == 24 &&
                      offsetof(ucontext_t, uc_sigmask) == 296,
                  "Linux x86-64 signal frame prefix");
   const uint32_t architecture = GW_JNI_ARCH_X86_64;

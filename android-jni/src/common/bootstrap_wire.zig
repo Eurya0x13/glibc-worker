@@ -5,6 +5,10 @@ const magic = 0x47574a4e49424f54;
 const version = 31;
 const x86_64 = 2;
 const native_unwind = 4;
+const x86_bionic_ucontext_size = 816;
+const x86_gnu_ucontext_size = 968;
+const x86_mcontext_offset = 40;
+const x86_kernel_mask_offset = 296;
 const again = 11;
 const protocol_error = 71;
 const image_error = 80;
@@ -71,7 +75,38 @@ fn compatible(host: Layout, guest: Layout) bool {
         host_layout.ucontext = guest.ucontext;
     }
 
+    if (guest.architecture == x86_64 and guest.features & native_unwind != 0 and
+        host.ucontext == x86_bionic_ucontext_size and guest.ucontext == x86_gnu_ucontext_size and
+        host.mcontext == x86_mcontext_offset and guest.mcontext == x86_mcontext_offset and
+        host.sigmask == x86_kernel_mask_offset and guest.sigmask == x86_kernel_mask_offset)
+    {
+        // Only kernel-frame fields cross the bridge for this libc pair. A
+        // saved getcontext/setcontext record stays with the capturing libc.
+        host_layout.ucontext = guest.ucontext;
+    }
+
     return std.meta.eql(host_layout, guest);
+}
+
+test "native unwind accepts only the reviewed x86 libc frame pair" {
+    var guest = std.mem.zeroes(Layout);
+    guest.architecture = x86_64;
+    guest.features = native_unwind;
+    guest.ucontext = x86_gnu_ucontext_size;
+    guest.mcontext = x86_mcontext_offset;
+    guest.sigmask = x86_kernel_mask_offset;
+    var host = guest;
+    host.ucontext = x86_bionic_ucontext_size;
+    try std.testing.expect(compatible(host, guest));
+
+    host.ucontext += 8;
+    try std.testing.expect(!compatible(host, guest));
+    host.ucontext = x86_bionic_ucontext_size;
+    host.sigmask += 8;
+    try std.testing.expect(!compatible(host, guest));
+    host.sigmask = x86_kernel_mask_offset;
+    host.session += 8;
+    try std.testing.expect(!compatible(host, guest));
 }
 
 fn validate(record: *const Record, layout: *const Layout, identity: *const [32]u8, supported: u64) callconv(.c) c_int {

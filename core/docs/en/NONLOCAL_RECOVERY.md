@@ -30,6 +30,10 @@ capability handshake rejects mismatches. Consumers explicitly link the core
 interposition target. The validation fixture is described in
 [the installed SDK test](../../../android-jni/docs/en/SDK_TESTS.md).
 
+On x86_64 Android the handshake permits the reviewed Bionic and GNU
+`ucontext_t` pair. The bridge shares the Linux kernel frame prefix. Saved libc
+contexts stay with the libc that captured them, including private tail state.
+
 The fixture exercises Host-target recovery while Guest native code is executing,
 including a surviving outer Java callback, saved/unsaved masks, handler-local
 jumps, alternate stacks, subsequent calls and teardown. It does not jump across

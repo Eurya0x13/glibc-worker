@@ -8,6 +8,7 @@ comptime {
     _ = @import("tls_lease.zig");
     _ = @import("tls_admission.zig");
     _ = @import("profile_state.zig");
+    _ = @import("guest_jump_records.zig");
     _ = @import("native_plan_cache.zig");
     _ = @import("bootstrap_wire");
     @import("jni_layout").exportParser();

@@ -28,4 +28,5 @@ if(ANDROID)
     ${GW_VM_STARTUP_ROOT}/tests/same-thread
     ${GW_VM_STARTUP_ROOT}/tests/native/harness)
   target_compile_options(runtime_sdk PRIVATE -fno-emulated-tls)
+  target_link_libraries(runtime_sdk PRIVATE log)
 endif()

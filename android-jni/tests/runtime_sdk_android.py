@@ -30,6 +30,9 @@ for name in (
 ):
     parser.add_argument("--" + name, type=Path, required=True)
 parser.add_argument("--serial", required=True)
+parser.add_argument(
+    "--abi", choices=("arm64-v8a", "x86_64"), default="arm64-v8a"
+)
 parser.add_argument("--nonlocal", dest="nonlocal_test", action="store_true")
 parser.add_argument("--native-unwind", action="store_true")
 parser.add_argument("--worker-signals", action="store_true")
@@ -75,6 +78,12 @@ for key, value in vars(args).items():
         setattr(args, key, value.resolve())
 source = project / "tests/runtime-sdk"
 out = project / "build/tests/runtime-sdk-android"
+guest_cc, loader = {
+    "arm64-v8a": ("aarch64-linux-gnu-gcc", "ld-linux-aarch64.so.1"),
+    "x86_64": ("gcc", "ld-linux-x86-64.so.2"),
+}[args.abi]
+if args.abi != "arm64-v8a":
+    out = out.with_name(out.name + "-" + args.abi)
 if args.nonlocal_test:
     out = out.with_name(out.name + "-nonlocal")
 if args.native_unwind:
@@ -93,9 +102,9 @@ out.mkdir(parents=True, exist_ok=True)
 (out / "summary.json").unlink(missing_ok=True)
 (out / "failure.json").unlink(missing_ok=True)
 profile = json.loads((args.jre_assets / "jre-artifact.json").read_text())
-if profile["abi"] != "arm64-v8a" or profile["major"] != 17:
+if profile["abi"] != args.abi or profile["major"] != 17:
     parser.error(
-        "This VM-startup fixture requires the explicitly reviewed ARM64 JRE17"
+        "This VM-startup fixture requires a matching reviewed Android JRE 17"
     )
 for name in ("libjvm", "libjava"):
     path = args.jre_libs / Path(profile[name]["path"]).name
@@ -124,7 +133,7 @@ run(
         out,
         "-DCMAKE_TOOLCHAIN_FILE="
         + str(args.ndk / "build/cmake/android.toolchain.cmake"),
-        "-DANDROID_ABI=arm64-v8a",
+        f"-DANDROID_ABI={args.abi}",
         "-DANDROID_PLATFORM=android-29",
         "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH",
         "-DCMAKE_PREFIX_PATH=" + ";".join(str(p.resolve()) for p in prefixes),
@@ -171,7 +180,8 @@ run(
 )
 service_env = {
     **os.environ,
-    "GW_GUEST_CC": "aarch64-linux-gnu-gcc",
+    "GW_ABI": args.abi,
+    "GW_GUEST_CC": guest_cc,
     "GW_GUEST_OUT": str(out / "service"),
     "GW_CORE_INCLUDE": str(args.core_prefix / "include/glibc-worker/core"),
     "GW_CORE_SIGNAL_QUEUE": str(
@@ -188,7 +198,7 @@ service_env = {
 run([project / "build-guest.sh"], env=service_env)
 run(
     [
-        "aarch64-linux-gnu-gcc",
+        guest_cc,
         "-std=gnu17",
         "-O2",
         "-Wall",
@@ -240,11 +250,11 @@ for directory, runtime in (
     (payload, args.runtime),
     (payload / "ordinary", args.ordinary_runtime),
 ):
-    for name in ("ld-linux-aarch64.so.1", "libc.so.6", "libm.so.6"):
+    for name in (loader, "libc.so.6", "libm.so.6"):
         copy(runtime / name, directory / name)
 unwind = Path(
     subprocess.check_output(
-        ["aarch64-linux-gnu-gcc", "-print-file-name=libgcc_s.so.1"], text=True
+        [guest_cc, "-print-file-name=libgcc_s.so.1"], text=True
     ).strip()
 )
 copy(unwind, payload / "libgcc_s.so.1")
@@ -285,7 +295,7 @@ for directory in (
     files += sorted(
         p
         for p in directory.rglob("*")
-        if p.is_file() and p.suffix in (".c", ".h", ".S")
+        if p.is_file() and p.suffix in (".c", ".h", ".S", ".zig")
     )
 files.append(args.ffi / "lib/libffi.a")
 
@@ -361,7 +371,7 @@ for mode, reject in cases:
         remote + "/runtime_sdk",
         remote + "/jre/lib/server/libjvm.so",
         classpath,
-        runtime + "/ld-linux-aarch64.so.1",
+        runtime + "/" + loader,
         runtime,
         remote + ("/module.so" if mode == "reject-service" else "/service"),
         remote + "/module.so",

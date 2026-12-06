@@ -2,6 +2,7 @@
 #include "domain_jump.h"
 #include "domain_transport.h"
 #include "guest_internal.h"
+#include "guest_jump_records.h"
 #include "guest-fd-lease.h"
 #include "nonlocal-mask.h"
 #include "signal-stack.h"
@@ -9,35 +10,6 @@
 #include <dlfcn.h>
 #include <setjmp.h>
 #include <sys/mman.h>
-
-/* A buffer is indexed by address but belongs to an invocation generation.
- * Native buffers remain opaque. Retire records on invocation exit and reuse
- * slots; the carrier owns the high-water pages until its orderly teardown.
- * mmap avoids allocator reentry when a handler captures a continuation.
- * https://man7.org/linux/man-pages/man7/signal-safety.7.html
- */
-struct native_stack {
-  uintptr_t low;
-  size_t size;
-};
-
-struct jump_record {
-  const void *buffer;
-  const ucontext_t *link;
-  struct gw_domain_native_checkpoint *owner;
-  struct jni_domain_signal *signal;
-  const void *host_guard;
-  uint64_t generation, module;
-  uintptr_t sp, pc;
-  struct native_stack stack;
-  int context, prepared;
-  int depth, rpc_top;
-};
-
-struct jump_page {
-  struct jump_page *next;
-  struct jump_record records[64];
-};
 
 enum { NATIVE_JUMP = 1, NATIVE_CHECKED_JUMP, NATIVE_SETCONTEXT };
 
@@ -49,8 +21,7 @@ struct context_copy {
 };
 
 static __thread struct jni_domain_context *carrier;
-static __thread struct jump_page *pages;
-static __thread uint64_t generation;
+static __thread struct jump_ledger records;
 static __thread struct context_copy *pending_context;
 static __thread const ucontext_t *restoring_context;
 static __thread struct jump_record *switch_target;
@@ -61,44 +32,11 @@ int gw_domain_jump_init(void) {
   return checked_jump ? 0 : ENOSYS;
 }
 
-static struct jump_record *lookup(const void *buffer, int create) {
-  struct jump_record *empty = NULL;
-  for (struct jump_page *p = pages; p; p = p->next) {
-    for (unsigned i = 0; i < 64; ++i) {
-      struct jump_record *r = &p->records[i];
-      if (r->buffer == buffer) {
-        return r;
-      }
-      if (!r->buffer && !empty) {
-        empty = r;
-      }
-    }
-  }
-  if (!create) {
-    return NULL;
-  }
-  if (empty) {
-    return empty;
-  }
-  struct jump_page *p =
-      (void *)syscall(SYS_mmap, NULL, sizeof *p, PROT_READ | PROT_WRITE,
-                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (p == MAP_FAILED) {
-    _exit(125);
-  }
-  p->next = pages;
-  pages = p;
-  return &p->records[0];
-}
-
 void gw_domain_checkpoint_enter(struct gw_domain_native_checkpoint *frame) {
   if (!carrier) {
     return;
   }
-  if (++generation == 0) {
-    _exit(125);
-  }
-  frame->generation = generation;
+  frame->generation = gw_guest_jump_generation(&records);
   frame->previous = carrier->abort_checkpoint;
   carrier->abort_checkpoint = frame;
   carrier->abort_call = frame->call;
@@ -112,34 +50,20 @@ void gw_domain_checkpoint_leave(struct gw_domain_native_checkpoint *frame) {
     _exit(125);
   }
   gw_guest_fd_lease_end(frame);
-  for (struct jump_page *p = pages; p; p = p->next) {
-    for (unsigned i = 0; i < 64; ++i) {
-      if (p->records[i].owner == frame) {
-        p->records[i] = (struct jump_record){0};
-      }
-    }
-  }
+  gw_guest_jump_forget_frame(&records, frame);
   carrier->abort_checkpoint = frame->previous;
   carrier->abort_call = frame->previous ? frame->previous->call : NULL;
 }
 
 void gw_domain_jump_signal_leave(struct jni_domain_signal *signal) {
-  for (struct jump_page *p = pages; p; p = p->next) {
-    for (unsigned i = 0; i < 64; ++i) {
-      if (p->records[i].signal == signal) {
-        if (&p->records[i] == carrier->jump_record) {
-          _exit(125);
-        }
-        p->records[i] = (struct jump_record){0};
-      }
-    }
-  }
+  gw_guest_jump_forget_signal(&records, signal,
+                              carrier ? carrier->jump_record : NULL);
 }
 
-static void capture(struct jump_record *r, const void *buffer,
-                    struct gw_domain_native_checkpoint *frame) {
+static struct jump_record capture(const void *buffer,
+                                  struct gw_domain_native_checkpoint *frame) {
   struct fb_context *context = fb_context_at(G, gid);
-  *r = (struct jump_record){
+  return (struct jump_record){
       .buffer = buffer,
       .owner = frame,
       .signal = carrier->guest_signal,
@@ -206,50 +130,30 @@ void gw_domain_jump_event(void *buffer, int value, int restore) {
 
   int saved = errno;
   uint64_t mask = gw_nonlocal_mask_block();
-  struct jump_record *r = lookup(buffer, !restore);
   if (!restore) {
-    capture(r, buffer, frame);
-  } else if (!r || r->context || r->host_guard != carrier->host_guard) {
-    _exit(125); /* Unknown ownership cannot skip live bridge resources. */
-  } else if (r->owner != frame || r->signal != carrier->guest_signal) {
-    if (!can_route(r, frame)) {
-      _exit(125);
+    struct jump_record captured = capture(buffer, frame);
+    gw_guest_jump_publish(&records, &captured);
+  } else {
+    struct jump_record *r = gw_guest_jump_find(&records, buffer);
+    if (!r || r->kind != GW_JUMP_BUFFER ||
+        r->host_guard != carrier->host_guard) {
+      _exit(125); /* Unknown ownership cannot skip live bridge resources. */
     }
-    route(r, frame, value, restore, mask);
+    if (r->owner != frame || r->signal != carrier->guest_signal) {
+      if (!can_route(r, frame)) {
+        _exit(125);
+      }
+      route(r, frame, value, restore, mask);
+    }
   }
   gw_nonlocal_mask_restore(mask);
   errno = saved;
 }
 
-static struct jump_record *lookup_context(const ucontext_t *context) {
-  struct jump_record *r = lookup(context, 0);
-  if (r && r->context) {
-    return r;
-  }
-
-  /* A caller may pass a copy of an owned getcontext/swapcontext record. Match
-   * its native continuation, and reject an ambiguous live scope. */
-  uintptr_t pc = gw_signal_interrupted_pc(context);
-  uintptr_t sp = gw_signal_interrupted_sp(context);
-  struct jump_record *match = NULL;
-  for (struct jump_page *p = pages; p; p = p->next) {
-    for (unsigned i = 0; i < 64; ++i) {
-      r = &p->records[i];
-      if (!r->context || r->pc != pc || r->sp != sp) {
-        continue;
-      }
-      if (match &&
-          (match->generation != r->generation || match->signal != r->signal ||
-           match->host_guard != r->host_guard ||
-           match->prepared != r->prepared || match->link != r->link ||
-           match->depth != r->depth || match->module != r->module ||
-           match->rpc_top != r->rpc_top)) {
-        return NULL;
-      }
-      match = r;
-    }
-  }
-  return match;
+static void read_context_position(const void *context,
+                                  struct jump_position *position) {
+  *position = (struct jump_position){gw_signal_interrupted_sp(context),
+                                     gw_signal_interrupted_pc(context)};
 }
 
 static int retain_context(const ucontext_t *context) {
@@ -273,7 +177,7 @@ static int stack_contains(struct native_stack stack, uintptr_t address) {
   return address - stack.low < stack.size;
 }
 
-static struct native_stack stack_bounds(uintptr_t sp) {
+static struct native_stack stack_bounds(uintptr_t sp, const void *replacing) {
   const struct exchange *exchange = &carrier->exchange;
   struct native_stack ordinary = {exchange->stack_low,
                                   exchange->stack_high - exchange->stack_low};
@@ -293,38 +197,30 @@ static struct native_stack stack_bounds(uintptr_t sp) {
       return (struct native_stack){(uintptr_t)stack->ss_sp, stack->ss_size};
     }
   }
-  for (struct jump_page *page = pages; page; page = page->next) {
-    for (unsigned i = 0; i < 64; ++i) {
-      struct jump_record *record = &page->records[i];
-      if (record->prepared && stack_contains(record->stack, sp)) {
-        return record->stack;
-      }
-    }
-  }
-  return (struct native_stack){0};
+  return gw_guest_jump_find_stack(&records, sp, replacing);
 }
 
 static void track_context(enum gw_context_operation operation,
                           ucontext_t *saved,
                           struct gw_domain_native_checkpoint *frame) {
-  struct jump_record *r = lookup(saved, 1);
+  struct jump_record r;
   if (operation == GW_CONTEXT_CONSTRUCT) {
     /* makecontext created a new stack entry. Its creator's frame may return
      * while the application-owned context and stack remain valid. */
-    *r = (struct jump_record){
-        .buffer = saved, .prepared = 1, .link = saved->uc_link};
+    r = (struct jump_record){
+        .buffer = saved, .kind = GW_JUMP_PREPARED, .link = saved->uc_link};
+    r.stack = (struct native_stack){(uintptr_t)saved->uc_stack.ss_sp,
+                                    saved->uc_stack.ss_size};
   } else {
-    capture(r, saved, frame);
+    r = capture(saved, frame);
+    r.kind = GW_JUMP_CAPTURED;
   }
-  r->context = 1;
-  r->pc = gw_signal_interrupted_pc(saved);
-  r->sp = gw_signal_interrupted_sp(saved);
-  if (r->prepared) {
-    r->stack = (struct native_stack){(uintptr_t)saved->uc_stack.ss_sp,
-                                     saved->uc_stack.ss_size};
-  } else if (r->signal) {
-    r->stack = stack_bounds(r->sp);
+  r.pc = gw_signal_interrupted_pc(saved);
+  r.sp = gw_signal_interrupted_sp(saved);
+  if (r.signal) {
+    r.stack = stack_bounds(r.sp, saved);
   }
+  gw_guest_jump_publish(&records, &r);
 }
 
 static int can_enter_prepared(const struct jump_record *r,
@@ -339,8 +235,8 @@ static int can_enter_prepared(const struct jump_record *r,
   }
   /* On ARM64 the owning swapcontext tail-calls setcontext after recording
    * the outgoing context. Its uc_link is now a capture in this same scope. */
-  struct jump_record *link = lookup(r->link, 0);
-  return link && link->context && !link->prepared && link->owner == frame &&
+  struct jump_record *link = gw_guest_jump_find(&records, r->link);
+  return link && link->kind == GW_JUMP_CAPTURED && link->owner == frame &&
          link->signal == carrier->guest_signal &&
          link->host_guard == carrier->host_guard;
 }
@@ -357,7 +253,7 @@ static int ancestor_of(struct jni_domain_signal *ancestor,
 
 static int switch_preserves_stacks(const struct jump_record *r,
                                    uintptr_t source_sp) {
-  struct native_stack source = stack_bounds(source_sp);
+  struct native_stack source = stack_bounds(source_sp, NULL);
   if (!source.size || !r->stack.size || stack_contains(r->stack, source.low) ||
       stack_contains(source, r->stack.low)) {
     return 0;
@@ -444,7 +340,7 @@ static void commit_scope_switch(ucontext_t *saved) {
 
 static void restore_waits(const ucontext_t *target) {
   uintptr_t sp = gw_signal_interrupted_sp(target);
-  struct native_stack stack = stack_bounds(sp);
+  struct native_stack stack = stack_bounds(sp, NULL);
   if (stack.size) {
     gw_guest_fd_lease_context(sp, stack.low, stack.size);
   }
@@ -476,10 +372,11 @@ int gw_domain_context_event(enum gw_context_operation operation,
              operation == GW_CONTEXT_CONSTRUCT) {
     track_context(operation, saved, frame);
   } else {
-    struct jump_record *r = lookup_context(target);
+    struct jump_record *r =
+        gw_guest_jump_find_context(&records, target, read_context_position);
     if (!r) {
       error = ENOTSUP;
-    } else if (r->prepared) {
+    } else if (r->kind == GW_JUMP_PREPARED) {
       if (!can_enter_prepared(r, target, saved, frame)) {
         error = ENOTSUP;
       }
@@ -597,12 +494,6 @@ void gw_domain_jump_finish(void) {
       switch_target) {
     _exit(125);
   }
-  while (pages) {
-    struct jump_page *p = pages;
-    pages = p->next;
-    if (syscall(SYS_munmap, p, sizeof *p)) {
-      _exit(125);
-    }
-  }
+  gw_guest_jump_release(&records);
   carrier = NULL;
 }
