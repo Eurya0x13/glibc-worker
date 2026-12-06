@@ -312,7 +312,8 @@ static void complete_command(void) {
     pending = 77;
   }
   if (command->op == FB_PREPARE_UNLOAD && hook_unbind_fail) {
-    assert(context.unloading_module == command->module);
+    assert(context.unloading_module == command->module &&
+           !context.unload_unbind_failed);
     context.unload_unbind_failed = 1;
     gw_dlopen_quarantine();
   }
@@ -594,10 +595,15 @@ static void scenario(unsigned test) {
     fail_release = test == 21;
     hook_unbind_fail = test == 22;
     throw_prepare = 1;
+    const uint64_t enclosing_unload = hook_unbind_fail ? 31 : 0;
+    context.unloading_module = enclosing_unload;
+    context.unload_unbind_failed = hook_unbind_fail;
+
     assert(fh_transport_close(&environment, 17, &error) == GW_ERROR);
     assert(pending == 77 && error.code == GW_E_QUARANTINED &&
-           gw_dlopen_is_quarantined() && !context.unloading_module &&
-           !context.unload_unbind_failed && !swept);
+           gw_dlopen_is_quarantined() &&
+           context.unloading_module == enclosing_unload &&
+           context.unload_unbind_failed == hook_unbind_fail && !swept);
     assert(checked == !hook_unbind_fail && released == fail_release);
     assert(operation_count == (fail_release ? 2 : 1));
     assert(strstr(error.message, hook_unbind_fail ? "unregister"

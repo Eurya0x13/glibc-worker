@@ -159,12 +159,12 @@ same outputs when measuring a performance change.
   - [x] Move JNI registration owner and provider scopes and deferred
     retirement scheduling to Zig.
   - [x] Migrate Guest image identity and dependency lookup bookkeeping.
-- [ ] **android-jni.**
+- [x] **android-jni.**
   - [x] Move primitive array leases and their JNI adapters to Zig.
   - [x] Move Host command-frame preparation and retirement to Zig.
   - [x] Move carrier-local JNI references to Zig and avoid shared-table locks
     for their allocation, lookup, and cleanup.
-  - [ ] Migrate the remaining loader coordination.
+  - [x] Move provisional load and ordered unload transactions to Zig.
 - [ ] **jvm-jni.**
   - [x] Move reviewed profile and loader-family data to Zig.
   - [x] Move installation, residency, and hook restoration to Zig.

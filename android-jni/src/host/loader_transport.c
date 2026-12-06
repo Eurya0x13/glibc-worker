@@ -76,17 +76,6 @@ static void restore_exception(JNIEnv *env, jthrowable original) {
   }
 }
 
-/* Keep the earliest failure; later exceptions from rollback steps are
-   dropped. */
-static void merge_exception(JNIEnv *env, jthrowable *original) {
-  jthrowable next = take_exception(env);
-  if (!*original) {
-    *original = next;
-  } else if (next) {
-    (*env)->DeleteLocalRef(env, next);
-  }
-}
-
 /* Terminal outcome: quarantine the bridge; retained resources are never
    freed after this. */
 static int quarantine(struct gw_loader_error *error, const char *reason) {
@@ -223,50 +212,41 @@ jint fh_transport_load(JNIEnv *env, uint64_t id, const char *image,
   return gw_host_load_transaction(&load, &load_operations);
 }
 
-struct close_transaction {
-  struct host_context *context;
-  uint64_t module;
-  jthrowable pending;
-  int unbind_failed_in_hook;
+struct close_context {
+  struct host_context *host;
+  JNIEnv *env, *command_env;
+  struct gw_loader_error *error;
 };
 
-static int close_step(void *opaque, int phase) {
-  struct close_transaction *tx = opaque;
-  struct host_context *c = tx->context;
+static int close_step(void *opaque, uint64_t module,
+                      enum fh_close_phase phase) {
+  struct close_context *close = opaque;
+  struct host_context *c = close->host;
   JNIEnv *env = c->env;
-  if (gw_dlopen_is_quarantined()) {
-    return 0;
-  }
 
   switch (phase) {
-    case FH_CLOSE_PREPARE: {
-      uint64_t previous = c->unloading_module;
-      int previous_error = c->unload_unbind_failed;
-      c->unloading_module = tx->module;
-      c->unload_unbind_failed = 0;
+    case FH_CLOSE_PREPARE:
+      close->command_env = env;
       fh_command(c, FB_PREPARE_UNLOAD, 0, NULL, NULL);
-      tx->unbind_failed_in_hook = c->unload_unbind_failed;
-      c->unload_unbind_failed = previous_error;
-      c->unloading_module = previous;
-      tx->pending = take_exception(env);
-      return !c->command_error && !tx->unbind_failed_in_hook &&
-             !gw_dlopen_is_quarantined();
-    }
+      return 1;
     case FH_CLOSE_UNBIND:
-      return release_registrations(env, tx->module) == JNI_OK;
+      return release_registrations(env, module) == JNI_OK;
     case FH_CLOSE_CHECK:
-      return fh_check_bindings(tx->module) == GW_BINDING_OK;
+      return fh_check_bindings(module) == GW_BINDING_OK;
     case FH_CLOSE_ELF:
+      close->command_env = env;
       fh_command(c, FB_UNLOAD, 0, NULL, NULL);
-      merge_exception(env, &tx->pending);
-      return !c->command_error;
+      return 1;
     case FH_CLOSE_RELEASE:
-      return release_bindings(tx->module) == GW_BINDING_OK;
+      return release_bindings(module) == GW_BINDING_OK;
+    case FH_CLOSE_COMPLETE:
+      return 0;
   }
   return 0;
 }
 
-static const char *close_failure(int phase, const struct host_context *c) {
+static const char *close_failure(enum fh_close_phase phase,
+                                 const struct host_context *c) {
   switch (phase) {
     case FH_CLOSE_PREPARE:
       return c->diagnostic[0] ? c->diagnostic
@@ -279,9 +259,46 @@ static const char *close_failure(int phase, const struct host_context *c) {
       return c->diagnostic[0] ? c->diagnostic : "Guest dlclose failed";
     case FH_CLOSE_RELEASE:
       return "Unload could not retire native trampolines after dlclose";
+    case FH_CLOSE_COMPLETE:
+      break;
   }
   return "Unknown Guest close failure";
 }
+
+static void *close_take_exception(void *opaque) {
+  const struct close_context *close = opaque;
+  return take_exception(close->command_env);
+}
+
+static void close_discard_exception(void *opaque, void *exception) {
+  const struct close_context *close = opaque;
+  JNIEnv *env = close->command_env;
+  (*env)->DeleteLocalRef(env, exception);
+}
+
+static void close_restore_exception(void *opaque, void *exception) {
+  const struct close_context *close = opaque;
+  restore_exception(close->env, exception);
+}
+
+static int close_finish(void *opaque, enum fh_close_phase phase) {
+  const struct close_context *close = opaque;
+  if (phase != FH_CLOSE_COMPLETE) {
+    return quarantine(close->error, close_failure(phase, close->host));
+  }
+
+  sweep_ids(close->env, 0);
+  return GW_OK;
+}
+
+static const struct fh_close_ops close_ops = {
+    .quarantined = gw_dlopen_is_quarantined,
+    .step = close_step,
+    .take_exception = close_take_exception,
+    .discard_exception = close_discard_exception,
+    .restore_exception = close_restore_exception,
+    .finish = close_finish,
+};
 
 static int close_image(JNIEnv *env, struct host_context *c, uint64_t id,
                        struct gw_loader_error *error) {
@@ -293,18 +310,10 @@ static int close_image(JNIEnv *env, struct host_context *c, uint64_t id,
     return GW_ERROR;
   }
 
-  struct close_transaction tx = {.context = c, .module = id};
-  int phase = gw_host_close_transaction(&tx, close_step);
-  if (tx.unbind_failed_in_hook) {
-    phase = FH_CLOSE_UNBIND;
-  }
-  int rc = GW_OK;
-  if (phase != FH_CLOSE_COMPLETE) {
-    rc = quarantine(error, close_failure(phase, c));
-  } else {
-    sweep_ids(env, 0);
-  }
-  restore_exception(env, tx.pending);
+  struct close_context close = {.host = c, .env = env, .error = error};
+  const struct fh_close_hook hook = {
+      &c->unloading_module, &c->unload_unbind_failed, &c->command_error};
+  int rc = gw_host_close_transaction(&close, id, &hook, &close_ops);
   leave_frame(c, saved);
   return rc;
 }

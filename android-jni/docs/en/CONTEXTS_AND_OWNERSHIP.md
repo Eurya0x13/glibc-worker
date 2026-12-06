@@ -104,6 +104,12 @@ On a Guest attachment with no current module, all addresses must identify
 one managed provider before the bridge can assign registration ownership.
 An unknown or mixed batch is rejected before any VM entry is published.
 
+Each load owns a JNI frame and the provisional admission for its image.
+Reentry from `JNI_OnLoad` can complete a separate load on the same carrier.
+If the outer load fails, rollback closes its own admission and withdraws
+its registrations before releasing the image. The first pending Java
+exception survives any secondary rollback exception.
+
 During a registration batch, Zig owns the scope for the registration
 owner and each independently managed provider. If a provider is already
 retiring, publication stops and the batch returns the acquired scopes in
@@ -113,6 +119,10 @@ The retirement scheduler serializes queue admission and startup of the
 unload daemon. The daemon joins the Host VM for deferred close and detaches
 before the loader returns from shutdown. A failure to start or join it
 quarantines the bridge.
+
+An unload transaction restores the enclosing hook state before unbinding
+VM methods or closing the image. When the hook throws, cleanup keeps the
+first exception alive and restores it before retiring the JNI frame.
 
 ## Validation entrypoints
 
