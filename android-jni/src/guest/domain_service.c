@@ -609,16 +609,16 @@ int main(int argc, char **argv) {
   struct gw_jni_bootstrap *boot =
       (void *)(uintptr_t)strtoull(argv[1], NULL, 16);
   owner_thread = 1;
-  uint64_t supported = GW_DOMAIN_CAP_ADOPTION | GW_DOMAIN_CAP_STOP_QUIESCENT;
 #ifdef GW_JNI_BORROWED_SERVICE
+  const unsigned kind = GW_JNI_SERVICE_BORROWED;
   const uint64_t borrowed =
       GW_DOMAIN_CAP_BORROWED | GW_DOMAIN_CAP_BORROWED_CONCURRENT;
-  supported |= borrowed;
+#elif defined(GW_DOMAIN_NONLOCAL)
+  const unsigned kind = GW_JNI_SERVICE_NATIVE_UNWIND;
+#else
+const unsigned kind = GW_JNI_SERVICE_ADOPTED;
 #endif
-#ifdef GW_DOMAIN_NONLOCAL
-  supported |= GW_DOMAIN_CAP_NATIVE_UNWIND | GW_DOMAIN_CAP_WORKER_ASYNC |
-               GW_DOMAIN_CAP_ADOPTED_ASYNC;
-#endif
+  const uint64_t supported = gw_jni_boot_capabilities(kind);
 
   const struct gw_jni_wire_layout layout = gw_jni_transport_layout();
   const uint8_t identity[32] = {
@@ -660,7 +660,7 @@ int main(int argc, char **argv) {
     goto reject;
   }
 #endif
-  startup_error = full_guest_start(&session->shared, boot->jni_version);
+  startup_error = full_guest_start(session->bridge, boot->jni_version);
   if (startup_error) {
     goto reject;
   }

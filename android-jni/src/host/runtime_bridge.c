@@ -34,12 +34,11 @@ static int start_borrowed(JNIEnv *env, const struct gw_host_runtime_config *c) {
   if (full_host_state() != GW_HOST_NEW || owned_runtime) {
     return EALREADY;
   }
-  if (full_host_start(&session.shared, env, c->bridge) != JNI_OK) {
+  if (full_host_start(&session.bridge, env, c->bridge) != JNI_OK) {
     return EIO;
   }
 
   owned_runtime = 1;
-  session.shared.magic = MAGIC;
   int error = 0;
 #if defined(__ANDROID__) && defined(__aarch64__)
   if (options & GW_HOST_BORROWED_X18) {
@@ -131,12 +130,11 @@ static int start_runtime(JNIEnv *env, const struct gw_host_runtime_config *c) {
 
   /* Claim the bridge before publishing transport settings or installing
    * any Guest routes. An invalid preclaim configuration leaves NEW. */
-  if (full_host_start(&session.shared, env, c->bridge) != JNI_OK) {
+  if (full_host_start(&session.bridge, env, c->bridge) != JNI_OK) {
     return EIO;
   }
   owned_runtime = 1;
 
-  session.shared.magic = MAGIC;
   session.guest_notification = (int)c->guest_notification;
   session.reserved_signals = c->signals->host_reserved;
   session.note_guest = signal_note_guest_thread;

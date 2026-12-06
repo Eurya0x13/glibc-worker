@@ -513,6 +513,7 @@ manifest = {
     "runtime": str(runtime),
     "loader": loader,
     "commands": commands,
+    "capabilities": {"native_unwind": False, "fixture_hooks": True},
     "jre_artifact": profile,
     "jre_build": str(args.jre_build.resolve()) if android else None,
     "sha256": {

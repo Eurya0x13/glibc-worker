@@ -15,9 +15,8 @@
 #define GW_ENTRY_LOCAL_REFERENCES 0
 #endif
 
-struct shared;
 struct gw_host_bridge_config;
-int full_host_start(struct shared *, JNIEnv *,
+int full_host_start(struct full_bridge **, JNIEnv *,
                     const struct gw_host_bridge_config *);
 struct gw_jni_bootstrap;
 int full_host_ready(const struct gw_jni_bootstrap *);

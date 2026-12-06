@@ -112,6 +112,16 @@ The Guest checks it before reading the runtime session. The same fixed
 record carries a ready acknowledgement or the startup error back to the Host.
 Deploy the Host and Guest from the same build.
 
+| Artifact | Execution and diagnostics |
+| --- | --- |
+| Borrowed-carrier SDK | Preserves the Host thread pointer and runs ELF operations on the GNU owner. |
+| Adopted SDK | Switches to GNU TLS. Native unwind is enabled explicitly on both sides with `GW_NATIVE_UNWIND_INTEGRATION=1`. |
+| Standalone conformance build | Uses the adopted service and enables test signal hooks in its Host. |
+
+The SDK manifest records the selected backend, native unwind and fixture
+hooks. The production loader calls a DSO's JNI lifecycle entrypoints. Tests
+verify loader behavior through JNI and their own assertions.
+
 Guest GetVersion returns the negotiated version. GetEnv/AttachCurrentThread reject higher/unknown versions and clear outputs; JNI_OnLoad is checked before commit and rolls back normally on rejection. JRE8 advertises at most JNI1.8; newer hosts at most JNI10. This does not limit Java bytecode versions, but JNI19+ new slots are not provided.
 
 GetModule on pre-JNI9 hosts throws UnsupportedOperationException without reading slot 233. Full ART behavior still needs validation.

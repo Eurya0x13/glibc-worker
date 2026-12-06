@@ -533,6 +533,10 @@ static void scenario(unsigned test) {
                                                   : "before dlclose"));
     return;
   } else if (test == 12) {
+    assert(gw_jni_boot_capabilities(GW_JNI_SERVICE_ADOPTED) == 5);
+    assert(gw_jni_boot_capabilities(GW_JNI_SERVICE_BORROWED) == 101);
+    assert(gw_jni_boot_capabilities(GW_JNI_SERVICE_NATIVE_UNWIND) == 31);
+    assert(!gw_jni_boot_capabilities(0));
     const uint8_t identity[32] = {23};
     const struct gw_jni_wire_layout layout = {
         .architecture = GW_JNI_ARCH_AARCH64,

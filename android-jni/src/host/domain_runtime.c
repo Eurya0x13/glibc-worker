@@ -591,29 +591,30 @@ int domain_owner_start(const char *loader, const char *libraries,
     return lease_error;
   }
 
-  gw_jni_startup = (struct gw_jni_bootstrap){
-      .magic = GW_JNI_BOOTSTRAP_MAGIC,
-      .version = GW_JNI_BOOTSTRAP_VERSION,
-      .size = sizeof gw_jni_startup,
-      .identity =
-          {
-#include "generated/bootstrap-identity.inc"
-          },
-      .layout = gw_jni_transport_layout(),
-      .jni_version = gw_host_jni_version,
-      .required = GW_DOMAIN_CAP_ADOPTION | GW_DOMAIN_CAP_STOP_QUIESCENT,
-      .session_address = (uintptr_t)&session};
-  if (borrowed) {
-    gw_jni_startup.required |=
-        GW_DOMAIN_CAP_BORROWED | GW_DOMAIN_CAP_BORROWED_CONCURRENT;
-  }
+  unsigned kind = borrowed ? GW_JNI_SERVICE_BORROWED : GW_JNI_SERVICE_ADOPTED;
 #ifdef GW_DOMAIN_NONLOCAL
-  gw_jni_startup.required |= GW_DOMAIN_CAP_NATIVE_UNWIND;
-  if (session.guest_notification) {
-    gw_jni_startup.required |= GW_DOMAIN_CAP_WORKER_ASYNC;
-    gw_jni_startup.required |= GW_DOMAIN_CAP_ADOPTED_ASYNC;
+  if (!borrowed) {
+    kind = GW_JNI_SERVICE_NATIVE_UNWIND;
   }
 #endif
+  uint64_t required = gw_jni_boot_capabilities(kind);
+  if (!session.guest_notification) {
+    required &= ~(GW_DOMAIN_CAP_WORKER_ASYNC | GW_DOMAIN_CAP_ADOPTED_ASYNC);
+  }
+
+  gw_jni_startup =
+      (struct gw_jni_bootstrap){.magic = GW_JNI_BOOTSTRAP_MAGIC,
+                                .version = GW_JNI_BOOTSTRAP_VERSION,
+                                .size = sizeof gw_jni_startup,
+                                .identity =
+                                    {
+#include "generated/bootstrap-identity.inc"
+                                    },
+                                .layout = gw_jni_transport_layout(),
+                                .jni_version = gw_host_jni_version,
+                                .required = required,
+                                .session_address = (uintptr_t)&session};
+
   struct gw_bootstrap_image image;
   int error = gw_bootstrap_map_checked(loader, &image);
   if (error) {

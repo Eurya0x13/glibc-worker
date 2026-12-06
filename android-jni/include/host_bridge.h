@@ -1,7 +1,6 @@
 #ifndef GW_HOST_BRIDGE_H
 #define GW_HOST_BRIDGE_H
 #include "loader_backend.h"
-struct shared;
 #define GW_HOST_BRIDGE_CONFIG_V1 1u
 #define GW_HOST_BRIDGE_CONFIG_V2 2u
 

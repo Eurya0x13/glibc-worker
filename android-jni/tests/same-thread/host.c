@@ -155,7 +155,6 @@ int main(int argc, char **argv) {
   char *directory = strdup(module_path);
   REQUIRE(directory && strrchr(directory, '/'));
   *strrchr(directory, '/') = 0;
-  session.shared.magic = MAGIC;
   struct gw_host_bridge_config config = {
       .abi_version = GW_HOST_BRIDGE_CONFIG_V2,
       .struct_size = sizeof config,
@@ -169,7 +168,7 @@ int main(int argc, char **argv) {
   config.flags |= GW_HOST_VM_ADAPTER;
   config.jre_library_path = java_library;
 #endif
-  int started = full_host_start(&session.shared, env, &config);
+  int started = full_host_start(&session.bridge, env, &config);
   int pending = exception(env);
   REQUIRE(started == JNI_OK && !pending);
   struct gw_signal_contract signals;

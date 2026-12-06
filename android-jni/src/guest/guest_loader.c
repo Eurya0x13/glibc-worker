@@ -11,7 +11,6 @@
 #include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#include "protocol.h"
 #include "full_bridge.h"
 #include "native_plan.h"
 #include "typed_native.h"
@@ -118,18 +117,6 @@ static void open_image(struct fb_call *cmd, struct guest_module *module) {
           (unsigned long long)module->id, getpid(), syscall(SYS_gettid),
           map ? map->l_name : path,
           libc.dli_fname ? libc.dli_fname : "UNKNOWN");
-
-  void (*observe)(_Atomic int *) =
-      (void *)dlsym(handle, "conformance_observe_destructor");
-  if (observe) {
-    observe(&G->destructors);
-  }
-  void (*dep)(_Atomic int *, _Atomic int *) =
-      (void *)dlsym(handle, "conformance_observe_dependency");
-  if (dep) {
-    dep(&G->dependency_constructors, &G->dependency_destructors);
-  }
-  atomic_fetch_add(&G->constructors, 1);
 }
 
 static jint call_on_load(const struct guest_module *module) {

@@ -112,7 +112,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
 - [x] **11. Validate the protocol before accessing variable layouts.**
   Use a stable startup record to check Host/Guest artifact identities,
   capacity, and ABI. Report readiness and failure through one channel.
-- [ ] **12. Separate production from fixture capabilities.** Remove
+- [x] **12. Separate production from fixture capabilities.** Remove
   conformance symbol hooks from production loading and fixture state
   from the shared layout. Document and test actual artifacts for the
   borrowed SDK, optional recovery, and fixtures separately.

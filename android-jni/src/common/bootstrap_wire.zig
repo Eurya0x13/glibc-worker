@@ -13,7 +13,7 @@ const Layout = extern struct {
     architecture: u32,
     features: u32,
     session: u32,
-    shared: u32,
+    bridge_offset: u32,
     context: u32,
     exchange: u32,
     bridge: u32,
@@ -44,6 +44,18 @@ const Record = extern struct {
     failure: c_int,
     accepted: u64,
 };
+
+fn capabilities(kind: c_uint) callconv(.c) u64 {
+    const adoption = 1;
+    const stop_quiescent = 4;
+    const base = adoption | stop_quiescent;
+    return switch (kind) {
+        1 => base,
+        2 => base | 32 | 64,
+        3 => base | 2 | 8 | 16,
+        else => 0,
+    };
+}
 
 fn protocolMatches(record: *const Record) bool {
     return record.magic == magic and record.version == version and
@@ -92,6 +104,7 @@ comptime {
     if (@sizeOf(Record) != 160 or @offsetOf(Record, "layout") != 48 or
         @offsetOf(Record, "complete") != 144 or @offsetOf(Record, "accepted") != 152)
         @compileError("fixed JNI startup wire record");
+    @export(&capabilities, .{ .name = "gw_jni_boot_capabilities", .visibility = .hidden });
     @export(&validate, .{ .name = "gw_jni_boot_validate", .visibility = .hidden });
     @export(&publish, .{ .name = "gw_jni_boot_complete", .visibility = .hidden });
     @export(&status, .{ .name = "gw_jni_boot_status", .visibility = .hidden });

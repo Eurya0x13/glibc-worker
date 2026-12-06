@@ -12,7 +12,6 @@
 #include "bootstrap_wire.h"
 #include "host_internal.h"
 #include "jni_vm_adapter.h"
-#include "protocol.h"
 #include "dlopen_backend.h"
 
 static int mode, created, deleted;
@@ -29,7 +28,7 @@ int gw_domain_context_stop(struct host_context *ctx, int exiting) {
 }
 
 static JavaVM target_vm;
-static struct shared startup;
+static struct full_bridge *startup;
 static struct gw_jni_bootstrap boot;
 static const char startup_path[] = "unused";
 static const struct gw_host_bridge_config options = {

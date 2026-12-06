@@ -10,21 +10,23 @@
 #include <stdatomic.h>
 static JavaVM *vm;
 static __thread int tls_value = 17;
-static _Atomic int *destructor_counter;
 static int constructed;
 
 __attribute__((constructor)) static void init(void) {
   constructed = 1;
 }
 
-__attribute__((destructor)) static void fini(void) {
-  if (destructor_counter) {
-    atomic_fetch_add(destructor_counter, 1);
-  }
+/* An ordinary DSO may export these names. Only JNI_OnLoad should be
+   called by the loader during admission. */
+JNIEXPORT void conformance_observe_destructor(void *unused) {
+  (void)unused;
+  abort();
 }
 
-JNIEXPORT void conformance_observe_destructor(_Atomic int *p) {
-  destructor_counter = p;
+JNIEXPORT void conformance_observe_dependency(void *first, void *second) {
+  (void)first;
+  (void)second;
+  abort();
 }
 
 #define C(x)                                                               \

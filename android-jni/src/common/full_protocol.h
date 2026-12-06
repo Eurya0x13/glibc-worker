@@ -89,13 +89,10 @@ struct full_bridge {
   struct fb_pages contexts;
   _Atomic int context_capacity;
   _Atomic unsigned unbound_hits[FB_APIS];
-  _Atomic int loads, unloads, constructors, destructors;
+  _Atomic int loads, unloads;
   _Atomic int max_depth, live_global, live_weak, live_local, live_closures;
-  _Atomic int active_modules, peak_modules, failed_loads,
-      dependency_constructors, dependency_destructors, id_cache_weak;
+  _Atomic int active_modules, peak_modules, failed_loads, id_cache_weak;
   _Atomic int image_opens, image_closes;
-  int suite_rc;
-  char module_path[4096];
 };
 
 /* Inline capacities are initial reservations, not execution limits. Published

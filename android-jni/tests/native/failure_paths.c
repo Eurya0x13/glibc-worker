@@ -9,7 +9,6 @@
 #include <string.h>
 #include "host_internal.h"
 #include "guest_internal.h"
-#include "protocol.h"
 
 static struct full_bridge bridge;
 static struct host_context service_context;
@@ -233,9 +232,8 @@ int main(void) {
   atomic_store(&bridge.running, 1);
   gw_host_jni_version = 0x00010008;
   service_context = (struct host_context){.env = &environment, .id = 0};
-  struct shared startup = {.full_bridge = (uintptr_t)&bridge};
-  CHECK(full_guest_start(&startup, JNI_VERSION_1_4) == EPROTO);
-  CHECK(full_guest_start(&startup, 0x00010008) == 0);
+  CHECK(full_guest_start(&bridge, JNI_VERSION_1_4) == EPROTO);
+  CHECK(full_guest_start(&bridge, 0x00010008) == 0);
   pthread_t worker;
   assert(!pthread_create(&worker, NULL, server, NULL));
   JNIEnv *guest = &fg_env;

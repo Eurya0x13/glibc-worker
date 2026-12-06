@@ -11,7 +11,6 @@
 #include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#include "protocol.h"
 #include "full_bridge.h"
 #include "guest_internal.h"
 #include "jni_capabilities.h"
@@ -263,13 +262,13 @@ void fg_pump(void) {
   }
 }
 
-int full_guest_start(struct shared *s, int version) {
+int full_guest_start(struct full_bridge *bridge, int version) {
   if (version < JNI_VERSION_1_6 ||
-      !gw_jni_accepts(GW_JNI_MAX_VERSION, version) || !s->full_bridge) {
+      !gw_jni_accepts(GW_JNI_MAX_VERSION, version) || !bridge) {
     return EPROTO;
   }
 
-  G = (struct full_bridge *)s->full_bridge;
+  G = bridge;
   guest_jni_version = version;
 
 #if GW_RPC_PROFILE

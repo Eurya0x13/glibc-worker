@@ -7,7 +7,6 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#include "protocol.h"
 #include "host_internal.h"
 #include "dlopen_backend.h"
 #include "jni_vm_adapter.h"
@@ -643,7 +642,7 @@ void full_host_poll(void) {
    BridgeTypes, configure the loader transports and image policy, install
    the legacy adapter when requested, and start the controller. The Guest
    handshake must still pass full_host_ready before any load is allowed. */
-static int start_bridge(struct shared *s, JNIEnv *env,
+static int start_bridge(struct full_bridge **bridge, JNIEnv *env,
                         const struct gw_host_bridge_config *options) {
   const char *dir = options->native_directory;
   use_vm_adapter = (options->flags & GW_HOST_VM_ADAPTER) != 0;
@@ -657,7 +656,7 @@ static int start_bridge(struct shared *s, JNIEnv *env,
     fh_throw(env, FB_FAILURE_MEMORY, "Cannot map JNI bridge shared state");
     return JNI_ERR;
   }
-  s->full_bridge = (uintptr_t)gw_host_bridge;
+  *bridge = gw_host_bridge;
   gw_host_jni_version = gw_jni_negotiate((*env)->GetVersion(env));
   if (gw_host_jni_version < JNI_VERSION_1_6) {
     return JNI_ERR;
@@ -759,9 +758,9 @@ fail:
 /* Claim the process once, before publishing any bridge state. Validation and
    missing-adapter errors leave NEW; failures after the claim retain resources
    and require process disposal rather than a partially initialized shutdown. */
-int full_host_start(struct shared *s, JNIEnv *env,
+int full_host_start(struct full_bridge **bridge, JNIEnv *env,
                     const struct gw_host_bridge_config *options) {
-  if (!s || !env || !options ||
+  if (!bridge || !env || !options ||
       (options->abi_version != GW_HOST_BRIDGE_CONFIG_V1 &&
        options->abi_version != GW_HOST_BRIDGE_CONFIG_V2) ||
       options->struct_size < GW_HOST_BRIDGE_CONFIG_V1_SIZE ||
@@ -786,7 +785,7 @@ int full_host_start(struct shared *s, JNIEnv *env,
     return JNI_ERR;
   }
   lifecycle_owner = pthread_self();
-  int result = start_bridge(s, env, options);
+  int result = start_bridge(bridge, env, options);
   if (result != JNI_OK) {
     gw_dlopen_quarantine();
   } else {

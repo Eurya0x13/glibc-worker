@@ -266,11 +266,8 @@ static int close_library(JNIEnv *env, uint64_t id,
 
   int rc = base_api()->close(env, id, error);
   if (rc == GW_OK) {
-    printf(
-        "LOAD_PROXY operation=unload target=glibc handle=%llx unloads=%d "
-        "destructors=%d\n",
-        (unsigned long long)id, atomic_load(&config.counters->unloads),
-        atomic_load(&config.counters->destructors));
+    printf("LOAD_PROXY operation=unload target=glibc handle=%llx unloads=%d\n",
+           (unsigned long long)id, atomic_load(&config.counters->unloads));
   }
   return rc;
 }

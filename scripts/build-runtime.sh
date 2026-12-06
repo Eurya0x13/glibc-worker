@@ -57,6 +57,16 @@ case "$module" in
     ;;
 esac
 
+native_unwind=${GW_NATIVE_UNWIND_INTEGRATION:-0}
+if [[ $native_unwind != 0 && $native_unwind != 1 ]]; then
+  echo 'GW_NATIVE_UNWIND_INTEGRATION must be 0 or 1' >&2
+  exit 2
+fi
+if ((level >= 2 && native_unwind)) && [[ -n ${GW_BORROWED_PROVIDER:-} ]]; then
+  echo 'Native unwind requires the adopted service rather than a borrowed provider' >&2
+  exit 2
+fi
+
 owner=$module
 [[ $owner == all ]] && owner=jvm-jni
 out=${GW_RUNTIME_OUT:-"$PWD/$owner/build/$GW_ABI/compat"}
@@ -106,6 +116,7 @@ fi
 if ((level >= 2)); then
   android-jni/scripts/prepare-build.sh "$ndk" "$ccndk"
   build_project android-jni \
+    -DGW_NATIVE_UNWIND_INTEGRATION="$native_unwind" \
     -DGW_BINDING_BACKEND="$binding_backend" \
     -DGW_JNI_INCLUDE_DIR="$PWD/android-jni/build/jni-include" \
     -DGW_FFI_INCLUDE_DIR="$PWD/core/build/ffi-android/$GW_ABI/include" \

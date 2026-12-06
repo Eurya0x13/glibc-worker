@@ -3,7 +3,6 @@
  * Public callers configure the runtime through runtime_bridge.h. */
 #include "domain.h"
 #include "signal-execution.h"
-#include "protocol.h"
 #include "full_bridge.h"
 #include "borrowed_carrier.h"
 #include "bootstrap_wire.h"
@@ -99,7 +98,7 @@ struct jni_domain_signal {
 };
 
 struct jni_domain_session {
-  struct shared shared;
+  struct full_bridge *bridge;
 
   union {
     struct jni_domain_context *context;
@@ -162,7 +161,7 @@ static inline struct gw_jni_wire_layout gw_jni_transport_layout(void) {
       .architecture = architecture,
       .features = features,
       .session = sizeof(struct jni_domain_session),
-      .shared = sizeof(struct shared),
+      .bridge_offset = offsetof(struct jni_domain_session, bridge),
       .context = sizeof(struct jni_domain_context),
       .exchange = sizeof(struct exchange),
       .bridge = sizeof(struct full_bridge),

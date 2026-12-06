@@ -12,12 +12,19 @@
 #define GW_JNI_BOOT_WAKE_FILTER 2u
 #define GW_JNI_BOOT_NATIVE_UNWIND 4u
 
+enum gw_jni_service_kind {
+  GW_JNI_SERVICE_ADOPTED = 1,
+  GW_JNI_SERVICE_BORROWED,
+  GW_JNI_SERVICE_NATIVE_UNWIND
+};
+
 /* Keep this record independent of the session, JNI and libc types. The ELF
    note rejects a different protocol before the service receives this address.
  */
 struct gw_jni_wire_layout {
   uint32_t architecture, features;
-  uint32_t session, shared, context, exchange, bridge, carrier, rpc, call;
+  uint32_t session, bridge_offset, context, exchange, bridge, carrier, rpc,
+      call;
   uint32_t contexts, frames, modules, page_items;
   uint32_t siginfo, ucontext, sigmask, mcontext;
 };
@@ -42,6 +49,7 @@ _Static_assert(sizeof(struct gw_jni_bootstrap) == 160 &&
                "fixed JNI startup wire record");
 
 #pragma GCC visibility push(hidden)
+uint64_t gw_jni_boot_capabilities(unsigned);
 int gw_jni_boot_validate(const struct gw_jni_bootstrap *,
                          const struct gw_jni_wire_layout *,
                          const uint8_t (*)[32], uint64_t);

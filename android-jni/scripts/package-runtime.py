@@ -221,6 +221,11 @@ def package(
             "default_backend": "borrowed-carrier"
             if borrowed
             else "same-thread",
+            "capabilities": {
+                "native_unwind": os.environ.get("GW_NATIVE_UNWIND_INTEGRATION")
+                == "1",
+                "fixture_hooks": False,
+            },
             "runtime": base,
             "sha256": sha256,
             "glibc_aliases": aliases,
