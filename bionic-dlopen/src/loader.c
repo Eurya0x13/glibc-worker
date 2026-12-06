@@ -45,6 +45,7 @@ static enum backend_state state;
 /* Open transactions and synchronous close probes can use config even with
    an empty module table. The lock protects their admission against stop. */
 static unsigned inflight_operations;
+static unsigned retire_cursor;
 static _Atomic int quarantined;
 /* Handle of the most recent committed open; 0 until the first success. */
 static uint64_t last_handle;
@@ -388,6 +389,7 @@ int gw_dlopen_stop(struct gw_loader_error *error) {
   }
 
   state = STOPPED;
+  pthread_cond_broadcast(&quiescent);
   pthread_mutex_unlock(&lock);
   printf("LOADER_BACKEND stopped=1\n");
   return GW_OK;
@@ -702,6 +704,7 @@ int gw_dlopen_defer_close(uint64_t id, struct gw_loader_error *error) {
   stop_admission(m, 1);
   m->state = GW_MODULE_CLOSING;
   m->deferred_close = CLOSE_QUEUED;
+  pthread_cond_broadcast(&quiescent);
   pthread_mutex_unlock(&lock);
   return GW_OK;
 }
@@ -721,6 +724,31 @@ int gw_dlopen_finish_close(void *context, uint64_t id,
 
   m->deferred_close = CLOSE_EXECUTING;
   int rc = drain_close(context, m, 1, error);
+  pthread_mutex_unlock(&lock);
+  return rc;
+}
+
+int gw_dlopen_wait_close(void *context, struct gw_loader_error *error) {
+  clear_error(error);
+  pthread_mutex_lock(&lock);
+  while (!quarantined && state == READY) {
+    for (unsigned n = 0; n < FB_MODULES; n++) {
+      unsigned index = (retire_cursor + n) % FB_MODULES;
+      struct module *m = &modules[index];
+      if (m->deferred_close == CLOSE_QUEUED && !module_borrows(m)) {
+        retire_cursor = (index + 1) % FB_MODULES;
+        m->deferred_close = CLOSE_EXECUTING;
+        int rc = drain_close(context, m, 1, error);
+        pthread_mutex_unlock(&lock);
+        return rc;
+      }
+    }
+    pthread_cond_wait(&quiescent, &lock);
+  }
+  int rc = quarantined        ? quarantine_error(error)
+           : state == STOPPED ? GW_PASS
+                              : gw_dlopen_fail(error, GW_E_NOT_READY,
+                                               "Guest loader is not ready");
   pthread_mutex_unlock(&lock);
   return rc;
 }

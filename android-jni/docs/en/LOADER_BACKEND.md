@@ -67,6 +67,15 @@ The first failed stage stops cleanup and gives the caller a quarantine
 diagnostic. Deferred close reports the same result to the retirement
 executor. A successful enqueue acknowledges scheduling.
 
+The retirement worker takes any module whose borrows have drained. An
+earlier queued module can remain pinned while a ready one is closed.
+The GNU owner still serializes ELF mutation and the resulting TLS
+publication. It snapshots the TLS module list once and reuses the list
+across the carrier leases. A previously prepared lease needs no update
+when the GNU DTV generation is unchanged. Changed generations are prepared
+before reopening admission. The writer still excludes foreign carrier
+execution while the owner can replace a DTV or free stale TLS blocks.
+
 During `JNI_OnLoad`, the initialization thread can synchronously call a
 registered method from that image. Other threads can enter after commit.
 On rejection, the loader revokes initialization admission and checks for

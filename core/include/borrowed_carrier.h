@@ -36,6 +36,14 @@ struct gw_borrowed_carrier {
   int *(*errno_slot)(void);
 };
 
+/* Temporary GNU-owner snapshot of the TLS modules in one loader epoch. */
+struct gw_borrowed_tls_snapshot {
+  size_t *ids;
+  size_t count, capacity;
+  int (*prepare)(uintptr_t, size_t);
+  int (*check)(uintptr_t, size_t);
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -57,6 +65,14 @@ int gw_borrowed_carrier_admit(struct gw_borrowed_carrier *, uintptr_t physical,
  * must exclude Guest execution on the carrier for the same interval. */
 int gw_borrowed_carrier_refresh(const struct gw_borrowed_carrier *,
                                 uintptr_t physical);
+/* Hold the same loader exclusion from collection through every application.
+   Pass initialized only after a complete previous publication for the
+   same lease. The GNU epoch check can then skip a redundant update. */
+int gw_borrowed_tls_collect(struct gw_borrowed_tls_snapshot *);
+int gw_borrowed_tls_apply(const struct gw_borrowed_tls_snapshot *,
+                          const struct gw_borrowed_carrier *,
+                          uintptr_t physical, int initialized);
+void gw_borrowed_tls_dispose(struct gw_borrowed_tls_snapshot *);
 
 /* Run destructors and withdraw the logical TP on its live Host thread. First
  * drain JNI calls, retire signal dispatch and withdraw JNI registrations. Busy

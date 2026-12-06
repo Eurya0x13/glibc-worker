@@ -91,6 +91,10 @@ int gw_dlopen_stop(struct gw_loader_error *);
  * failed deferred teardown quarantines the backend and retains the handle. */
 int gw_dlopen_defer_close(uint64_t, struct gw_loader_error *);
 int gw_dlopen_finish_close(void *, uint64_t, struct gw_loader_error *);
+/* Waits for any queued close whose borrows have drained. Exactly one
+   executor claims the image. GW_OK completed a close, GW_PASS means the
+   loader stopped, and GW_ERROR reports terminal quarantine. */
+int gw_dlopen_wait_close(void *, struct gw_loader_error *);
 /* Irreversible fail-closed state for unsafe teardown/rollback. Retains all
    module/config pointers until process disposal; refuses further Guest
    opens, borrows, symbol lookups, closes and stop. Does not terminate the

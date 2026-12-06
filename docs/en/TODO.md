@@ -73,7 +73,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
   the actual ELF provider's generation and lifetime guarantee. Define
   which providers live through `DT_NEEDED` and which are managed
   separately.
-- [ ] **5. Narrow load and unload coordination.** Separate module
+- [x] **5. Narrow load and unload coordination.** Separate module
   retirement, owner management, and TLS publication. Allow retirement
   to make progress, avoid FIFO head-of-line blocking, and reduce repeated
   enumeration and refresh across carriers. Verify that old DTVs remain

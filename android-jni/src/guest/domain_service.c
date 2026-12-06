@@ -40,15 +40,19 @@ static _Atomic(struct fb_call *) elf_request;
 static _Atomic int elf_done;
 static int elf_uncertain;
 
-static int refresh_carriers(void) {
-  for (struct jni_domain_context *c = borrowed_contexts; c;
-       c = c->borrowed_next) {
-    int error = gw_borrowed_carrier_refresh(&c->borrowed, c->exchange.guest.tp);
-    if (error) {
-      return error;
-    }
+static int publish_carrier_tls(void) {
+  if (!borrowed_contexts) {
+    return 0;
   }
-  return 0;
+
+  struct gw_borrowed_tls_snapshot tls = {0};
+  int error = gw_borrowed_tls_collect(&tls);
+  for (struct jni_domain_context *c = borrowed_contexts; !error && c;
+       c = c->borrowed_next) {
+    error = gw_borrowed_tls_apply(&tls, &c->borrowed, c->exchange.guest.tp, 1);
+  }
+  gw_borrowed_tls_dispose(&tls);
+  return error;
 }
 
 static void run_elf_operation(struct fb_call *cmd) {
@@ -56,7 +60,7 @@ static void run_elf_operation(struct fb_call *cmd) {
     fg_elf_operation(cmd);
     if (cmd->op == FB_LOAD || cmd->op == FB_UNLOAD ||
         cmd->op == FB_ABORT_LOAD) {
-      elf_uncertain = refresh_carriers();
+      elf_uncertain = publish_carrier_tls();
     }
   }
   if (elf_uncertain) {

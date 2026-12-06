@@ -244,6 +244,24 @@ static void stop_during_close_probe(const char *path) {
   CHECK(!pthread_barrier_destroy(&probe.resume));
 }
 
+static void retire_ready_first(const char *held_path, const char *ready_path) {
+  struct gw_dlopen_library held, ready;
+  struct gw_loader_error error;
+  CHECK(api->open(NULL, held_path, GW_OPEN_GUEST, &held, &error) == GW_OK);
+  CHECK(api->open(NULL, ready_path, GW_OPEN_GUEST, &ready, &error) == GW_OK);
+  CHECK(gw_dlopen_enter(held.handle));
+  CHECK(gw_dlopen_defer_close(held.handle, &error) == GW_OK);
+  CHECK(gw_dlopen_defer_close(ready.handle, &error) == GW_OK);
+
+  CHECK(gw_dlopen_wait_close(NULL, &error) == GW_OK);
+  CHECK(api->module_state(held.handle) == GW_MODULE_CLOSING);
+  CHECK(api->module_state(ready.handle) == GW_MODULE_STALE);
+
+  gw_dlopen_leave(held.handle);
+  CHECK(gw_dlopen_wait_close(NULL, &error) == GW_OK);
+  CHECK(api->module_state(held.handle) == GW_MODULE_STALE);
+}
+
 int main(void) {
   api = gw_dlopen_query(GW_DLOPEN_ABI_V1, sizeof *api);
   CHECK(api);
@@ -298,16 +316,20 @@ int main(void) {
 
   stop_during_close_probe(paths[2]);
   CHECK(closes == 4);
+  retire_ready_first(paths[0], paths[1]);
+  CHECK(closes == 6);
 
   for (unsigned i = 0; i < 3; i++) {
     CHECK(!unlink(paths[i]));
   }
   CHECK(!rmdir(directory));
   CHECK(gw_dlopen_stop(&error) == GW_OK);
+  CHECK(gw_dlopen_wait_close(NULL, &error) == GW_PASS);
 
   printf(
       "{\"result\":\"PASS\",\"checks\":%u,\"cycle_sizes\":[2,3],"
       "\"pin_wait_refused\":true,\"probe_rechecked\":true,"
-      "\"idle_close_allowed\":true,\"stop_checks_probes\":true}\n",
+      "\"idle_close_allowed\":true,\"stop_checks_probes\":true,"
+      "\"retirement_skips_borrowed\":true}\n",
       checks);
 }

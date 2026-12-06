@@ -13,13 +13,9 @@ static struct gw_loader_config config;
 #ifdef GW_DOMAIN_JNI
 static struct {
   pthread_mutex_t lock;
-  pthread_cond_t ready;
   pthread_t thread;
-  uint64_t queue[FB_MODULES];
-  unsigned next, count;
   int started, stop;
-} retirement = {.lock = PTHREAD_MUTEX_INITIALIZER,
-                .ready = PTHREAD_COND_INITIALIZER};
+} retirement = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
 static _Thread_local int retirement_thread;
 
@@ -40,21 +36,12 @@ static void *retire_images(void *unused) {
   }
 
   for (;;) {
-    pthread_mutex_lock(&retirement.lock);
-    while (!retirement.count && !retirement.stop) {
-      pthread_cond_wait(&retirement.ready, &retirement.lock);
-    }
-    if (!retirement.count) {
-      pthread_mutex_unlock(&retirement.lock);
+    struct gw_loader_error error = {0};
+    int rc = gw_dlopen_wait_close(env, &error);
+    if (rc == GW_PASS) {
       break;
     }
-    uint64_t id = retirement.queue[retirement.next];
-    retirement.next = (retirement.next + 1) % FB_MODULES;
-    retirement.count--;
-    pthread_mutex_unlock(&retirement.lock);
-
-    struct gw_loader_error error = {0};
-    if (gw_dlopen_finish_close(env, id, &error) != GW_OK) {
+    if (rc != GW_OK) {
       fprintf(stderr, "Deferred Guest unload failed: %s\n", error.message);
       gw_dlopen_quarantine();
       break;
@@ -87,17 +74,13 @@ static int enqueue_retirement(uint64_t id, struct gw_loader_error *error) {
     retirement.started =
         pthread_create(&retirement.thread, NULL, retire_images, NULL) == 0;
   }
-  if (!retirement.started || retirement.count == FB_MODULES) {
+  if (!retirement.started) {
     pthread_mutex_unlock(&retirement.lock);
     gw_dlopen_quarantine();
     return gw_loader_fail(error, GW_E_QUARANTINED,
                           "Cannot schedule Guest unload; discard process");
   }
 
-  unsigned tail = (retirement.next + retirement.count) % FB_MODULES;
-  retirement.queue[tail] = id;
-  retirement.count++;
-  pthread_cond_signal(&retirement.ready);
   pthread_mutex_unlock(&retirement.lock);
   return GW_OK;
 }
@@ -106,7 +89,6 @@ static int stop_retirement(void) {
   pthread_mutex_lock(&retirement.lock);
   retirement.stop = 1;
   int started = retirement.started;
-  pthread_cond_signal(&retirement.ready);
   pthread_mutex_unlock(&retirement.lock);
 
   return started ? pthread_join(retirement.thread, NULL) : 0;

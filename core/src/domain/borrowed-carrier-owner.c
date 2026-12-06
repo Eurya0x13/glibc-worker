@@ -105,11 +105,6 @@ int gw_borrowed_carrier_release(struct gw_borrowed_carrier *carrier) {
   return 0;
 }
 
-struct tls_ids {
-  size_t *ids;
-  size_t count, capacity;
-};
-
 static int collect_tls_id(struct dl_phdr_info *info, size_t size,
                           void *opaque) {
   (void)size;
@@ -117,7 +112,7 @@ static int collect_tls_id(struct dl_phdr_info *info, size_t size,
     return 0;
   }
 
-  struct tls_ids *set = opaque;
+  struct gw_borrowed_tls_snapshot *set = opaque;
   if (set->count == set->capacity) {
     if (set->capacity > SIZE_MAX / 2 / sizeof *set->ids) {
       return ENOMEM;
@@ -134,25 +129,53 @@ static int collect_tls_id(struct dl_phdr_info *info, size_t size,
   return 0;
 }
 
-int gw_borrowed_carrier_refresh(const struct gw_borrowed_carrier *carrier,
-                                uintptr_t physical) {
+int gw_borrowed_tls_collect(struct gw_borrowed_tls_snapshot *set) {
+  set->count = 0;
+  set->prepare = dlsym(RTLD_DEFAULT, "__gw_trial_tls_prepare");
+  set->check = dlsym(RTLD_DEFAULT, "__gw_trial_tls_check");
+  if (!set->prepare) {
+    return ENOSYS;
+  }
+
+  /* The iterator holds the loader map lock. Snapshot once before acquiring
+     any of the separate TLS locks in the per-carrier update. */
+  return dl_iterate_phdr(collect_tls_id, set);
+}
+
+int gw_borrowed_tls_apply(const struct gw_borrowed_tls_snapshot *set,
+                          const struct gw_borrowed_carrier *carrier,
+                          uintptr_t physical, int initialized) {
   if (!carrier || !carrier->token || !carrier->ticket || !physical) {
     return EINVAL;
   }
 
-  int (*prepare)(uintptr_t, size_t) =
-      dlsym(RTLD_DEFAULT, "__gw_trial_tls_prepare");
-  if (!prepare) {
-    return ENOSYS;
+  /* The probe compares this lease's DTV generation with the GNU loader's
+     live generation. An initialized lease already has every slot in the
+     unchanged generation prepared. Never use this shortcut for a new lease. */
+  if (initialized && set->count && set->check &&
+      !set->check(physical, set->ids[0])) {
+    return 0;
   }
 
-  /* dl_iterate_phdr holds the loader's map lock. Prepare blocks after
-   * returning from the iterator so the TLS lock is acquired separately. */
-  struct tls_ids modules = {0};
-  int error = dl_iterate_phdr(collect_tls_id, &modules);
-  for (size_t i = 0; !error && i < modules.count; ++i) {
-    error = prepare(physical, modules.ids[i]);
+  int error = 0;
+  for (size_t i = 0; !error && i < set->count; i++) {
+    error = set->prepare(physical, set->ids[i]);
   }
-  free(modules.ids);
+  return error;
+}
+
+void gw_borrowed_tls_dispose(struct gw_borrowed_tls_snapshot *set) {
+  free(set->ids);
+  *set = (struct gw_borrowed_tls_snapshot){0};
+}
+
+int gw_borrowed_carrier_refresh(const struct gw_borrowed_carrier *carrier,
+                                uintptr_t physical) {
+  struct gw_borrowed_tls_snapshot set = {0};
+  int error = gw_borrowed_tls_collect(&set);
+  if (!error) {
+    error = gw_borrowed_tls_apply(&set, carrier, physical, 0);
+  }
+  gw_borrowed_tls_dispose(&set);
   return error;
 }
