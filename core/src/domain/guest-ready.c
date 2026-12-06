@@ -4,6 +4,7 @@
 #include "guest-fd-lease.h"
 #include "guest-fd-state.h"
 #include "guest-signalfd.h"
+#include "guest_ready_plan.h"
 #include "nonlocal-mask.h"
 #include "signal-user-copy.h"
 #include <errno.h>
@@ -30,18 +31,6 @@ struct descriptor_wait {
   struct gw_signal_poll_sample sample;
   uint64_t physical, kernel;
   int wake_fd, active, interrupted;
-};
-
-struct fd_sets {
-  fd_set *user[3];
-  unsigned long *result[3];
-  size_t words, descriptors;
-};
-
-struct poll_table {
-  struct pollfd *user, *kernel;
-  size_t count;
-  struct fd_sets sets;
 };
 
 static int finish(int status, int saved) {
@@ -259,10 +248,11 @@ static void reap(void) {
   gw_guest_epoll_reap();
 }
 
-static int poll_plan(struct poll_table *table, struct descriptor_wait *wait) {
+static int poll_plan(struct gw_ready_table *table,
+                     struct descriptor_wait *wait) {
   int managed = 0;
   for (size_t i = 0; i < table->count; ++i) {
-    struct pollfd *user = &table->user[i];
+    struct pollfd *user = &table->requested[i];
     struct pollfd *kernel = &table->kernel[i];
     *kernel = *user;
     user->revents = 0;
@@ -285,96 +275,21 @@ static int poll_plan(struct poll_table *table, struct descriptor_wait *wait) {
   return managed;
 }
 
-static int select_result(struct poll_table *table) {
-  /* Linux select counts ready bits across the three sets, including multiple
-   * sets for the same descriptor, and treats any invalid descriptor as EBADF.
-   * https://github.com/torvalds/linux/blob/v6.12/fs/select.c
-   */
-  static const short visible[] = {
-      POLLIN | POLLRDNORM | POLLRDBAND | POLLHUP | POLLERR,
-      POLLOUT | POLLWRNORM | POLLWRBAND | POLLERR, POLLPRI};
-  int ready = 0;
-  for (size_t j = 0; j < 3; ++j) {
-    if (table->sets.result[j]) {
-      memset(table->sets.result[j], 0,
-             table->sets.words * sizeof(unsigned long));
-    }
+static void *reserve_plan(struct gw_guest_fd_lease *lease, size_t size,
+                          int *error) {
+  void *memory = gw_guest_fd_lease_reserve(lease, size);
+  if (!memory) {
+    *error = errno;
   }
-
-  for (size_t i = 0; i < table->count; ++i) {
-    struct pollfd *user = &table->user[i];
-    if (user->revents & POLLNVAL) {
-      return -EBADF;
-    }
-    for (size_t j = 0; j < 3; ++j) {
-      static const short requested[] = {POLLIN, POLLOUT, POLLPRI};
-      if ((user->events & requested[j]) && (user->revents & visible[j])) {
-        table->sets.result[j][user->fd / WORD_BITS] |=
-            1UL << (user->fd % WORD_BITS);
-        ++ready;
-      }
-    }
-  }
-  return ready;
+  return memory;
 }
 
-static int scan(struct poll_table *table, int select) {
-  int status = kernel_poll(table->kernel, table->count);
-  if (status < 0) {
-    return status;
-  }
-
-  int ready = 0;
-  for (size_t i = 0; i < table->count; ++i) {
-    table->user[i].revents |= table->kernel[i].revents;
-    ready += table->user[i].revents != 0;
-  }
-  return select ? select_result(table) : ready;
-}
-
-static int copy_sets(const struct fd_sets *sets) {
-  for (size_t j = 0; j < 3; ++j) {
-    if (sets->user[j]) {
-      int error = gw_signal_user_copy_out(sets->user[j], sets->result[j],
-                                          sets->words * sizeof(unsigned long));
-      if (error) {
-        return -error;
-      }
-    }
-  }
-  return 0;
-}
-
-static int copy_poll(struct pollfd *user, const struct poll_table *table) {
-  for (size_t i = 0; i < table->count; ++i) {
-    void *output =
-        (void *)((uintptr_t)&user[i] + offsetof(struct pollfd, revents));
-    int error = gw_signal_user_copy_out(output, &table->user[i].revents,
-                                        sizeof user[i].revents);
-    if (error) {
-      return -error;
-    }
-  }
-  return 0;
-}
-
-static size_t probes(const struct poll_table *table, struct pollfd *out,
-                     size_t capacity) {
-  size_t total = 0;
-  for (size_t i = 0; i < table->count; ++i) {
-    if (!(table->user[i].events & (POLLIN | POLLRDNORM))) {
-      continue;
-    }
-    size_t count = gw_guest_epoll_probes(
-        table->user[i].fd, total < capacity ? out + total : NULL,
-        total < capacity ? capacity - total : 0);
-    if (count > SIZE_MAX - total) {
-      return SIZE_MAX;
-    }
-    total += count;
-  }
-  return total;
-}
+static const struct gw_ready_plan_ops plan_ops = {
+    .reserve = reserve_plan,
+    .copy_in = gw_signal_user_copy_in,
+    .copy_out = gw_signal_user_copy_out,
+    .epoll_probes = gw_guest_epoll_probes,
+};
 
 /* Linux ignores nfds above the current fdtable allocation, even when the
  * caller allocated an fd_set larger than the public FD_SETSIZE.
@@ -412,101 +327,19 @@ static size_t select_descriptors(int requested) {
                                                       : (size_t)requested;
 }
 
-static int import_sets(struct poll_table *table) {
-  struct fd_sets *sets = &table->sets;
-  size_t length = sets->words * sizeof(unsigned long);
-  for (size_t j = 0; j < 3; ++j) {
-    if (sets->user[j]) {
-      int error =
-          gw_signal_user_copy_in(sets->result[j], sets->user[j], length);
-      if (error) {
-        return -error;
-      }
-    }
-  }
-
-  static const short events[] = {POLLIN | POLLRDNORM | POLLRDBAND,
-                                 POLLOUT | POLLWRNORM | POLLWRBAND, POLLPRI};
-  for (size_t word = 0; word < sets->words; ++word) {
-    unsigned long bits[3];
-    for (size_t j = 0; j < 3; ++j) {
-      bits[j] = sets->result[j] ? sets->result[j][word] : 0;
-    }
-    unsigned long present = bits[0] | bits[1] | bits[2];
-    while (present) {
-      int number = __builtin_ctzl(present);
-      unsigned long bit = 1UL << number;
-      size_t fd = word * WORD_BITS + number;
-      if (fd >= sets->descriptors) {
-        break;
-      }
-
-      short interest = 0;
-      for (size_t j = 0; j < 3; ++j) {
-        if (bits[j] & bit) {
-          interest |= events[j];
-        }
-      }
-      table->user[table->count++] =
-          (struct pollfd){.fd = (int)fd, .events = interest};
-      present &= ~bit;
-    }
-  }
-  return 0;
-}
-
-static int table_size(size_t count, size_t sets, size_t extra, size_t *out) {
-  if (sets > SIZE_MAX / (3 * sizeof(unsigned long)) ||
-      extra > SIZE_MAX / sizeof(struct pollfd) - 1 ||
-      count > (SIZE_MAX / sizeof(struct pollfd) - 1 - extra) / 2) {
-    return -ENOMEM;
-  }
-  size_t poll_bytes = (count * 2 + 1 + extra) * sizeof(struct pollfd);
-  size_t set_bytes = sets * 3 * sizeof(unsigned long);
-  if (set_bytes > SIZE_MAX - poll_bytes) {
-    return -ENOMEM;
-  }
-  *out = set_bytes + poll_bytes;
-  return 0;
-}
-
-static int prepare_table(struct descriptor_wait *wait, struct poll_table *table,
-                         struct pollfd *user, size_t capacity, size_t extra) {
-  size_t bytes;
-  int status = table_size(capacity, table->sets.words, extra, &bytes);
-  if (status) {
-    return status;
-  }
-  int imported = table->user != NULL;
-  unsigned long *storage = gw_guest_fd_lease_reserve(wait->lease, bytes);
-  if (!storage) {
-    return -errno;
-  }
-
-  for (size_t j = 0; j < 3; ++j) {
-    table->sets.result[j] = table->sets.user[j] ? storage : NULL;
-    storage += table->sets.words;
-  }
-  table->user = (struct pollfd *)storage;
-  table->kernel = table->user + capacity;
-  if (!imported) {
-    table->count = 0;
-    if (!user) {
-      return import_sets(table);
-    }
-    table->count = capacity;
-    return -gw_signal_user_copy_in(table->user, user, capacity * sizeof *user);
-  }
-  return 0;
-}
-
 static int wait_table(struct descriptor_wait *wait, struct pollfd *user,
-                      size_t capacity, struct fd_sets sets, int *handled) {
+                      size_t capacity, struct gw_ready_sets sets,
+                      int *handled) {
   int select = !user;
-  struct poll_table table = {.sets = sets};
+  struct gw_ready_table table = {.sets = sets};
   int result =
       gw_guest_fd_lease_open(&wait->lease, wait->target, -1, (uintptr_t)wait);
-  if (result < 0 || (result = prepare_table(wait, &table, user, capacity, 0))) {
+  if (result < 0) {
+    return result;
+  }
+  result =
+      gw_ready_table_prepare(&table, wait->lease, user, capacity, 0, &plan_ops);
+  if (result) {
     return result;
   }
 
@@ -529,7 +362,10 @@ static int wait_table(struct descriptor_wait *wait, struct pollfd *user,
      * writer across registration orders ctl/mask/close with both scans. */
     if (!(result = sample(wait, time_left != 0))) {
       poll_plan(&table, wait);
-      result = scan(&table, select);
+      result = kernel_poll(table.kernel, table.count);
+      if (result >= 0) {
+        result = gw_ready_table_result(&table, select);
+      }
     }
     if (result || !time_left || wait->interrupted) {
       gw_guest_fds_unlock();
@@ -537,7 +373,7 @@ static int wait_table(struct descriptor_wait *wait, struct pollfd *user,
         return -EINTR;
       }
       if (result >= 0) {
-        int status = select ? copy_sets(&table.sets) : copy_poll(user, &table);
+        int status = gw_ready_table_copy(&table, user, &plan_ops);
         if (status) {
           return status;
         }
@@ -545,26 +381,22 @@ static int wait_table(struct descriptor_wait *wait, struct pollfd *user,
       return result;
     }
 
-    size_t extra = probes(&table, NULL, 0);
+    size_t extra = gw_ready_table_probe_count(&table, &plan_ops);
     if (extra) {
-      result = prepare_table(wait, &table, user, capacity, extra);
+      result = gw_ready_table_prepare(&table, wait->lease, user, capacity,
+                                      extra, &plan_ops);
       if (result) {
         gw_guest_fds_unlock();
         return result;
       }
     }
-    size_t count = 0;
-    for (size_t i = 0; i < table.count; ++i) {
-      if (table.kernel[i].fd >= 0) {
-        table.kernel[count++] = table.kernel[i];
-      }
-    }
-    if (extra) {
-      count += probes(&table, table.kernel + count, extra);
-    }
-    table.kernel[count++] =
-        (struct pollfd){.fd = wait->wake_fd, .events = POLLIN};
+    size_t count;
+    result = gw_ready_table_wait_set(&table, extra, wait->wake_fd, &count,
+                                     &plan_ops);
     gw_guest_fds_unlock();
+    if (result) {
+      return result;
+    }
 
     result = sleep_until_change(wait, table.kernel, count);
     if (result) {
@@ -594,7 +426,7 @@ int gw_guest_poll(struct gw_signal_target *target, struct pollfd *fds,
       __attribute__((cleanup(end))) = {.target = target, .poll = poll};
   int status = begin(&wait, timeout, mask, policy);
   if (!status) {
-    status = wait_table(&wait, fds, count, (struct fd_sets){0}, handled);
+    status = wait_table(&wait, fds, count, (struct gw_ready_sets){0}, handled);
     if (remainder && *handled && timeout) {
       remaining(&wait.clock, remainder);
     }
@@ -622,9 +454,9 @@ int gw_guest_select(struct gw_signal_target *target, int nfds, fd_set *read,
   int status = begin(&wait, timeout, mask, policy);
   if (!status) {
     size_t number = select_descriptors(nfds);
-    struct fd_sets sets = {.user = {read, write, except},
-                           .descriptors = number,
-                           .words = (number + WORD_BITS - 1) / WORD_BITS};
+    struct gw_ready_sets sets = {.user = {read, write, except},
+                                 .descriptors = number,
+                                 .words = (number + WORD_BITS - 1) / WORD_BITS};
     status = wait_table(&wait, NULL, number, sets, handled);
     if (*handled && timeout) {
       int error = remaining(&wait.clock, timeout);

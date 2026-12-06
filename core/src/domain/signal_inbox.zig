@@ -201,6 +201,7 @@ comptime {
     _ = @import("signal_registry.zig");
     _ = @import("guest_fd_lease.zig");
     _ = @import("guest_epoll_registry.zig");
+    _ = @import("guest_ready_plan.zig");
     _ = @import("signal_quiescence_state.zig");
     _ = @import("signal_dispositions.zig");
     _ = @import("signal_deferred.zig");
