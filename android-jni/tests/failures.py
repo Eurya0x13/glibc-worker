@@ -30,6 +30,8 @@ subprocess.run(
 )
 obj = out / "host_store.o"
 build(obj)
+guest_plans = out / "guest_native_plans.o"
+build(guest_plans, guest_plans=True)
 subprocess.run(
     [
         os.environ.get("ZIG", "zig"),
@@ -72,6 +74,7 @@ sources = [
     "android-jni/src/host/slot_allocator.c",
     "android-jni/src/host/command.c",
     "android-jni/src/host/loader_backend.c",
+    "android-jni/src/host/image_policy.c",
     "android-jni/src/guest/full_guest.c",
     "android-jni/src/guest/guest_loader.c",
     "android-jni/src/guest/rpc.c",
@@ -106,6 +109,7 @@ cmd = [
     *(str(root / p) for p in sources),
     str(obj),
     str(out / "guest_image_registry.o"),
+    str(guest_plans),
     str(route_object),
     *ffi,
     "-ldl",
