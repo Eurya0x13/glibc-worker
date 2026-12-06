@@ -69,7 +69,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
 - [x] **3. Cover concurrent close and stop.** Include probes and observers
   in the lifetime of in-flight operations. Check observer locking so
   callers can safely release configuration context after stop returns.
-- [ ] **4. Separate registration ownership from code provenance.** Record
+- [x] **4. Separate registration ownership from code provenance.** Record
   the actual ELF provider's generation and lifetime guarantee. Define
   which providers live through `DT_NEEDED` and which are managed
   separately.

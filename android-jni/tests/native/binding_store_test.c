@@ -232,12 +232,15 @@ void fh_drop_locals(struct host_context *c, int depth) {
 
 jvalue fh_command(struct host_context *c, int op, uintptr_t guest,
                   const char *signature, jvalue *arguments) {
-  (void)c;
   (void)signature;
-  (void)arguments;
   rpc_calls++;
-  assert(op == FB_OWNER);
-  return (jvalue){.j = guest < 4 ? (jlong)reverse_owner[guest] : 0};
+  assert(op == FB_CODE_ORIGIN && arguments[0].l);
+  struct fb_code_origin *origin = (struct fb_code_origin *)arguments[0].l;
+  *origin = (struct fb_code_origin){
+      .serial = guest,
+      .module = c->module ? c->module : (guest < 4 ? reverse_owner[guest] : 0),
+      .retention = c->module ? FB_CODE_DEPENDENCY : FB_CODE_INDEPENDENT};
+  return (jvalue){0};
 }
 
 jvalue fh_native_command(struct host_context *c, const struct binding *b,
@@ -358,8 +361,9 @@ static struct binding *get(struct gw_binding_store *store, uint64_t module,
   void *object = NULL;
   int created = 0;
 
-  assert(gw_binding_store_get(store, module, guest, "(J)J", 4, &object,
-                              &created) == GW_BINDING_OK);
+  assert(gw_binding_store_get(store, module,
+                              &(struct gw_binding_target){.address = guest},
+                              "(J)J", 4, &object, &created) == GW_BINDING_OK);
   return object;
 }
 
@@ -456,8 +460,9 @@ static void store_failures(void) {
       fail_at = allocation_attempts + failure;
       void *object = (void *)(uintptr_t)1;
       int created = -1;
-      int status = gw_binding_store_get(store, 11, prefixes[p] + 1, "(J)J", 4,
-                                        &object, &created);
+      int status = gw_binding_store_get(
+          store, 11, &(struct gw_binding_target){.address = prefixes[p] + 1},
+          "(J)J", 4, &object, &created);
       fail_at = SIZE_MAX;
       assert(status == GW_BINDING_OK || status == GW_BINDING_MEMORY);
       if (status != GW_BINDING_OK) {
@@ -482,8 +487,9 @@ static void store_failures(void) {
   void *object = NULL;
   int created;
   closure_failure = 0;
-  assert(gw_binding_store_get(store, 12, 1, "(J)J", 4, &object, &created) ==
-         GW_BINDING_MEMORY);
+  assert(gw_binding_store_get(store, 12,
+                              &(struct gw_binding_target){.address = 1}, "(J)J",
+                              4, &object, &created) == GW_BINDING_MEMORY);
   closure_failure = -1;
   assert(!object && !created && !atomic_load(&counters.live_closures));
   get(store, 12, 1);
@@ -493,16 +499,20 @@ static void store_failures(void) {
   memset(longest + 2, 'x', FB_SIG - 6);
   memcpy(longest + FB_SIG - 4, ";)J", 4);
   void *other = NULL;
-  assert(gw_binding_store_get(store, 12, 1, longest, FB_SIG - 1, &other,
-                              &created) == GW_BINDING_OK);
+  assert(gw_binding_store_get(
+             store, 12, &(struct gw_binding_target){.address = 1}, longest,
+             FB_SIG - 1, &other, &created) == GW_BINDING_OK);
   assert(created && other != get(store, 12, 1));
   assert(!strcmp(((struct binding *)other)->sig, longest));
   char too_long[FB_SIG + 1];
   memset(too_long, 'I', sizeof too_long - 1);
   too_long[sizeof too_long - 1] = 0;
-  assert(gw_binding_store_get(store, 12, 2, too_long, FB_SIG, &object,
-                              &created) == GW_BINDING_ARGUMENT);
-  assert(gw_binding_store_discard(store, 12, 1, "(J)J", 4) == GW_BINDING_OK);
+  assert(gw_binding_store_get(
+             store, 12, &(struct gw_binding_target){.address = 2}, too_long,
+             FB_SIG, &object, &created) == GW_BINDING_ARGUMENT);
+  assert(gw_binding_store_discard(store, 12,
+                                  &(struct gw_binding_target){.address = 1},
+                                  "(J)J", 4) == GW_BINDING_OK);
   assert(gw_binding_store_release(store, 12) == GW_BINDING_OK);
   assert(gw_binding_store_destroy(store) == GW_BINDING_OK && !outstanding);
 }
@@ -605,7 +615,9 @@ static void rejected_publication(void) {
     /* A late VM dispatch uses the old closure after a fresh load reused the
        image address and descriptor. It must stop before acquiring a carrier. */
     struct gw_loader_error error;
-    struct binding *live = make_binding(32, 1, "(J)J", &error);
+    struct binding *live = make_binding(
+        32, 1, &(struct fb_code_origin){.retention = FB_CODE_DEPENDENCY},
+        "(J)J", &error);
     assert(live && live->code != registered_entry);
     invoke(live);
     int prior_contexts = context_calls;
@@ -654,7 +666,9 @@ static void unload_owns_registration(void) {
   assert(release_registrations(&env, 42) == JNI_OK &&
          unregister_calls == called + 2);
 
-  struct binding *binding = make_binding(41, 1, "(J)J", NULL);
+  struct binding *binding = make_binding(
+      41, 1, &(struct fb_code_origin){.retention = FB_CODE_DEPENDENCY}, "(J)J",
+      NULL);
   assert(binding);
   int live = atomic_load(&counters.live_closures);
   atomic_store(&binding->active, 1);
@@ -670,18 +684,47 @@ static void unload_owns_registration(void) {
   rollback_module = 0;
 }
 
+static void independent_provider(void) {
+  struct fb_code_origin origin = {
+      .retention = FB_CODE_INDEPENDENT, .module = 50, .serial = 5};
+  struct binding *old = make_binding(40, 1, &origin, "(J)J", NULL);
+  assert(old);
+  invoke(old);
+
+  rollback_module = origin.module;
+  origin.module++;
+  struct binding *next = make_binding(40, 1, &origin, "(J)J", NULL);
+  assert(next && next != old && next->code != old->code);
+  int prior_calls = rpc_calls;
+  typedef jlong (*native_fn)(JNIEnv *, jobject, jlong);
+  assert(((native_fn)old->code)(&env, NULL, 10) == 0);
+  assert(rpc_calls == prior_calls && exception_pending);
+  exception_pending = 0;
+  invoke(next);
+
+  assert(release_bindings(40) == GW_BINDING_OK);
+  fh_bindings_finish();
+  rollback_module = 0;
+}
+
 static void production_backend(void) {
   struct gw_loader_error error = {0};
-  struct binding *first = make_binding(21, 1, "(J)J", &error);
+  struct binding *first = make_binding(
+      21, 1, &(struct fb_code_origin){.retention = FB_CODE_DEPENDENCY}, "(J)J",
+      &error);
   assert(first);
   pthread_t thread;
   assert(!pthread_create(&thread, NULL, caller, first));
   const size_t limit = 4096;
   for (size_t i = 2; i <= limit; i++) {
-    assert(make_binding(21, i, "(J)J", &error));
+    assert(make_binding(
+        21, i, &(struct fb_code_origin){.retention = FB_CODE_DEPENDENCY},
+        "(J)J", &error));
   }
   assert(!pthread_join(thread, NULL));
-  assert(make_binding(21, 1, "(J)J", &error) == first);
+  assert(make_binding(21, 1,
+                      &(struct fb_code_origin){.retention = FB_CODE_DEPENDENCY},
+                      "(J)J", &error) == first);
   invoke(first);
   int prior_contexts = context_calls;
   quarantined = 1;
@@ -700,7 +743,9 @@ static void production_backend(void) {
   invoke(first);
   before_rpc = rpc_calls;
   context.depth = 0;
-  struct binding *object = make_binding(21, 2, "(Ljava/lang/Object;)J", &error);
+  struct binding *object = make_binding(
+      21, 2, &(struct fb_code_origin){.retention = FB_CODE_DEPENDENCY},
+      "(Ljava/lang/Object;)J", &error);
   reference_failure = 1;
   typedef jlong (*object_fn)(JNIEnv *, jobject, jobject);
   assert(((object_fn)object->code)(&env, (jobject)(uintptr_t)1,
@@ -709,7 +754,9 @@ static void production_backend(void) {
   assert(!strcmp(exception_class, "java/lang/OutOfMemoryError") &&
          rpc_calls == before_rpc && !context.marshal_error);
   reference_failure = exception_pending = 0;
-  struct binding *floating = make_binding(21, 3, "()F", &error);
+  struct binding *floating = make_binding(
+      21, 3, &(struct fb_code_origin){.retention = FB_CODE_DEPENDENCY}, "()F",
+      &error);
   context_failure = 1;
   typedef jfloat (*float_fn)(JNIEnv *, jobject);
   assert(((float_fn)floating->code)(&env, NULL) == 0 && exception_pending);
@@ -920,6 +967,7 @@ int main(void) {
   production_backend();
   rejected_publication();
   unload_owns_registration();
+  independent_provider();
   assert(atomic_load(&counters.errors) ==
          3); /* Busy rejection, weak promotion OOM, unregister failure. */
 

@@ -5,7 +5,7 @@
 
 /* C face of the Zig binding registry: the Host supplies the allocator and the
    libffi lifecycle; the registry owns the stable storage, the embedded
-   signatures and the (module, guest function, descriptor) index. Every entry
+   signatures and the (module, code provenance, descriptor) index. Every entry
    point expects bindings_lock (see binding_table.h). */
 static struct gw_binding_store *store;
 
@@ -48,8 +48,18 @@ static int retire(void *context, void *object) {
 /* Registry entry point under bindings_lock: create the store lazily on first
    use, then find or prepare the binding; *created and *status drive the
    caller's error mapping and rollback. */
-struct binding *binding_get(uint64_t module, uintptr_t guest, const char *sig,
-                            int *created, int *status) {
+static struct gw_binding_target target_for(
+    uintptr_t guest, const struct fb_code_origin *origin) {
+  return (struct gw_binding_target){
+      .address = guest,
+      .serial = origin->serial,
+      .provider =
+          origin->retention == FB_CODE_INDEPENDENT ? origin->module : 0};
+}
+
+struct binding *binding_get(uint64_t module, uintptr_t guest,
+                            const struct fb_code_origin *origin,
+                            const char *sig, int *created, int *status) {
   if (!store) {
     const struct gw_binding_callbacks callbacks = {
         .object_size = sizeof(struct binding),
@@ -72,13 +82,18 @@ struct binding *binding_get(uint64_t module, uintptr_t guest, const char *sig,
   }
 
   void *object = NULL;
-  *status = gw_binding_store_get(store, module, guest, sig,
+  struct gw_binding_target target = target_for(guest, origin);
+  *status = gw_binding_store_get(store, module, &target, sig,
                                  strnlen(sig, FB_SIG), &object, created);
+  if (*created) {
+    ((struct binding *)object)->origin = *origin;
+  }
   return object;
 }
 
 void binding_discard(struct binding *b) {
-  gw_binding_store_discard(store, b->module, b->guest, b->sig, strlen(b->sig));
+  struct gw_binding_target target = target_for(b->guest, &b->origin);
+  gw_binding_store_discard(store, b->module, &target, b->sig, strlen(b->sig));
 }
 
 int binding_check(uint64_t module, int (*idle)(void *)) {

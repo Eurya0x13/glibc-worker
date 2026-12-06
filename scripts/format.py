@@ -14,6 +14,7 @@ EXTENSIONS = {".c", ".h", ".java", ".py", ".sh", ".zig"}
 C_FRAGMENTS = {
     "android-jni/src/common/typed_native.inc",
     "core/src/runtime/adopt-nptl.inc",
+    "core/src/runtime/code-origin.inc",
     "core/src/runtime/signal-guard.inc",
     "core/src/runtime/signal-send.inc",
     "core/src/runtime/signal-mask.inc",

@@ -249,7 +249,22 @@ enum {
   FB_COMMIT_LOAD,
   FB_OWNER,
   FB_PREPARE_UNLOAD,
-  FB_NATIVE_TYPED
+  FB_NATIVE_TYPED,
+  FB_CODE_ORIGIN
+};
+
+enum fb_code_retention {
+  FB_CODE_UNKNOWN,
+  FB_CODE_DEPENDENCY,
+  FB_CODE_INDEPENDENT
+};
+
+/* Output written by the Guest loader while the owner scope is held. An
+   independently managed provider must also have a live module generation. */
+struct fb_code_origin {
+  uint64_t serial;
+  uint64_t module;
+  int retention;
 };
 
 static inline int fb_native_operation(int op) {
@@ -273,7 +288,7 @@ static inline int fb_native_operation(int op) {
    capacity. Use idle bootstrap args, preserving shared POD layout. Publish the
    ACK with the existing release/acquire phase-ready edge before any module can
    open. */
-#define FB_LOADER_PROTOCOL 8
+#define FB_LOADER_PROTOCOL 9
 #define FB_LOADER_HELLO 0x47574c48
 #define FB_LOADER_ACK 0x47574c41
 

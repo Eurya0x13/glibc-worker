@@ -67,6 +67,7 @@ struct binding {
   void *code;
   uintptr_t guest;
   uint64_t module;
+  struct fb_code_origin origin;
   char sig[FB_SIG], types[FB_ARGS], ret;
   int nargs;
   uint32_t native_shape;
@@ -116,8 +117,8 @@ jvalue fh_command(struct host_context *, int, uintptr_t, const char *,
                   jvalue *);
 jvalue fh_native_command(struct host_context *, const struct binding *,
                          const jvalue *);
-struct binding *make_binding(uint64_t, uintptr_t, const char *,
-                             struct gw_loader_error *);
+struct binding *make_binding(uint64_t, uintptr_t, const struct fb_code_origin *,
+                             const char *, struct gw_loader_error *);
 int fh_check_bindings(uint64_t);
 int release_bindings(uint64_t);
 int fh_rollback_bindings(uint64_t);

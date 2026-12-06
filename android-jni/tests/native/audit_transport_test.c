@@ -174,6 +174,8 @@ int gw_domain_owner_lookup(struct fb_call *lookup) {
   owner_lookups++;
   if (!strcmp(lookup->sig, "symbol")) {
     lookup->result.j = 31;
+    *(struct fb_code_origin *)lookup->args[0].l =
+        (struct fb_code_origin){.retention = FB_CODE_DEPENDENCY, .module = 17};
   } else {
     assert(!strcmp(lookup->sig, "host_symbol"));
   }
@@ -239,10 +241,22 @@ int release_registrations(JNIEnv *env, uint64_t id) {
   return JNI_OK;
 }
 
-struct binding *make_binding(uint64_t id, uintptr_t guest, const char *sig,
-                             struct gw_loader_error *error) {
+int gw_loader_scope_enter(uint64_t id) {
+  (void)id;
+  abort(); /* These lookups have no independently loaded provider. */
+}
+
+int gw_loader_scope_leave(uint64_t id) {
+  (void)id;
+  abort();
+}
+
+struct binding *make_binding(uint64_t id, uintptr_t guest,
+                             const struct fb_code_origin *origin,
+                             const char *sig, struct gw_loader_error *error) {
   (void)error;
   assert(id == 17 && guest == 31 && !strcmp(sig, "()I"));
+  assert(origin->retention == FB_CODE_DEPENDENCY);
   binding.code = (void *)(uintptr_t)32;
   return &binding;
 }
@@ -274,6 +288,10 @@ static void complete_command(void) {
   }
   if (command->op == FB_LOOKUP) {
     command->result.j = 31;
+    if (command->args[0].l) {
+      *(struct fb_code_origin *)command->args[0].l = (struct fb_code_origin){
+          .retention = FB_CODE_DEPENDENCY, .module = 17};
+    }
   }
   if (command->op == FB_PREPARE_UNLOAD && throw_prepare) {
     pending = 77;

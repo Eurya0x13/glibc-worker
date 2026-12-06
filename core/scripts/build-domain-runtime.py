@@ -38,6 +38,7 @@ inputs = [
     dependency_patch,
     loader_auxv,
     fragments / "adopt-nptl.inc",
+    fragments / "code-origin.inc",
     fragments / "signal-guard.inc",
     fragments / "signal-send.h",
     fragments / "signal-send.inc",
@@ -94,6 +95,17 @@ if not (root / "patched").exists():
     shutil.copyfile(loader_auxv, src / "elf/gw-loader-auxv.h")
     subprocess.run(
         [*patch_command, str(dependency_patch)], stdout=sys.stderr, check=True
+    )
+
+    origin = src / "elf/dl-addr.c"
+    origin.write_text(origin.read_text() + '\n#include "gw-code-origin.inc"\n')
+    shutil.copyfile(
+        fragments / "code-origin.inc", src / "elf/gw-code-origin.inc"
+    )
+    replace(
+        src / "dlfcn/Versions",
+        "    _dlfcn_hook;",
+        "    _dlfcn_hook; __gw_domain_code_origin;",
     )
 
     # An independent loader considers its libc initial, but its process break
@@ -400,6 +412,7 @@ if missing := required - libraries.keys():
                 "adopted-carriers",
                 "mmap-backed-embedded-heap",
                 "guest-dependency-reuse-check",
+                "optional-code-origin-v1",
                 "host-signal-reservation",
                 "reserved-signal-masks",
                 "context-signal-masks",

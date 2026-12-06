@@ -30,21 +30,26 @@ const Callbacks = extern struct {
     retire: ?*const fn (?*anyopaque, *anyopaque) callconv(.c) c_int,
 };
 
-const Key = struct { guest: usize, signature: []const u8 };
+const Target = extern struct { address: usize, serial: u64, provider: u64 };
+const Key = struct { target: Target, signature: []const u8 };
 const KeyContext = struct {
     pub fn hash(_: @This(), key: Key) u64 {
-        return std.hash.Wyhash.hash(@intCast(key.guest), key.signature);
+        const seed = std.hash.Wyhash.hash(0, std.mem.asBytes(&key.target));
+        return std.hash.Wyhash.hash(seed, key.signature);
     }
 
     pub fn eql(_: @This(), a: Key, b: Key) bool {
-        return a.guest == b.guest and std.mem.eql(u8, a.signature, b.signature);
+        return a.target.address == b.target.address and
+            a.target.serial == b.target.serial and
+            a.target.provider == b.target.provider and
+            std.mem.eql(u8, a.signature, b.signature);
     }
 };
 
 const Chunk = struct {
     storage: [*]u8,
     occupied: u64 = 0,
-    guests: [block_slots]usize = @splat(0),
+    targets: [block_slots]Target = @splat(.{ .address = 0, .serial = 0, .provider = 0 }),
     position: [block_slots]usize = @splat(0),
 };
 const Location = struct { chunk: *Chunk, index: u6 };
@@ -75,15 +80,15 @@ const Module = struct {
             store.callbacks.context,
             object.ptr,
             module,
-            key.guest,
+            key.target.address,
             @ptrCast(key.signature.ptr),
         );
         if (status.* != ok) return error.PrepareFailed;
 
         // The C object owns the descriptor; both it and the CIF remain in place.
-        const stable_key = Key{ .guest = key.guest, .signature = store.signature(slot, key.signature.len) };
+        const stable_key = Key{ .target = key.target, .signature = store.signature(slot, key.signature.len) };
         self.index.putAssumeCapacityNoClobber(stable_key, slot);
-        slot.chunk.guests[slot.index] = key.guest;
+        slot.chunk.targets[slot.index] = key.target;
         slot.chunk.position[slot.index] = self.slots.items.len;
         self.slots.appendAssumeCapacity(slot);
         slot.chunk.occupied |= @as(u64, 1) << slot.index;
@@ -93,7 +98,7 @@ const Module = struct {
 
     fn erase(self: *Module, store: *Store, slot: Location, length: usize) c_int {
         if (store.callbacks.retire.?(store.callbacks.context, store.object(slot).ptr) == 0) return busy;
-        const key = Key{ .guest = slot.chunk.guests[slot.index], .signature = store.signature(slot, length) };
+        const key = Key{ .target = slot.chunk.targets[slot.index], .signature = store.signature(slot, length) };
         std.debug.assert(self.index.remove(key));
         if (slot.chunk.occupied == std.math.maxInt(u64)) store.available.appendAssumeCapacity(slot.chunk);
         const position = slot.chunk.position[slot.index];
@@ -216,18 +221,18 @@ fn create(callbacks: ?*const Callbacks) callconv(.c) ?*Store {
     return store;
 }
 
-fn get(store_: ?*Store, module_id: u64, guest: usize, text: [*:0]const u8, length: usize, object_: *?*anyopaque, created: *c_int) callconv(.c) c_int {
+fn get(store_: ?*Store, module_id: u64, target: *const Target, text: [*:0]const u8, length: usize, object_: *?*anyopaque, created: *c_int) callconv(.c) c_int {
     object_.* = null;
     created.* = 0;
     const store = store_ orelse return argument_error;
-    if (module_id == 0 or guest == 0 or length == 0 or length >= store.callbacks.signature_capacity or
+    if (module_id == 0 or target.address == 0 or length == 0 or length >= store.callbacks.signature_capacity or
         text[length] != 0 or std.mem.findScalar(u8, text[0..length], 0) != null)
         return argument_error;
     const module = store.moduleFor(module_id) catch return memory_error;
     defer store.dropEmpty(module_id, module);
     if (module.publication == .withdrawn) return busy;
 
-    const key = Key{ .guest = guest, .signature = text[0..length] };
+    const key = Key{ .target = target.*, .signature = text[0..length] };
     if (module.index.get(key)) |slot| {
         object_.* = store.object(slot).ptr;
         return ok;
@@ -242,12 +247,12 @@ fn get(store_: ?*Store, module_id: u64, guest: usize, text: [*:0]const u8, lengt
     return ok;
 }
 
-fn discard(store_: ?*Store, module_id: u64, guest: usize, text: [*:0]const u8, length: usize) callconv(.c) c_int {
+fn discard(store_: ?*Store, module_id: u64, target: *const Target, text: [*:0]const u8, length: usize) callconv(.c) c_int {
     const store = store_ orelse return argument_error;
     const module = store.modules.get(module_id) orelse return argument_error;
     if (module.publication == .withdrawn) return busy;
 
-    const slot = module.index.get(.{ .guest = guest, .signature = text[0..length] }) orelse return argument_error;
+    const slot = module.index.get(.{ .target = target.*, .signature = text[0..length] }) orelse return argument_error;
     const result = module.erase(store, slot, length);
     store.dropEmpty(module_id, module);
     return result;

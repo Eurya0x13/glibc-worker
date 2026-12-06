@@ -103,11 +103,17 @@ static void pack_native_arguments(struct host_context *c,
   }
 }
 
-/* The trampoline the VM actually calls for a registered native method: it
-   translates one JNI call into an FB_NATIVE bridge command. jobject
-   arguments are re-issued as Host handle tokens (H_LOCAL) so the Guest never
-   holds a raw VM reference. "active" plus gw_loader_scope_enter keep the module
-   and its closure from being retired while the call is in flight. */
+static void end_binding_call(struct binding *b, uint64_t provider) {
+  uint64_t module = b->module;
+  atomic_fetch_sub(&b->active, 1);
+  if (provider) {
+    gw_loader_scope_leave(provider);
+  }
+  gw_loader_scope_leave(module);
+}
+
+/* The VM trampoline holds the registration owner and, when independently
+   loaded, its code provider. JNI references stay in Host-managed tokens. */
 static void ffi_native(ffi_cif *cif, void *result, void **values,
                        void *opaque) {
   (void)cif;
@@ -135,9 +141,16 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
 #endif
 
   atomic_fetch_add(&b->active, 1);
-  if (!gw_loader_scope_enter(b->module)) {
-    fh_throw(env, FB_FAILURE_STATE, "Guest library is not accepting calls");
-    atomic_fetch_sub(&b->active, 1);
+  uint64_t provider =
+      b->origin.retention == FB_CODE_INDEPENDENT ? b->origin.module : 0;
+  int owns = gw_loader_scope_enter(b->module);
+  if (!owns || (provider && !gw_loader_scope_enter(provider))) {
+    if (owns) {
+      end_binding_call(b, 0);
+    } else {
+      atomic_fetch_sub(&b->active, 1);
+    }
+    fh_throw(env, FB_FAILURE_STATE, "Guest binding or its provider is retired");
     GW_RPC_SCOPE_END(pre);
     GW_RPC_SCOPE_END(boundary);
 #ifdef GW_DOMAIN_NONLOCAL
@@ -150,9 +163,7 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
 
   struct host_context *c = fh_context(env, NULL);
   if (!c || (*env)->PushLocalFrame(env, 512) != JNI_OK) {
-    uint64_t module = b->module;
-    atomic_fetch_sub(&b->active, 1);
-    gw_loader_scope_leave(module);
+    end_binding_call(b, provider);
     GW_RPC_SCOPE_END(pre);
     GW_RPC_SCOPE_END(boundary);
 #ifdef GW_DOMAIN_NONLOCAL
@@ -232,9 +243,7 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
   }
 
   c->module = previous;
-  uint64_t module = b->module;
-  atomic_fetch_sub(&b->active, 1);
-  gw_loader_scope_leave(module);
+  end_binding_call(b, provider);
   GW_RPC_SCOPE_END(post);
   GW_RPC_SCOPE_END(boundary);
 #ifdef GW_DOMAIN_NONLOCAL
@@ -318,8 +327,9 @@ static void binding_error(struct gw_loader_error *error, int status) {
   gw_loader_fail(error, code, text);
 }
 
-struct binding *make_binding(uint64_t module, uintptr_t guest, const char *sig,
-                             struct gw_loader_error *error) {
+struct binding *make_binding(uint64_t module, uintptr_t guest,
+                             const struct fb_code_origin *origin,
+                             const char *sig, struct gw_loader_error *error) {
   if (!module || !guest || !sig || strnlen(sig, FB_SIG) >= FB_SIG) {
     binding_error(error, GW_BINDING_ARGUMENT);
     return NULL;
@@ -327,7 +337,8 @@ struct binding *make_binding(uint64_t module, uintptr_t guest, const char *sig,
 
   pthread_mutex_lock(&bindings_lock);
   int created, status;
-  struct binding *b = binding_get(module, guest, sig, &created, &status);
+  struct binding *b =
+      binding_get(module, guest, origin, sig, &created, &status);
   if (b) {
     binding_expose(module);
   }
@@ -571,12 +582,12 @@ jint fh_unregister(struct host_context *c, jclass cls) {
   return result;
 }
 
-/* The owning module is the calling guest when known; otherwise the Guest is
-   asked which image owns fnPtr (FB_OWNER). fnPtr entries are swapped for
-   trampoline addresses in a copy, so the caller's array is left unchanged;
-   one module owns the class until a successful explicit unregister. */
+/* The caller holds the registration owner's scope and every independent
+   code provider's scope through publication. The VM receives a copy with
+   trampoline addresses, and one module owns the class registration. */
 static jint register_owned(struct host_context *c, jclass cls,
-                           const JNINativeMethod *methods, jint n,
+                           const JNINativeMethod *methods,
+                           const struct fb_code_origin *origins, jint n,
                            uint64_t owner) {
   enum fb_failure failure;
   uint64_t registration = own_registration(c->env, cls, owner, &failure);
@@ -598,8 +609,8 @@ static jint register_owned(struct host_context *c, jclass cls,
     struct binding *b = NULL;
     if (sig && methods[i].name && methods[i].name[0] && methods[i].fnPtr &&
         strnlen(sig, FB_SIG) < FB_SIG) {
-      b = binding_get(owner, (uintptr_t)methods[i].fnPtr, sig, &created,
-                      &status);
+      b = binding_get(owner, (uintptr_t)methods[i].fnPtr, &origins[i], sig,
+                      &created, &status);
     }
     if (!b) {
       while (fresh_count) {
@@ -640,6 +651,32 @@ static jint register_owned(struct host_context *c, jclass cls,
   return result;
 }
 
+static uint64_t registration_origins(struct host_context *c,
+                                     const JNINativeMethod *methods, int n,
+                                     struct fb_code_origin *origins) {
+  uint64_t owner = c->module;
+  for (int i = 0; i < n; i++) {
+    struct fb_code_origin *origin = &origins[i];
+    jvalue args[FB_ARGS + 2] = {{.l = (jobject)origin}};
+    fh_command(c, FB_CODE_ORIGIN, (uintptr_t)methods[i].fnPtr, NULL, args);
+    if (c->command_error || origin->retention == FB_CODE_UNKNOWN ||
+        (origin->retention == FB_CODE_INDEPENDENT && !origin->module)) {
+      return 0;
+    }
+
+    if (!c->module) {
+      if (owner && owner != origin->module) {
+        return 0;
+      }
+      owner = origin->module;
+    }
+    if (origin->module == owner) {
+      origin->retention = FB_CODE_DEPENDENCY;
+    }
+  }
+  return owner;
+}
+
 jint fh_register(struct host_context *c, jclass cls,
                  const JNINativeMethod *methods, jint n) {
   if (n < 0 || n > 64 || !cls || (n && !methods)) {
@@ -651,29 +688,32 @@ jint fh_register(struct host_context *c, jclass cls,
     return JNI_OK;
   }
 
-  uint64_t owner = c->module;
-  if (!owner) {
-    for (int i = 0; i < n; i++) {
-      uint64_t candidate =
-          (uint64_t)fh_command(c, FB_OWNER, (uintptr_t)methods[i].fnPtr, NULL,
-                               NULL)
-              .j;
-      if (c->command_error || !candidate || (owner && candidate != owner)) {
-        fh_throw(c->env, FB_FAILURE_STATE,
-                 "Native registration needs one unambiguous owning module");
-        return JNI_ERR;
-      }
-      owner = candidate;
-    }
-  }
+  struct fb_code_origin origins[64] = {0};
+  uint64_t owner = registration_origins(c, methods, n, origins);
   if (!owner || !gw_loader_scope_enter(owner)) {
     fh_throw(c->env, FB_FAILURE_STATE,
-             "No live owning Guest module for native registration");
+             "Native registration needs a live owner and retained code");
     return JNI_ERR; /* CLOSING/quarantined modules cannot publish VM entries. */
   }
-  jint result = register_owned(c, cls, methods, n, owner);
-  if (owner) {
-    gw_loader_scope_leave(owner);
+
+  int held = 0;
+  for (; held < n; held++) {
+    if (origins[held].retention == FB_CODE_INDEPENDENT &&
+        !gw_loader_scope_enter(origins[held].module)) {
+      break;
+    }
   }
+  jint result = JNI_ERR;
+  if (held == n) {
+    result = register_owned(c, cls, methods, origins, n, owner);
+  } else {
+    fh_throw(c->env, FB_FAILURE_STATE, "Native code provider is retiring");
+  }
+  while (held) {
+    if (origins[--held].retention == FB_CODE_INDEPENDENT) {
+      gw_loader_scope_leave(origins[held].module);
+    }
+  }
+  gw_loader_scope_leave(owner);
   return result;
 }

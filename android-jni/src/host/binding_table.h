@@ -6,7 +6,8 @@
 
 /* Called under bindings_lock. discard is only for newly created bindings
    before their addresses are exposed to the VM or another lookup caller. */
-struct binding *binding_get(uint64_t, uintptr_t, const char *, int *, int *);
+struct binding *binding_get(uint64_t, uintptr_t, const struct fb_code_origin *,
+                            const char *, int *, int *);
 void binding_discard(struct binding *);
 int binding_check(uint64_t, int (*idle)(void *));
 int binding_release(uint64_t);

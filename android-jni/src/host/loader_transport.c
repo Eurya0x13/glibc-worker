@@ -283,7 +283,8 @@ int fh_transport_close(JNIEnv *env, uint64_t id,
 }
 
 static int lookup_symbol(JNIEnv *env, uint64_t id, const char *symbol,
-                         uintptr_t *address, struct gw_loader_error *error) {
+                         uintptr_t *address, struct fb_code_origin *origin,
+                         struct gw_loader_error *error) {
 #ifdef GW_DOMAIN_JNI
   if (gw_domain_borrowed()) {
     if (gw_dlopen_is_quarantined()) {
@@ -291,6 +292,7 @@ static int lookup_symbol(JNIEnv *env, uint64_t id, const char *symbol,
                             "Guest bridge quarantined; discard process");
     }
     struct fb_call lookup = {.op = FB_LOOKUP, .module = id};
+    lookup.args[0].l = (jobject)origin;
     size_t length = strnlen(symbol, sizeof lookup.sig);
     if (length == sizeof lookup.sig) {
       return gw_loader_fail(error, GW_E_ARGUMENT, "Guest symbol is too long");
@@ -318,7 +320,8 @@ static int lookup_symbol(JNIEnv *env, uint64_t id, const char *symbol,
 
   uint64_t previous = c->module;
   c->module = id;
-  jvalue found = fh_command(c, FB_LOOKUP, 0, symbol, NULL);
+  jvalue args[FB_ARGS + 2] = {{.l = (jobject)origin}};
+  jvalue found = fh_command(c, FB_LOOKUP, 0, symbol, args);
   c->module = previous;
 
   if (c->command_error) {
@@ -336,7 +339,8 @@ int fh_transport_find(JNIEnv *env, uint64_t id, const char *symbol,
                       const char *descriptor, void **entry,
                       struct gw_loader_error *error) {
   uintptr_t address;
-  int rc = lookup_symbol(env, id, symbol, &address, error);
+  struct fb_code_origin origin = {0};
+  int rc = lookup_symbol(env, id, symbol, &address, &origin, error);
   if (rc != GW_OK) {
     return rc;
   }
@@ -347,8 +351,23 @@ int fh_transport_find(JNIEnv *env, uint64_t id, const char *symbol,
   if (!address) {
     return GW_NOT_FOUND;
   }
+  if (origin.retention == FB_CODE_UNKNOWN) {
+    return gw_loader_fail(error, GW_E_IMAGE,
+                          "Cannot prove Guest symbol code provenance");
+  }
+  uint64_t provider =
+      origin.retention == FB_CODE_INDEPENDENT ? origin.module : 0;
+  if (origin.retention == FB_CODE_INDEPENDENT &&
+      (!provider || !gw_loader_scope_enter(provider))) {
+    return gw_loader_fail(error, GW_E_HANDLE,
+                          "Guest symbol provider is not live");
+  }
 
-  struct binding *binding = make_binding(id, address, descriptor, error);
+  struct binding *binding =
+      make_binding(id, address, &origin, descriptor, error);
+  if (provider) {
+    gw_loader_scope_leave(provider);
+  }
   if (!binding) {
     return GW_ERROR;
   }

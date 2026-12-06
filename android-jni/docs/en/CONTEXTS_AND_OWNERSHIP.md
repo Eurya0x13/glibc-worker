@@ -43,11 +43,24 @@ These rules follow class-level [JNI registration/relinking](https://docs.oracle.
 
 ## Dependency function ownership
 
-An active loading/native-call context owns registration, even when functions come from DT_NEEDED dependencies. Image address and lifecycle owner are distinct; a shared dependency address cannot identify one mod owner.
+The current module owns the registration. The matched GNU loader separately
+identifies the actual executable mapping and its generation. A binding
+records that generation and the applicable retention rule. This also applies
+to entries returned by symbol lookup.
 
-A Guest attached thread without current-module context uses strict reverse resolution: every function address must resolve to the same managed top-level link_map before borrowing/publishing. Unknown images, shared dependencies or mixed top-level modules reject the entire batch before VM publication. Do not inspect only the first address or choose by load order.
+- For the owner image and its normal ELF dependency closure, the owner's
+  execution scope keeps the code mapped. The proof uses glibc's dependency
+  list under the loader lock and includes hidden function addresses.
+- An independently loaded, managed provider has its own generation. The
+  bridge holds both scopes when publishing and when calling the entry. If the
+  provider closes or reloads, the old binding rejects new calls.
+- An independently opened Guest DSO outside the managed loader has no such
+  lease. The bridge rejects its entry. The module remains responsible for
+  direct calls and for closing its own handles.
 
-Context-free shared-dependency registration is unsupported; perform it through a known module call path. The bridge cannot prove arbitrary pointer/dependency lifetime. Guest-internal dlopen/dlclose remains module-owned.
+On a Guest attachment with no current module, all addresses must identify
+one managed provider before the bridge can assign registration ownership.
+An unknown or mixed batch is rejected before any VM entry is published.
 
 ## Validation entrypoints
 

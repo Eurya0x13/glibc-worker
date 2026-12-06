@@ -29,6 +29,11 @@ struct gw_binding_callbacks {
 };
 
 struct gw_binding_store;
+
+struct gw_binding_target {
+  uintptr_t address;
+  uint64_t serial, provider;
+};
 /* Validate the callbacks — the signature window must fit inside each object —
    and reserve initial_capacity slots; NULL reports invalid arguments or
    memory. */
@@ -40,12 +45,14 @@ size_t gw_binding_store_capacity(struct gw_binding_store *);
    exactly length NUL-terminated bytes); *created separates a fresh prepare
    from an existing hit, and the return carries OK, MEMORY, ARGUMENT or the
    prepare's own status. */
-int gw_binding_store_get(struct gw_binding_store *, uint64_t, uintptr_t,
-                         const char *, size_t, void **, int *);
+int gw_binding_store_get(struct gw_binding_store *, uint64_t,
+                         const struct gw_binding_target *, const char *, size_t,
+                         void **, int *);
 /* Remove one freshly created entry whose code address was never exposed;
    BUSY when retire refuses because the closure may still execute. */
-int gw_binding_store_discard(struct gw_binding_store *, uint64_t, uintptr_t,
-                             const char *, size_t);
+int gw_binding_store_discard(struct gw_binding_store *, uint64_t,
+                             const struct gw_binding_target *, const char *,
+                             size_t);
 /* Retire every binding of one module (unload path); continues past refusals
    and reports BUSY if any closure was still active. */
 int gw_binding_store_release(struct gw_binding_store *, uint64_t);

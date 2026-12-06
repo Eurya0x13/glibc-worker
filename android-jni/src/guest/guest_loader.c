@@ -35,6 +35,7 @@ struct guest_module {
   uint64_t id;
   void *handle;
   struct link_map *map;
+  uint64_t serial;
   jint (*on_load)(JavaVM *, void *);
   void (*on_unload)(JavaVM *, void *);
   int committed, unload_prepared;
@@ -42,6 +43,23 @@ struct guest_module {
 static struct guest_module modules[FB_MODULES];
 static struct native_plan_cache native_plans;
 static pthread_mutex_t modules_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int code_origin(void *owner, const void *address,
+                       struct link_map **provider, uint64_t *serial) {
+  typedef int (*origin_fn)(void *, const void *, struct link_map **,
+                           uint64_t *);
+  static _Atomic(origin_fn) discover;
+  origin_fn fn = atomic_load_explicit(&discover, memory_order_relaxed);
+  if (!fn) {
+    fn = (origin_fn)dlvsym(RTLD_DEFAULT, "__gw_domain_code_origin",
+                           "GLIBC_PRIVATE");
+    if (!fn) {
+      return FB_CODE_UNKNOWN;
+    }
+    atomic_store_explicit(&discover, fn, memory_order_relaxed);
+  }
+  return fn(owner, address, provider, serial);
+}
 
 /* Open the image on the GNU loader thread. JNI initialization runs separately
  * because its Java calls must return through the calling carrier's context. */
@@ -71,9 +89,22 @@ static void open_image(struct fb_call *cmd, struct guest_module *module) {
 
   struct link_map *map = NULL;
   dlinfo(handle, RTLD_DI_LINKMAP, &map);
+  uint64_t serial = 0;
+  const ElfW(Phdr) *phdr = NULL;
+  int phnum = dlinfo(handle, RTLD_DI_PHDR, &phdr);
+  for (int i = 0; map && i < phnum; i++) {
+    if (phdr[i].p_type == PT_LOAD && (phdr[i].p_flags & PF_X) &&
+        phdr[i].p_memsz) {
+      struct link_map *identity = NULL;
+      code_origin(handle, (void *)(map->l_addr + phdr[i].p_vaddr), &identity,
+                  &serial);
+      break;
+    }
+  }
   pthread_mutex_lock(&modules_lock);
   module->handle = handle;
   module->map = map;
+  module->serial = serial;
   pthread_mutex_unlock(&modules_lock);
   module->on_load = dlsym(handle, "JNI_OnLoad");
   module->on_unload = dlsym(handle, "JNI_OnUnload");
@@ -136,30 +167,47 @@ static void close_image(struct fb_call *cmd, struct guest_module *module) {
   pthread_mutex_unlock(&modules_lock);
 }
 
-static void find_owner(struct fb_call *cmd) {
-  /* The link_map identity covers hidden addresses and aliases. */
-  Dl_info info = {0};
+static struct fb_code_origin resolve_origin(const struct guest_module *owner,
+                                            uintptr_t address) {
+  struct fb_code_origin origin = {0};
   struct link_map *map = NULL;
-  if (dladdr1((void *)cmd->function, &info, (void **)&map, RTLD_DL_LINKMAP)) {
-    pthread_mutex_lock(&modules_lock);
-    for (int i = 0; i < FB_MODULES; i++) {
-      if (modules[i].id && modules[i].map == map) {
-        cmd->result.j = (jlong)modules[i].id;
-        break;
-      }
-    }
-    pthread_mutex_unlock(&modules_lock);
+  origin.retention = code_origin(owner ? owner->handle : NULL,
+                                 (const void *)address, &map, &origin.serial);
+  if (!map) {
+    return origin;
   }
+
+  pthread_mutex_lock(&modules_lock);
+  for (int i = 0; i < FB_MODULES; i++) {
+    if (modules[i].id && modules[i].map == map &&
+        modules[i].serial == origin.serial) {
+      origin.module = modules[i].id;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&modules_lock);
+  return origin;
 }
 
 /* Borrowed carriers dispatch JNI with the Host's TP installed. The real GNU
  * owner runs the ELF operations, including any constructors and destructors. */
 void fg_elf_operation(struct fb_call *cmd) {
   if (cmd->op == FB_OWNER) {
-    find_owner(cmd);
+    cmd->result.j = (jlong)resolve_origin(NULL, cmd->function).module;
     return;
   }
   int index = fb_module_index(cmd->module);
+  if (cmd->op == FB_CODE_ORIGIN) {
+    struct fb_code_origin *out = (struct fb_code_origin *)cmd->args[0].l;
+    struct guest_module *owner = index < 0 ? NULL : &modules[index];
+    if (!out || (cmd->module && (!owner || owner->id != cmd->module))) {
+      cmd->error = EINVAL;
+      return;
+    }
+    *out = resolve_origin(owner, cmd->function);
+    return;
+  }
+
   if (index < 0) {
     cmd->error = EINVAL;
     return;
@@ -174,6 +222,10 @@ void fg_elf_operation(struct fb_call *cmd) {
     }
     cmd->result.j =
         module->handle ? (jlong)(uintptr_t)dlsym(module->handle, cmd->sig) : 0;
+    if (cmd->args[0].l && cmd->result.j) {
+      *(struct fb_code_origin *)cmd->args[0].l =
+          resolve_origin(module, (uintptr_t)cmd->result.j);
+    }
   } else {
     close_image(cmd, module);
   }
@@ -239,7 +291,7 @@ void fg_execute(struct fb_call *cmd) {
   int index = fb_module_index(cmd->module);
   struct guest_module *m = index < 0 ? NULL : &modules[index];
 
-  if (cmd->op == FB_OWNER) {
+  if (cmd->op == FB_OWNER || cmd->op == FB_CODE_ORIGIN) {
     run_elf_operation(cmd);
     goto done;
   }
