@@ -17,7 +17,14 @@ public final class Payload {
   private static native int unloaded();
   static native boolean mappedImage(String name);
   static native long lastGuestHandle();
+  private static native boolean lookupLoaded(long handle);
   static native long bufferAddress(java.nio.ByteBuffer buffer);
+  static native boolean pointerAuditEnabled();
+  static native long pointerAuditAlloc(int capacity);
+  static native java.nio.ByteBuffer pointerAuditBuffer(long handle);
+  static native void pointerAuditCheck(
+      long handle, java.nio.ByteBuffer buffer, int offset, int length, boolean before);
+  static native void pointerAuditFree(long handle, java.nio.ByteBuffer buffer);
   static native boolean retiredGuestHandle(long handle);
   static native int snappySignal(boolean start);
   private static native int retireCarrier();
@@ -31,6 +38,7 @@ public final class Payload {
     final CountDownLatch idle = new CountDownLatch(1);
     final CountDownLatch retire = new CountDownLatch(1);
     final AtomicReference<Throwable> failure = new AtomicReference<>();
+    long originalHandle;
     Method registered;
   }
 
@@ -38,7 +46,33 @@ public final class Payload {
 
   public static int onLoad() {
     initialized++;
+    ConcurrentUnload test = suspended.get();
+    if (test != null) {
+      verifyLookupDuringLoad(test.originalHandle);
+    }
     return reportDescriptor();
+  }
+
+  private static void verifyLookupDuringLoad(long handle) {
+    CountDownLatch done = new CountDownLatch(1);
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread probe = new Thread(() -> {
+      try {
+        if (handle == 0 || !lookupLoaded(handle)) {
+          throw new AssertionError("Owner lookup failed during JNI_OnLoad");
+        }
+      } catch (Throwable e) {
+        failure.set(e);
+      } finally {
+        done.countDown();
+      }
+    }, "sdk-test-owner-lookup");
+    probe.setDaemon(true);
+    probe.start();
+    await(done);
+    if (failure.get() != null) {
+      throw new AssertionError("Lookup must work without carrier admission", failure.get());
+    }
   }
 
   private static boolean mapped() {
@@ -51,8 +85,8 @@ public final class Payload {
     }
 
     ConcurrentUnload test = suspended.get();
-    // Hold the final native call. Once it returns, only the unload thread
-    // should enter Guest code until the main test starts the capacity probe.
+    // Keep this native call and its Guest stack live while a second caller
+    // enters Guest and while the VM tries to unload a different library.
     if (test != null && result == 1042) {
       test.entered.countDown();
       await(test.resume);
@@ -137,7 +171,9 @@ public final class Payload {
       try (URLClassLoader loader =
                new URLClassLoader(new URL[] {jar}, Payload.class.getClassLoader())) {
         suspended.set(test);
-        test.registered = exercise(loader, image, true).getMethod("checkRegistered");
+        test.registered =
+            loader.loadClass("probe.borrowed.NativeMethods").getMethod("checkRegistered");
+        exercise(loader, image, true);
         test.idle.countDown();
         await(test.retire);
         test.registered = null;
@@ -154,27 +190,25 @@ public final class Payload {
     return thread;
   }
 
-  private static void checkThirdCarrier(Method registered, boolean full) throws Exception {
+  private static void checkAdditionalCarrier(Method registered) throws Exception {
     AtomicReference<Throwable> failure = new AtomicReference<>();
     Thread thread = new Thread(() -> {
       try {
         int value = (Integer) registered.invoke(null);
-        if (value != 4 || full) {
-          throw new AssertionError("Unexpected third carrier result " + value);
+        if (value != 4) {
+          throw new AssertionError("Unexpected concurrent carrier result " + value);
         }
         retireWhenIdle();
       } catch (InvocationTargetException e) {
-        if (!full || !(e.getCause() instanceof OutOfMemoryError)) {
-          failure.set(e.getCause());
-        }
+        failure.set(e.getCause());
       } catch (Throwable e) {
         failure.set(e);
       }
-    }, "sdk-test-third-carrier");
+    }, "sdk-test-additional-carrier");
     thread.start();
     thread.join();
     if (failure.get() != null) {
-      throw new AssertionError("Third carrier check failed", failure.get());
+      throw new AssertionError("Concurrent carrier check failed", failure.get());
     }
   }
 
@@ -207,11 +241,13 @@ public final class Payload {
     Thread holder = null;
     try {
       exercise(loader, original, true);
+      test.originalHandle = lastGuestHandle();
       holder = startHeldCarrier(jar, held, test);
       await(test.entered);
       if (test.failure.get() != null) {
         throw new AssertionError("Cannot enter held JNI callback", test.failure.get());
       }
+      checkAdditionalCarrier(test.registered);
       WeakReference<ClassLoader> weak = new WeakReference<>(loader);
       loader.close();
       loader = null;
@@ -227,12 +263,10 @@ public final class Payload {
         throw new AssertionError("Held JNI callback failed", test.failure.get());
       }
       waitForUnload(weak, 3);
-      checkThirdCarrier(test.registered, true);
+      checkAdditionalCarrier(test.registered);
 
-      // Release this regular lease, retry on another thread, then re-admit
-      // this thread by loading the original inode a second time.
+      // Retire and re-admit this thread when reloading the original image.
       retireWhenIdle();
-      checkThirdCarrier(test.registered, false);
       WeakReference<ClassLoader> reload = invoke(jar, original, true);
       waitForUnload(reload, 4);
     } finally {
@@ -249,6 +283,25 @@ public final class Payload {
       throw new AssertionError("Held JNI carrier failed", test.failure.get());
     }
     waitForUnload(new WeakReference<>(null), 5);
+  }
+
+  /* A focused run avoids unrelated lifecycle fixtures when testing a
+     diagnostic Zstd binary against a previously built SDK snapshot. */
+  public static void runZstdAudit(String jar, String image) throws Throwable {
+    Throwable[] failure = {null};
+    Thread carrier = new Thread(() -> {
+      try {
+        Codecs.run(Paths.get(jar).getParent());
+        retireWhenIdle();
+      } catch (Throwable error) {
+        failure[0] = error;
+      }
+    }, "sdk-zstd-audit-carrier");
+    carrier.start();
+    carrier.join();
+    if (failure[0] != null) {
+      throw failure[0];
+    }
   }
 
   public static void run(String jar, String image) throws Throwable {

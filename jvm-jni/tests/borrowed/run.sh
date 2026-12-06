@@ -26,7 +26,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-timeout "$limit" "${adb_command[@]}" shell am instrument -r -w "$package/.Runner" \
+instrument_args=()
+if [[ ${GW_ZSTD_JNI_GUARDED_COPY:-0} == 1 ]]; then
+  instrument_args=(-e zstd_jni_guarded_copy 1)
+fi
+timeout "$limit" "${adb_command[@]}" shell am instrument -r -w "${instrument_args[@]}" "$package/.Runner" \
   | tr -d '\r' | tee "$output/instrumentation.log"
 grep -q '^INSTRUMENTATION_RESULT: borrowed_sdk=PASS pid=' "$output/instrumentation.log"
 grep -q '^INSTRUMENTATION_CODE: -1$' "$output/instrumentation.log"

@@ -20,6 +20,12 @@ public final class NativeMethods {
   }
 
   private int referenceCallback(int depth) {
+    if (reenterWithReference(0) != 1) {
+      throw new AssertionError("JNI did not complete the first reentrant command");
+    }
+    if (depth == -2) {
+      throw new IllegalArgumentException("Exception from reentrant JNI callback");
+    }
     return reenterWithReference(depth);
   }
 
@@ -47,6 +53,16 @@ public final class NativeMethods {
       throw new AssertionError("Entry reference token was reused");
     }
 
+    try {
+      reenterWithReference(-1);
+      throw new AssertionError("JNI swallowed the callback exception");
+    } catch (IllegalArgumentException expected) {
+      if (!"Exception from reentrant JNI callback".equals(expected.getMessage())) {
+        throw expected;
+      }
+    }
+    expectStaleReference();
+
     if (reenterWithReference(6) != 7 || !retainThroughLocalFrame()) {
       throw new AssertionError("An outer entry reference did not survive nested JNI");
     }
@@ -57,6 +73,7 @@ public final class NativeMethods {
     if (reenterWithReference(2) != 3) {
       throw new AssertionError("JNI did not recover after rejecting a stale reference");
     }
+
     Object kept = new Object();
     Object erased = new Object();
     if (reenterWithArguments(kept, erased, null, 6) != 7) {

@@ -23,6 +23,9 @@ ZSTD_JAR_PATH = "com/github/luben/zstd-jni/1.5.7-6/zstd-jni-1.5.7-6.jar"
 ZSTD_JAR_SHA = (
     "8d6feb1da335f3ab13c584c613e23c7b3c61b392e37956872057baf8f0ca1d6f"
 )
+ZSTD_1_5_7_4_SHA = (
+    "e7f064bf1eab83fa785cf587f657f09649e3b0af6f27caa5382416953b5a35f8"
+)
 NATIVES = {
     "aarch64": (
         183,
@@ -81,11 +84,32 @@ def stage_codecs(lz4, zstd, abi, lib):
     catalog = json.loads((CONFIG / "native-jars.json").read_text())
     lz4_release = next(row for row in catalog if row["id"] == "lz4")
     zstd_release = json.loads((CONFIG / "targets.json").read_text())[abi]
+    zstd_sha = ZSTD_JAR_SHA
+    if (
+        zstd
+        and hashlib.sha256(zstd.read_bytes()).hexdigest() == ZSTD_1_5_7_4_SHA
+    ):
+        # Distant Horizons 2.3.6-b bundles this unchanged Zstd JNI release.
+        zstd_sha = ZSTD_1_5_7_4_SHA
+        arch, digest = {
+            "arm64-v8a": (
+                "aarch64",
+                "845f211af0b13de2ce48693bd79a64d53d1fb0ec8424575f5083e04473ea96c0",
+            ),
+            "x86_64": (
+                "amd64",
+                "e7034df6d025cb028a33cd6b804fe913c3c63b9c606739639e150e4eb319cc7e",
+            ),
+        }[abi]
+        zstd_release = {
+            "zstd_resource": f"linux/{arch}/libzstd-jni-1.5.7-4.so",
+            "zstd_sha256": digest,
+        }
     pins = {
         "lz4": (lz4, lz4_release["jar_sha256"], lz4_release["targets"][abi]),
         "zstd": (
             zstd,
-            ZSTD_JAR_SHA,
+            zstd_sha,
             {
                 "resource": zstd_release["zstd_resource"],
                 "sha256": zstd_release["zstd_sha256"],

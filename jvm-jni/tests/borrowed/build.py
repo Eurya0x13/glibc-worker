@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import zipfile
@@ -17,7 +18,7 @@ JRE_FIXTURE = CORE / "tests/arm64-carrier/embedded-hotspot"
 sys.path.insert(0, str(JRE_FIXTURE))
 sys.path.insert(0, str(CORE / "tests/embedded-jni"))
 from apk_build import create_header, package, run, stage_jre
-from artifact import JAR_SHA, NATIVES, stage_codecs
+from artifact import JAR_SHA, NATIVES, ZSTD_1_5_7_4_SHA, stage_codecs
 from jre import BAMBOO_JRES, DEFAULT_JRE, profile_for
 
 
@@ -143,6 +144,18 @@ def stage_native(args, workspace, lib, target, profile, ndk):
     zstd = args.codecs / "zstd.jar" if args.codecs else args.zstd
     if lz4 or zstd:
         stage_codecs(lz4, zstd, args.abi, lib)
+    if args.zstd_debug_elf:
+        image = args.zstd_debug_elf.read_bytes()
+        machine = 183 if args.abi == "arm64-v8a" else 62
+        if (
+            image[:7] != b"\x7fELF\x02\x01\x01"
+            or struct.unpack_from("<HH", image, 16) != (3, machine)
+            or b"ZSTD_JNI_AUDIT" not in image
+        ):
+            raise ValueError(
+                "Expected matching DEBUG-instrumented Zstd JNI ELF"
+            )
+        (lib / "libtrial_zstd.so").write_bytes(image)
     images.extend(sorted(lib.glob("libtrial_*.so")))
 
     (workspace / "images.tsv").write_text(
@@ -178,6 +191,18 @@ def stage_native(args, workspace, lib, target, profile, ndk):
         "-I" + str(ROOT / "jvm-jni/tests/native/harness"),
         HERE / "host.c",
         *(
+            [
+                "-DDEBUG",
+                "-DGW_POINTER_AUDIT",
+                "-g",
+                "-fno-omit-frame-pointer",
+                HERE / "pointer_audit.c",
+            ]
+            if args.debug_pointer_audit
+            else []
+        ),
+        *(["-DGW_TEST_ZSTD_JNI_AUDIT"] if args.zstd_debug_elf else []),
+        *(
             ["-DGW_TEST_BORROWED_X18"]
             if (snappy or zstd) and args.abi == "arm64-v8a"
             else []
@@ -208,6 +233,16 @@ def main():
     )
     parser.add_argument("--zstd", type=Path, help="pinned original Zstd JAR")
     parser.add_argument(
+        "--zstd-debug-elf",
+        type=Path,
+        help="replace the pinned 1.5.7-4 ELF in a test-only JAR and catalog",
+    )
+    parser.add_argument(
+        "--debug-pointer-audit",
+        action="store_true",
+        help="use DEBUG-only guarded native buffers and pointer auditing",
+    )
+    parser.add_argument(
         "--codecs",
         type=Path,
         help="directory of pinned original x86_64 codec JARs",
@@ -229,6 +264,18 @@ def main():
         parser.error("Original ARM64 codec images use Android's reserved x18")
     if args.codecs and (args.snappy or args.zstd):
         parser.error("--codecs already selects the Snappy and Zstd JARs")
+    if args.zstd_debug_elf and (
+        not args.zstd or not args.debug_pointer_audit or args.codecs
+    ):
+        parser.error("--zstd-debug-elf needs --zstd and --debug-pointer-audit")
+    if (
+        args.zstd_debug_elf
+        and hashlib.sha256(args.zstd.read_bytes()).hexdigest()
+        != ZSTD_1_5_7_4_SHA
+    ):
+        parser.error(
+            "--zstd-debug-elf requires the pinned original 1.5.7-4 JAR"
+        )
     if (
         hashlib.sha256(
             (args.jre / profile["classes"]["path"]).read_bytes()
@@ -261,7 +308,24 @@ def main():
         if args.snappy:
             assets["snappy.jar"] = args.snappy
         if args.zstd:
-            assets["zstd.jar"] = args.zstd
+            if args.zstd_debug_elf:
+                arch = "aarch64" if args.abi == "arm64-v8a" else "amd64"
+                entry = f"linux/{arch}/libzstd-jni-1.5.7-4.so"
+                debug_jar = work / "zstd-debug.jar"
+                with (
+                    zipfile.ZipFile(args.zstd) as original,
+                    zipfile.ZipFile(debug_jar, "w") as output,
+                ):
+                    for info in original.infolist():
+                        data = (
+                            args.zstd_debug_elf.read_bytes()
+                            if info.filename == entry
+                            else original.read(info)
+                        )
+                        output.writestr(info, data)
+                assets["zstd.jar"] = debug_jar
+            else:
+                assets["zstd.jar"] = args.zstd
         # Signing state stays in the test output instead of the temporary workspace.
         key = args.out / "local.jks"
         if key.exists():

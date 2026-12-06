@@ -18,6 +18,9 @@
 #ifdef GW_TEST_SNAPPY_SIGNAL
 #include "snappy-signal.h"
 #endif
+#ifdef GW_POINTER_AUDIT
+#include "pointer_audit.h"
+#endif
 
 struct trial {
   JavaVM *art;
@@ -98,9 +101,42 @@ static jlong JNICALL last_guest_handle(JNIEnv *env, jclass cls) {
   return (jlong)gw_dlopen_last_handle();
 }
 
+static jboolean JNICALL lookup_loaded(JNIEnv *env, jclass cls, jlong handle) {
+  (void)cls;
+  const struct gw_dlopen_api_v1 *api =
+      gw_dlopen_query(GW_DLOPEN_ABI_V1, sizeof *api);
+  if (!api) {
+    return JNI_FALSE;
+  }
+
+  void *entry;
+  struct gw_loader_error error;
+  int miss = api->find(env, (uint64_t)handle,
+                       "Java_probe_borrowed_NativeMethods_hostOnly", "()I",
+                       &entry, &error);
+  if (miss != GW_NOT_FOUND || entry || (*env)->ExceptionCheck(env)) {
+    return JNI_FALSE;
+  }
+
+  int hit = api->find(env, (uint64_t)handle,
+                      "Java_probe_borrowed_NativeMethods_export", "(IJDJI)J",
+                      &entry, &error);
+  return hit == GW_OK && entry && !(*env)->ExceptionCheck(env);
+}
+
 static jlong JNICALL buffer_address(JNIEnv *env, jclass cls, jobject buffer) {
   (void)cls;
   return (jlong)(uintptr_t)(*env)->GetDirectBufferAddress(env, buffer);
+}
+
+static jboolean JNICALL pointer_audit_enabled(JNIEnv *env, jclass cls) {
+  (void)env;
+  (void)cls;
+#ifdef GW_POINTER_AUDIT
+  return JNI_TRUE;
+#else
+  return JNI_FALSE;
+#endif
 }
 
 static jboolean JNICALL retired_guest_handle(JNIEnv *env, jclass cls,
@@ -122,8 +158,16 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
       {"mappedImage", "(Ljava/lang/String;)Z", mapped},
       {"retireCarrier", "()I", retire},
       {"lastGuestHandle", "()J", last_guest_handle},
+      {"lookupLoaded", "(J)Z", lookup_loaded},
       {"retiredGuestHandle", "(J)Z", retired_guest_handle},
       {"bufferAddress", "(Ljava/nio/ByteBuffer;)J", buffer_address},
+      {"pointerAuditEnabled", "()Z", pointer_audit_enabled},
+#ifdef GW_POINTER_AUDIT
+      {"pointerAuditAlloc", "(I)J", gw_audit_alloc},
+      {"pointerAuditBuffer", "(J)Ljava/nio/ByteBuffer;", gw_audit_buffer},
+      {"pointerAuditCheck", "(JLjava/nio/ByteBuffer;IIZ)V", gw_audit_check},
+      {"pointerAuditFree", "(JLjava/nio/ByteBuffer;)V", gw_audit_free},
+#endif
 #ifdef GW_TEST_SNAPPY_SIGNAL
       {"snappySignal", "(Z)I", snappy_signal},
 #endif
@@ -134,8 +178,14 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
                               sizeof methods / sizeof *methods) != JNI_OK) {
     return EPROTO;
   }
-  jmethodID run = (*env)->GetStaticMethodID(
-      env, cls, "run", "(Ljava/lang/String;Ljava/lang/String;)V");
+  jmethodID run =
+      (*env)->GetStaticMethodID(env, cls,
+#ifdef GW_TEST_ZSTD_JNI_AUDIT
+                                "runZstdAudit",
+#else
+                                "run",
+#endif
+                                "(Ljava/lang/String;Ljava/lang/String;)V");
   if (!run) {
     return EPROTO;
   }

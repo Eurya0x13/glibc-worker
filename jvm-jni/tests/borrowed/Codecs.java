@@ -1,6 +1,11 @@
 package probe.borrowed;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -9,7 +14,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Random;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class Codecs {
   private static volatile ByteBuffer[] liveBuffers;
@@ -65,6 +72,9 @@ final class Codecs {
       }
       if ("zstd".equals(codec)) {
         runZstdAddresses(loader);
+        runConcurrentZstdStreams(loader);
+        runBoundaryStreams(loader, false);
+        runBoundaryStreams(loader, true);
       }
       return new WeakReference<>(loader);
     } finally {
@@ -98,6 +108,8 @@ final class Codecs {
     if (inputAddress == 0 || outputAddress == 0 || packedAddress == 0) {
       throw new AssertionError("Zstd expects three direct buffer addresses");
     }
+    System.out.printf("Zstd direct addresses input=0x%016x packed=0x%016x output=0x%016x%n",
+        inputAddress, packedAddress, outputAddress);
 
     Method compress = api.getMethod(
         "compressUnsafe", long.class, long.class, long.class, long.class, int.class, boolean.class);
@@ -125,6 +137,290 @@ final class Codecs {
       throw new AssertionError("Zstd JNI returned an invalid error name");
     }
     System.out.println("Zstd raw JNI address round-trip passed " + size + "/" + packedSize);
+  }
+
+  private static void runConcurrentZstdStreams(ClassLoader loader) throws Exception {
+    Constructor<?> output = loader.loadClass("com.github.luben.zstd.ZstdOutputStream")
+                                .getConstructor(OutputStream.class);
+    Constructor<?> input =
+        loader.loadClass("com.github.luben.zstd.ZstdInputStream").getConstructor(InputStream.class);
+    // Keep more carriers live than fit in either initial table, as independent
+    // Distant Horizons tasks do across stream creation, IO and close.
+    int count = 20;
+    CyclicBarrier live = new CyclicBarrier(count);
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread[] threads = new Thread[count];
+    for (int i = 0; i < count; i++) {
+      final int seed = i;
+      threads[i] = new Thread(() -> {
+        byte[] expected = new byte[128 * 1024 + seed];
+        new Random(seed).nextBytes(expected);
+        try {
+          for (int round = 0; round < 4; round++) {
+            ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+            try (OutputStream stream = (OutputStream) output.newInstance(compressed)) {
+              live.await(15, TimeUnit.SECONDS);
+              stream.write(expected);
+            }
+
+            ByteArrayInputStream encoded = new ByteArrayInputStream(compressed.toByteArray());
+            try (InputStream stream = (InputStream) input.newInstance(encoded)) {
+              byte[] decoded = new byte[expected.length];
+              int offset = 0;
+              while (offset < decoded.length) {
+                int read = stream.read(decoded, offset, decoded.length - offset);
+                if (read <= 0) {
+                  throw new AssertionError("Incomplete Zstd decode");
+                }
+                offset += read;
+              }
+              if (stream.read() != -1 || !Arrays.equals(expected, decoded)) {
+                throw new AssertionError("Concurrent Zstd bytes changed");
+              }
+            }
+          }
+        } catch (Throwable error) {
+          failure.compareAndSet(null, error);
+        } finally {
+          try {
+            Payload.retireWhenIdle();
+          } catch (Throwable error) {
+            failure.compareAndSet(null, error);
+          }
+        }
+      }, "sdk-zstd-stream-" + i);
+      threads[i].start();
+    }
+    for (Thread thread : threads) {
+      thread.join();
+    }
+    if (failure.get() != null) {
+      throw new AssertionError("Concurrent Zstd stream round-trip failed", failure.get());
+    }
+    System.out.println("Concurrent Zstd streams passed carriers=" + count);
+  }
+
+  private static final int[] ZSTD_LENGTHS = {0, 0x3fff, 0x4000, 0x4001, 0x1000f, 0x10010, 0x10011};
+  private static final int[] ZSTD_OFFSETS = {0, 1, 17};
+
+  private static void runBoundaryStreams(ClassLoader loader, boolean direct) throws Exception {
+    final int count = 12;
+    CyclicBarrier start = new CyclicBarrier(count);
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread[] workers = new Thread[count];
+    for (int i = 0; i < count; i++) {
+      final int worker = i;
+      workers[i] = new Thread(() -> {
+        try {
+          start.await(30, TimeUnit.SECONDS);
+          for (int length : ZSTD_LENGTHS) {
+            for (int offset : ZSTD_OFFSETS) {
+              byte[] source = new byte[length + offset + 19];
+              new Random(0x5a17L + worker * 1009L + length * 31L + offset).nextBytes(source);
+              byte[] expected = Arrays.copyOfRange(source, offset, offset + length);
+              if (direct) {
+                directBoundaryRoundTrip(loader, expected, offset);
+              } else {
+                arrayBoundaryRoundTrip(loader, source, offset, expected);
+              }
+            }
+          }
+        } catch (Throwable error) {
+          failure.compareAndSet(
+              null, new AssertionError("worker=" + worker + " direct=" + direct, error));
+        } finally {
+          try {
+            Payload.retireWhenIdle();
+          } catch (Throwable error) {
+            failure.compareAndSet(null, error);
+          }
+        }
+      }, "sdk-zstd-boundary-" + (direct ? "direct-" : "array-") + i);
+      workers[i].start();
+    }
+    for (Thread worker : workers) {
+      worker.join();
+    }
+    if (failure.get() != null) {
+      throw new AssertionError("Zstd boundary stream round-trip failed", failure.get());
+    }
+    System.out.println("Zstd boundary streams passed direct=" + direct + " carriers=" + count);
+  }
+
+  private static void arrayBoundaryRoundTrip(
+      ClassLoader loader, byte[] source, int offset, byte[] expected) throws Exception {
+    ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+    try (OutputStream stream =
+             (OutputStream) loader.loadClass("com.github.luben.zstd.ZstdOutputStream")
+                 .getConstructor(OutputStream.class)
+                 .newInstance(encoded)) {
+      stream.write(source, offset, expected.length);
+      stream.flush();
+    }
+    byte[] decoded = new byte[expected.length + offset + 19];
+    Arrays.fill(decoded, (byte) 0x6d);
+    try (
+        InputStream stream = (InputStream) loader.loadClass("com.github.luben.zstd.ZstdInputStream")
+            .getConstructor(InputStream.class)
+            .newInstance(new ByteArrayInputStream(encoded.toByteArray()))) {
+      int pos = 0;
+      while (pos < expected.length) {
+        int n = stream.read(decoded, offset + pos, Math.min(0x4000, expected.length - pos));
+        if (n <= 0)
+          throw new AssertionError("Incomplete decode at " + pos);
+        pos += n;
+      }
+      if (stream.read() != -1)
+        throw new AssertionError("Unexpected trailing output");
+    }
+    if (!Arrays.equals(expected, Arrays.copyOfRange(decoded, offset, offset + expected.length))) {
+      throw new AssertionError(
+          "Array data changed length=" + expected.length + " offset=" + offset);
+    }
+    for (int i = 0; i < decoded.length; i++) {
+      if ((i < offset || i >= offset + expected.length) && decoded[i] != (byte) 0x6d) {
+        throw new AssertionError("Array guard changed at " + i);
+      }
+    }
+  }
+
+  private static final class AuditDirect implements AutoCloseable {
+    final long handle;
+    final ByteBuffer parent;
+    final ByteBuffer view;
+
+    AuditDirect(int length, int offset) {
+      int capacity = length + offset + 32;
+      handle = Payload.pointerAuditEnabled() ? Payload.pointerAuditAlloc(capacity) : 0;
+      ByteBuffer allocated = null;
+      try {
+        allocated =
+            handle != 0 ? Payload.pointerAuditBuffer(handle) : ByteBuffer.allocateDirect(capacity);
+        if (allocated == null)
+          throw new OutOfMemoryError("direct audit buffer");
+        for (int i = 0; i < allocated.capacity(); i++) allocated.put(i, (byte) 0x6d);
+        allocated.position(8).limit(allocated.capacity() - 8);
+        view = allocated.slice();
+        parent = allocated;
+      } catch (Throwable t) {
+        if (handle != 0)
+          Payload.pointerAuditFree(handle, allocated);
+        throw t;
+      }
+    }
+
+    void check(int offset, int length, boolean before) {
+      if (handle != 0)
+        Payload.pointerAuditCheck(handle, view, offset, length, before);
+    }
+
+    @Override
+    public void close() {
+      if (handle != 0)
+        Payload.pointerAuditFree(handle, parent);
+    }
+  }
+
+  private static void checkDirectGuards(ByteBuffer buffer, int offset, int length) {
+    ByteBuffer whole = buffer.duplicate();
+    whole.clear();
+    for (int i = 0; i < whole.capacity(); i++) {
+      if ((i < offset || i >= offset + length) && whole.get(i) != (byte) 0x6d) {
+        throw new AssertionError(
+            "Direct guard changed at " + i + " offset=" + offset + " length=" + length);
+      }
+    }
+  }
+
+  private static void directBoundaryRoundTrip(ClassLoader loader, byte[] expected, int offset)
+      throws Exception {
+    Class<?> comp = loader.loadClass("com.github.luben.zstd.ZstdCompressCtx");
+    Class<?> decomp = loader.loadClass("com.github.luben.zstd.ZstdDecompressCtx");
+    Class<?> directive = loader.loadClass("com.github.luben.zstd.EndDirective");
+    Object end = directive.getField("END").get(null);
+    long bound = (Long) loader.loadClass("com.github.luben.zstd.Zstd")
+                     .getMethod("compressBound", long.class)
+                     .invoke(null, (long) expected.length);
+    try (AuditDirect sourceAlloc = new AuditDirect(expected.length, offset);
+        AuditDirect packedAlloc = new AuditDirect((int) bound, offset);
+        AuditDirect decodedAlloc = new AuditDirect(expected.length, offset)) {
+      ByteBuffer source = sourceAlloc.view;
+      source.position(offset);
+      source.put(expected);
+      source.position(offset).limit(offset + expected.length);
+      ByteBuffer packed = packedAlloc.view;
+      packed.position(offset).limit(offset + (int) bound);
+      Object c = comp.getConstructor().newInstance();
+      try {
+        Method compress = comp.getMethod(
+            "compressDirectByteBufferStream", ByteBuffer.class, ByteBuffer.class, directive);
+        boolean done;
+        do {
+          int in = source.position(), out = packed.position();
+          int inLength = source.remaining(), outLength = packed.remaining();
+          sourceAlloc.check(in, inLength, true);
+          packedAlloc.check(out, outLength, true);
+          try {
+            done = (Boolean) compress.invoke(c, packed, source, end);
+          } finally {
+            packedAlloc.check(out, outLength, false);
+            sourceAlloc.check(in, inLength, false);
+          }
+          checkDirectGuards(source, offset, expected.length);
+          checkDirectGuards(packed, offset, (int) bound);
+          if (!done && source.position() == in && packed.position() == out) {
+            throw new AssertionError("Compression made no progress");
+          }
+          if (!done && !packed.hasRemaining())
+            throw new AssertionError("Compressed buffer exhausted");
+        } while (!done);
+      } finally {
+        ((AutoCloseable) c).close();
+      }
+      if (source.hasRemaining())
+        throw new AssertionError("Compression left input");
+      int endPos = packed.position();
+      packed.limit(endPos).position(offset);
+      ByteBuffer decoded = decodedAlloc.view;
+      decoded.position(offset).limit(offset + expected.length);
+      Object d = decomp.getConstructor().newInstance();
+      try {
+        Method decompress = decomp.getMethod(
+            "decompressDirectByteBufferStream", ByteBuffer.class, ByteBuffer.class);
+        boolean done;
+        do {
+          int in = packed.position(), out = decoded.position();
+          int inLength = packed.remaining(), outLength = decoded.remaining();
+          packedAlloc.check(in, inLength, true);
+          decodedAlloc.check(out, outLength, true);
+          try {
+            done = (Boolean) decompress.invoke(d, decoded, packed);
+          } finally {
+            decodedAlloc.check(out, outLength, false);
+            packedAlloc.check(in, inLength, false);
+          }
+          checkDirectGuards(packed, offset, (int) bound);
+          checkDirectGuards(decoded, offset, expected.length);
+          if (!done && packed.position() == in && decoded.position() == out) {
+            throw new AssertionError("Decompression made no progress");
+          }
+          if (!done && (!packed.hasRemaining() || !decoded.hasRemaining())) {
+            throw new AssertionError("Incomplete direct stream");
+          }
+        } while (!done);
+      } finally {
+        ((AutoCloseable) d).close();
+      }
+      if (packed.hasRemaining() || decoded.position() != offset + expected.length) {
+        throw new AssertionError("Direct stream lengths changed");
+      }
+      for (int i = 0; i < expected.length; i++) {
+        if (decoded.get(offset + i) != expected[i]) {
+          throw new AssertionError("Direct data changed length=" + expected.length
+              + " offset=" + offset + " index=" + i);
+        }
+      }
+    }
   }
 
   private static void runSnappySignal(ClassLoader loader) throws Exception {

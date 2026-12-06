@@ -31,19 +31,21 @@ two fresh ClassLoaders in a single embedded HotSpot. The first uses
 logical Guest TLS, and a Java callback on the original bionic carrier.
 The fixture checks `JNI_OnUnload` and requires removal from process mappings
 before reloading or shutting down. It holds a Guest-to-Java callback while
-HotSpot collects a different module's class loader, checks that the image
-stays mapped until the callback returns, then checks unload and re-admission
-with both ordinary carriers occupied.
+HotSpot collects a different module's class loader. Another caller can still
+enter Guest. The image stays mapped until the callback returns, and the
+fixture then checks unload, carrier retirement and re-admission.
 
 Use `--artifact` to select BambooJDK 8, 17, 21 or 25. The x86_64 CI matrix also
 passes `--codecs` with the pinned Snappy, LZ4 and Zstd JARs. Each original JAR
 extracts its own library and completes a compression round-trip across two
 class loaders using the package from the release workflow.
 
-Use `--zstd PATH` to include the pinned Zstd JNI 1.5.7-6 JAR on either ABI.
+Use `--zstd PATH` to include the pinned Zstd JNI 1.5.7-6 or 1.5.7-4 JAR on
+either ABI. Distant Horizons 2.3.6-b bundles 1.5.7-4.
 The test calls its raw-address compression and decompression methods with
 live direct buffers and checks the JNI error string. ARM64 enables the
-SDK's x18 guard for this image.
+SDK's x18 guard for this image. Twenty simultaneous streams exercise carrier
+growth, compression, decompression and close, then retire their carriers.
 
 For ARM64, pass `--snappy PATH` pointing to the pinned Snappy Java 1.1.10.12
 JAR. The APK enables `GW_HOST_BORROWED_X18` on the installed SDK and records
