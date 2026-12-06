@@ -41,12 +41,21 @@ GW_BORROWED_TEST_TIMEOUT=300 jvm-jni/tests/borrowed/run.sh \
 python3 jvm-jni/tests/borrowed/verify_zstd_jni_audit.py --critical-mode raw \
   "$out/raw/native.log"
 
-GW_ZSTD_JNI_GUARDED_COPY=1 GW_BORROWED_TEST_TIMEOUT=300 \
-  jvm-jni/tests/borrowed/run.sh "$GW_ABI" "$ANDROID_SERIAL" \
-  "$out/jni-app/borrowed-sdk.apk" "$out/copy"
+python3 jvm-jni/tests/borrowed/build_zstd_jni_audit.py \
+  --source "$ZSTD_SOURCE" --cc aarch64-linux-gnu-gcc --guarded-copy \
+  --out "$out/zstd-audit-copy.so"
+python3 jvm-jni/tests/borrowed/build.py --abi "$GW_ABI" --artifact "$GW_JRE_ARTIFACT" \
+  --sdk "$GW_SDK" --jre "$JRE_HOME" --zstd "$ZSTD_JAR" \
+  --debug-pointer-audit --zstd-debug-elf "$out/zstd-audit-copy.so" --out "$out/jni-app-copy"
+GW_BORROWED_TEST_TIMEOUT=300 jvm-jni/tests/borrowed/run.sh \
+  "$GW_ABI" "$ANDROID_SERIAL" "$out/jni-app-copy/borrowed-sdk.apk" "$out/copy"
 python3 jvm-jni/tests/borrowed/verify_zstd_jni_audit.py --critical-mode copy \
   "$out/copy/native.log"
 ```
+
+The diagnostic ELF records its critical-array mode at build time. The GNU
+loader starts with its own environment, so setting a variable in ART has no
+effect on Guest `getenv`.
 
 `--zstd-debug-elf` requires the pinned 1.5.7-4 JAR and the test fixture's
 `--debug-pointer-audit`. It replaces only the selected native resource in a

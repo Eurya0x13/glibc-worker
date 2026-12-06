@@ -71,13 +71,11 @@ static void scenario(int kind) {
     _exit(43);
   }
   close(pipefd[1]);
-  if (kind >= 5 && setenv("GW_ZSTD_JNI_GUARDED_COPY", "1", 1)) {
-    _exit(45);
-  }
   JNIEnv iface = &table;
   JNIEnv *env = &iface;
   struct fake_array dst = {{0}}, src = {{0}};
-  struct zj_trace t = zj_init(env, "test", (jarray)&dst, (jarray)&src);
+  struct zj_trace t =
+      zj_init(env, "test", (jarray)&dst, (jarray)&src, kind >= 5);
   void *d = zj_pin(&t, env, &t.dst);
   void *s = zj_pin(&t, env, &t.src);
   ZSTD_outBuffer out = {t.dst.work, kind == 2 ? 65u : 64u, 3};

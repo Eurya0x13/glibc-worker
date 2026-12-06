@@ -79,7 +79,7 @@ static void zj_line(const char *path, const char *operation, const char *role,
 /* Called before any critical pin. GetArrayLength is never called while pinned.
  */
 static struct zj_trace zj_init(JNIEnv *env, const char *operation, jarray dst,
-                               jarray src) {
+                               jarray src, int guarded_copy) {
   struct zj_trace t = {0};
   t.operation = operation;
   t.tid = (long)syscall(SYS_gettid);
@@ -89,8 +89,7 @@ static struct zj_trace zj_init(JNIEnv *env, const char *operation, jarray dst,
   t.dst.mode = t.src.mode = -1;
   t.dst.length = dst ? (*env)->GetArrayLength(env, dst) : 0;
   t.src.length = src ? (*env)->GetArrayLength(env, src) : 0;
-  const char *mode = getenv("GW_ZSTD_JNI_GUARDED_COPY");
-  t.guarded_copy = mode && !strcmp(mode, "1");
+  t.guarded_copy = guarded_copy;
   if (t.guarded_copy) {
     struct zj_pin *pins[] = {&t.dst, &t.src};
     for (int i = 0; i < 2; ++i) {

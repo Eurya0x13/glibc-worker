@@ -19,6 +19,11 @@ def main():
         help="local zstd-jni Git checkout with the pinned commit",
     )
     parser.add_argument("--cc", default="aarch64-linux-gnu-gcc")
+    parser.add_argument(
+        "--guarded-copy",
+        action="store_true",
+        help="use guarded Guest buffers for critical array streaming",
+    )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     args.out = args.out.resolve()
@@ -58,6 +63,7 @@ def main():
             "-D_GNU_SOURCE",
             "-DDEBUG",
             "-DGW_ZSTD_JNI_AUDIT",
+            f"-DGW_ZSTD_JNI_GUARDED_COPY={int(args.guarded_copy)}",
             "-DZSTD_LEGACY_SUPPORT=4",
             "-DZSTD_MULTITHREAD=1",
             "-fPIC",
@@ -81,6 +87,7 @@ def main():
     info = {
         "upstream_commit": REVISION,
         "compiler": args.cc,
+        "critical_mode": "copy" if args.guarded_copy else "raw",
         "flags": [flag.replace(str(source), "<source>") for flag in flags],
         "audit_header_sha256": hashlib.sha256(
             (HERE / "zstd_jni_audit.h").read_bytes()

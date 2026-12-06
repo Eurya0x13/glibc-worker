@@ -19,7 +19,6 @@ import java.util.concurrent.TimeUnit;
 
 public final class Runner extends Instrumentation {
   private static final CountDownLatch visible = new CountDownLatch(1);
-  private boolean zstdJniGuardedCopy;
   private static native void runHotSpot(String nativeDirectory, String aliases, String files);
 
   public static final class Foreground extends Activity {
@@ -42,7 +41,6 @@ public final class Runner extends Instrumentation {
   @Override
   public void onCreate(Bundle args) {
     super.onCreate(args);
-    zstdJniGuardedCopy = args != null && "1".equals(args.getString("zstd_jni_guarded_copy"));
     start();
   }
 
@@ -78,9 +76,6 @@ public final class Runner extends Instrumentation {
         files, new File(nativeDirectory), context.getAssets().open("glibc-libs.tsv"));
     Os.setenv("GW_DOMAIN_JAR",
         new File(files, "launcher.jar") + ":" + new File(files, "helpers.jar"), true);
-    if (zstdJniGuardedCopy) {
-      Os.setenv("GW_ZSTD_JNI_GUARDED_COPY", "1", true);
-    }
     System.loadLibrary("borrowed_test");
     runHotSpot(nativeDirectory, aliases.toString(), files.toString());
     if (pid != Process.myPid() || tid != Process.myTid()) {

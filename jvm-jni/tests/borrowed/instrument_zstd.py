@@ -76,7 +76,8 @@ def pair_stream(body, operation, decompress):
         body,
         marker,
         marker + f"\n{GUARD}\n"
-        f'    struct zj_trace trace = zj_init(env, "{operation}", dst, src);\n#endif',
+        f'    struct zj_trace trace = zj_init(env, "{operation}", dst, src,\n'
+        "                                    GW_ZSTD_JNI_GUARDED_COPY);\n#endif",
     )
     for role in ("dst", "src"):
         body = once(body, *pin(role))
@@ -111,7 +112,8 @@ def finish_stream(body, operation, directive):
         body,
         marker,
         marker + f"\n{GUARD}\n"
-        f'    struct zj_trace trace = zj_init(env, "{operation}", dst, NULL);\n#endif',
+        f'    struct zj_trace trace = zj_init(env, "{operation}", dst, NULL,\n'
+        "                                    GW_ZSTD_JNI_GUARDED_COPY);\n#endif",
     )
     body = once(body, *pin("dst"))
     marker = "        ZSTD_inBuffer input = {NULL, 0, 0};"
