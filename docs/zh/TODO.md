@@ -77,7 +77,7 @@ Host 负责 VM 入口、JNI 引用、异常和进程信号链。Guest 负责 GNU
 - [x] **12. 分清生产能力与夹具能力。** 移出生产装载中的 conformance 测试符号
   约定和共享布局中的夹具状态。对正式借用 SDK、可选恢复和夹具分别列出实际
   能力，并使用对应成品验收。
-- [ ] **13. 统一 GNU owner 和上下文构造。** 由 core 管理进程级 owner、启动证明
+- [x] **13. 统一 GNU owner 和上下文构造。** 由 core 管理进程级 owner、启动证明
   及各架构的上下文布局。JNI 用显式入口接入，消除跨层手写寄存器数组索引。
 - [ ] **14. 补齐 TLS 所有权。** 刷新前绑定并验证载体租约、物理 TP 与静止条件。
   明确 C++ `thread_local` 析构的 DSO 持有与回收，或在准入时明确拒绝超出
@@ -100,8 +100,8 @@ Host 负责 VM 入口、JNI 引用、异常和进程信号链。Guest 负责 GNU
 
 ## 其他待办
 
-- [ ] 在 `experiment/zig-bindings` 评估仍有独立收益的局部 C 到 Zig 迁移。
-  保持公开 C ABI，比较正确性、构建要求和性能。
+- [ ] 按模块把项目剩余的 C 实现迁移到 Zig，保留公开 C ABI，并逐项在
+  支持的架构上验收。
 - [ ] 有可置位 `FPCR.IOE` 的 ARM64 设备时验证硬件 `SIGFPE`。
   [条件验收](../../core/docs/zh/BORROWED_CARRIER.md#arm64-硬件-sigfpe)
 

@@ -116,7 +116,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
   conformance symbol hooks from production loading and fixture state
   from the shared layout. Document and test actual artifacts for the
   borrowed SDK, optional recovery, and fixtures separately.
-- [ ] **13. Unify GNU owner and context construction.** Put process-wide
+- [x] **13. Unify GNU owner and context construction.** Put process-wide
   owner state, startup acknowledgement, and per-architecture context
   layout in core. Give JNI explicit entry points and remove manual
   register-array indices across layers.

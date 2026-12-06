@@ -5,6 +5,7 @@
 #include "loader_backend_internal.h"
 #include "nonlocal-mask.h"
 #include "signal_channel.h"
+#include "owner_bootstrap.h"
 #include <time.h>
 #include <errno.h>
 #if defined(__ANDROID__) && defined(__aarch64__)
@@ -13,7 +14,6 @@
 #ifdef GW_DOMAIN_NONLOCAL
 #include "signal-stack.h"
 #endif
-extern long launch_guest(unsigned long, void *, void *);
 extern void domain_start(void);
 extern __typeof__(gw_host_futex_wait) gw_host_futex_wait __attribute__((weak));
 struct jni_domain_session session;
@@ -133,20 +133,12 @@ void gw_domain_abort_call(struct fb_call *call, int sequence) {
     c->guest_altstack = c->exchange.interrupted_guest_altstack;
   }
   struct domain abort = c->exchange.guest;
-  abort.sp = c->abort_stack + 65536;
-  abort.pc = (uintptr_t)domain_start;
-#if defined(__aarch64__)
-  abort.saved[12] = c->exchange.interrupted_control[2];
-  abort.saved[21] = c->exchange.interrupted_control[0];
-  abort.saved[22] = c->exchange.interrupted_control[1];
-  abort.saved[0] = (uintptr_t)c;
-  abort.saved[1] = (uintptr_t)c->abort_entry;
-#else
-  abort.saved[6] = c->exchange.interrupted_control[0];
-  abort.saved[7] = c->exchange.interrupted_control[1];
-  abort.saved[2] = (uintptr_t)c;
-  abort.saved[3] = (uintptr_t)c->abort_entry;
-#endif
+  const struct gw_domain_controls interrupted = {
+      .fp = {c->exchange.interrupted_control[0],
+             c->exchange.interrupted_control[1]},
+      .platform = c->exchange.interrupted_control[2]};
+  gw_domain_restart(&abort, c->abort_stack + 65536, (uintptr_t)domain_start,
+                    (uintptr_t)c, (uintptr_t)c->abort_entry, &interrupted);
   /* A Host AUTODISARM handler may leave its stack disabled or install another
    * stack before jumping. Keep that actual Host state across Guest abort. */
   gw_signal_stack_get(&c->exchange.host_altstack);
@@ -615,64 +607,32 @@ int domain_owner_start(const char *loader, const char *libraries,
                                 .required = required,
                                 .session_address = (uintptr_t)&session};
 
-  struct gw_bootstrap_image image;
-  int error = gw_bootstrap_map_checked(loader, &image);
+  char pointer[32];
+  snprintf(pointer, sizeof pointer, "%lx",
+           (unsigned long)(uintptr_t)&gw_jni_startup);
+  const char *arguments[] = {pointer};
+  const struct gw_borrowed_owner_config launch = {.loader_path = loader,
+                                                  .library_path = libraries,
+                                                  .program_path = service,
+                                                  .arguments = arguments,
+                                                  .argument_count = 1};
+  const struct gw_owner_note note = {.name = GW_DOMAIN_NOTE_OWNER,
+                                     .type = GW_DOMAIN_NOTE_TYPE,
+                                     .version = GW_JNI_BOOTSTRAP_VERSION};
+  struct gw_owner_proof proof;
+  int error =
+      gw_owner_start_checked(&launch, &note, &session.owner_start_mask, &proof);
   if (error) {
-    return error;
-  }
-  int service_fd;
-  error =
-      gw_bootstrap_open_note(service, GW_DOMAIN_NOTE_OWNER, GW_DOMAIN_NOTE_TYPE,
-                             GW_JNI_BOOTSTRAP_VERSION, &service_fd);
-  if (error) {
-    munmap(image.base, image.size);
     return error;
   }
 
-  const size_t size = 2 * 1024 * 1024;
-  void *stack = stack_alloc(size);
-  if (!stack) {
-    error = errno;
-    close(service_fd);
-    munmap(image.base, image.size);
-    return error;
-  }
-  char pointer[32], opened[48];
-  snprintf(pointer, sizeof pointer, "%lx",
-           (unsigned long)(uintptr_t)&gw_jni_startup);
-  snprintf(opened, sizeof opened, "/proc/self/fd/%d", service_fd);
-  char *arguments[] = {(char *)loader, "--library-path", (char *)libraries,
-                       opened, pointer};
-  void *sp;
-  error = gw_bootstrap_stack_checked(image, stack, size, arguments, 5, &sp);
-  long tid = 0;
-  if (!error) {
-    uint64_t mask = gw_nonlocal_mask_block();
-    session.owner_start_mask = mask;
-    tid = launch_guest(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND |
-                           CLONE_THREAD | CLONE_SYSVSEM,
-                       sp, image.entry);
-    gw_nonlocal_mask_restore(mask);
-    if (tid < 0) {
-      error = (int)-tid;
-    }
-  }
-  if (error) {
-    size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    close(service_fd);
-    munmap((char *)stack - page, size + 2 * page);
-    munmap(image.base, image.size);
-    return error;
-  }
-  /* Once cloned, the stack and loader are process-pinned, including errors.
-   * A published ready flag does not prove that the kernel has exited a thread.
-   * Keep the validated service fd on timeout: the loader may yet open its
-   * /proc path, which must continue to identify the original file. */
+  /* The pinned descriptor must remain valid while a late supervisor might
+     still be opening it. Only the fixed startup reply proves consumption. */
   error = wait_for_owner(&gw_jni_startup.complete, 1);
   if (error) {
     return error;
   }
-  close(service_fd);
+  gw_owner_release_proof(&proof);
   return gw_jni_boot_status(&gw_jni_startup);
 }
 
@@ -744,19 +704,8 @@ int gw_domain_context_start(struct host_context *host) {
     }
     goto fail;
   }
-  e->guest.pc = (uintptr_t)domain_start;
-#if defined(__aarch64__)
-  e->guest.saved[0] = (uintptr_t)c;
-  e->guest.saved[1] = (uintptr_t)session.entry;
-  if (borrowed) {
-    __asm__ volatile("mov %0, x18" : "=r"(e->guest.saved[12]));
-  }
-#else
-  e->guest.saved[2] = (uintptr_t)c;
-  e->guest.saved[3] = (uintptr_t)session.entry;
-  __asm__ volatile("stmxcsr %0" : "=m"(e->guest.saved[6]));
-  __asm__ volatile("fnstcw %0" : "=m"(e->guest.saved[7]));
-#endif
+  gw_domain_seed(&e->guest, (uintptr_t)domain_start, (uintptr_t)c,
+                 (uintptr_t)session.entry, borrowed);
 #ifdef GW_DOMAIN_NONLOCAL
   uint64_t host_mask = gw_nonlocal_mask_block();
   c->guest_mask = host_mask;

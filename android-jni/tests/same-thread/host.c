@@ -184,6 +184,9 @@ int main(int argc, char **argv) {
             atomic_load(&gw_jni_startup.complete), gw_jni_startup.error);
     return 1;
   }
+  const struct gw_borrowed_owner_config second_owner = {
+      .loader_path = argv[1], .library_path = argv[2], .program_path = argv[3]};
+  REQUIRE(gw_borrowed_owner_start(&second_owner, NULL) == EALREADY);
   REQUIRE(full_host_ready(&gw_jni_startup) == JNI_OK);
   loader = gw_loader_query(GW_LOADER_ABI_V1, sizeof *loader);
   REQUIRE(loader);

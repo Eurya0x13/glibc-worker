@@ -14,7 +14,7 @@
 | JSON | 2 空格，与生成工具一致 |
 | Zig | 固定 Zig 0.16.0 的 `zig fmt`，4 空格 |
 
-维护 Host 存储源码及构建 android-jni 需要 Zig 0.16.0；格式脚本调用 `zig fmt`。core 和 bionic-dlopen 自身的构建不依赖 Zig。
+构建 Core 和 android-jni 需要 Zig 0.16.0。格式脚本调用 `zig fmt`。
 
 C / 头文件 / Java 的函数、类型定义之间保留一个空行，由
 `SeparateDefinitionBlocks: Always` 自动维护。源码链接中的不可拆分 URL 可单独占行并超过列宽，保持链接可直接访问；其余注释遵循相应列宽。

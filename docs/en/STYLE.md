@@ -14,7 +14,7 @@ Maintained sources use UTF-8, LF, spaces and one final newline. Defaults live in
 | JSON | 2 spaces, matching generators |
 | Zig | Pinned Zig 0.16.0 `zig fmt`, 4 spaces |
 
-Maintaining Host stores and building android-jni require Zig 0.16.0. The formatter invokes `zig fmt`; core and bionic-dlopen builds themselves do not require Zig.
+Building Core and android-jni requires Zig 0.16.0. The formatter invokes `zig fmt`.
 
 Separate C/header/Java function and type definitions by one blank line (`SeparateDefinitionBlocks: Always`). Indivisible source URLs may occupy their own line beyond the limit; keep other comments within the configured width.
 

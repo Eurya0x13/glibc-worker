@@ -231,11 +231,35 @@ def compile(cc, target, files, extra, *, optimization="-O2"):
     subprocess.run(command, check=True)
 
 
+core_zig = out / "native-core"
+subprocess.run(
+    [
+        "zig",
+        "build",
+        "--build-file",
+        str(root / "core/build.zig"),
+        "--prefix",
+        str(core_zig),
+        "--cache-dir",
+        str(core_zig / "cache"),
+        "--global-cache-dir",
+        str(root / "core/build/zig-global-cache"),
+        "-Dcpu=baseline",
+        *([f"-Dtarget={triple}.29"] if android else []),
+    ],
+    check=True,
+)
+
 compile(
     host_cc,
     "host",
     host_sources,
-    [*host_flags, out / "host_store.o", host_ffi / "lib/libffi.a"],
+    [
+        *host_flags,
+        core_zig / "core_runtime.o",
+        out / "host_store.o",
+        host_ffi / "lib/libffi.a",
+    ],
 )
 
 guest_sources = [
@@ -449,6 +473,7 @@ files = [
     *guest_sources,
     project / "src/guest/native_plan.h",
     source / "module.c",
+    core_zig / "core_runtime.o",
     project / "src/common/domain_transport.h",
     core / "signal-registry.inc",
     core / "signals.h",

@@ -143,6 +143,23 @@ def build(args, output):
         (cc, "catalog-linux", desktop_jni),
         (android_cc, "catalog-android", []),
     ):
+        arch = "aarch64" if args.abi == "arm64-v8a" else "x86_64"
+        abi = "android.29" if name == "catalog-android" else "gnu"
+        core_zig = output / (name + "-core")
+        command(
+            "zig",
+            "build",
+            "--build-file",
+            CORE / "build.zig",
+            "--prefix",
+            core_zig,
+            "--cache-dir",
+            core_zig / "cache",
+            "--global-cache-dir",
+            CORE / "build/zig-global-cache",
+            f"-Dtarget={arch}-linux-{abi}",
+            "-Dcpu=baseline",
+        )
         command(
             compiler,
             *flags,
@@ -157,10 +174,12 @@ def build(args, output):
             bootstrap / "loader_image.c",
             bootstrap / "clone.S",
             bootstrap / "borrowed-owner.c",
+            core_zig / "core_runtime.o",
             "-pthread",
             "-o",
             output / name,
         )
+        shutil.rmtree(core_zig)
     return {path.name: sha(path) for path in sorted(output.iterdir())}
 
 

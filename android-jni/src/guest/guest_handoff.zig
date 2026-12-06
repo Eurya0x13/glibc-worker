@@ -6,4 +6,5 @@ comptime {
     _ = @import("elf_executor.zig");
     _ = @import("jni_layout");
     _ = @import("bootstrap_wire");
+    @import("domain_context").exportControlReader();
 }

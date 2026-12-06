@@ -52,6 +52,10 @@ pub fn build(b: *std.Build) void {
         .stack_check = false,
         .stack_protector = false,
     });
+    const domain_context = b.createModule(.{
+        .root_source_file = b.path("../core/src/domain/context.zig"),
+    });
+    guest_module.addImport("domain_context", domain_context);
     guest_module.addImport("handoff_frame", frame);
     guest_module.addImport("jni_layout", layout);
     guest_module.addImport("bootstrap_wire", bootstrap_wire);

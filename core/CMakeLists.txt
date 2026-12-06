@@ -7,8 +7,33 @@ if(ANDROID)
   add_compile_options(-fno-emulated-tls)
 endif()
 enable_language(ASM)
+find_program(GW_ZIG_EXECUTABLE NAMES zig REQUIRED)
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+  set(core_zig_target aarch64-linux-android.29)
+elseif(ANDROID_ABI STREQUAL "x86_64")
+  set(core_zig_target x86_64-linux-android.29)
+elseif(CMAKE_CROSSCOMPILING)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    set(core_zig_target aarch64-linux-gnu)
+  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
+    set(core_zig_target x86_64-linux-gnu)
+  else()
+    message(FATAL_ERROR "Unsupported Core target: ${CMAKE_SYSTEM_PROCESSOR}")
+  endif()
+else()
+  set(core_zig_target native)
+endif()
+set(core_runtime_object "${CMAKE_CURRENT_BINARY_DIR}/core_runtime.o")
+add_custom_command(OUTPUT "${core_runtime_object}"
+  COMMAND ${GW_ZIG_EXECUTABLE} build --build-file "${CMAKE_CURRENT_SOURCE_DIR}/build.zig"
+    --prefix "${CMAKE_CURRENT_BINARY_DIR}" --cache-dir "${CMAKE_CURRENT_BINARY_DIR}/zig-cache"
+    --global-cache-dir "${CMAKE_CURRENT_SOURCE_DIR}/build/zig-global-cache"
+    -Dtarget=${core_zig_target} -Dcpu=baseline
+  DEPENDS build.zig src/core_runtime.zig src/bootstrap/owner.zig src/domain/context.zig
+  VERBATIM)
+set_source_files_properties("${core_runtime_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
 add_library(core STATIC src/bootstrap/loader_image.c src/bootstrap/clone.S
-  src/bootstrap/borrowed-owner.c
+  ${core_runtime_object} src/bootstrap/borrowed-owner.c
   src/domain/signal-contract.c src/domain/host-fault-chain.c)
 add_library(domains STATIC src/domain/switch.S src/domain/start.S
   src/domain/signals.c src/domain/signal-entry.S src/domain/signal-router.c

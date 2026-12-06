@@ -186,14 +186,11 @@ static int signal_call_host(struct gw_signal_execution *source,
                                     .tp = source->host.tp,
                                     .info = argument,
                                     .context = context};
-#if defined(__aarch64__)
-  call.x18 = source->host.saved[12];
-  call.control[0] = source->host.saved[21];
-  call.control[1] = source->host.saved[22];
-#else
-  call.control[0] = source->host.saved[6];
-  call.control[1] = source->host.saved[7];
-#endif
+  struct gw_domain_controls controls;
+  gw_domain_get_controls(&source->host, &controls);
+  call.x18 = controls.platform;
+  call.control[0] = controls.fp[0];
+  call.control[1] = controls.fp[1];
   return session->signal_call(&call);
 }
 
