@@ -27,6 +27,7 @@ zig_out=$(dirname "$GW_GUEST_OUT")/generated/guest-zig
 dispatch=${GW_GUEST_DISPATCH:-}
 guest_libraries=()
 if [[ ${GW_NATIVE_UNWIND_INTEGRATION:-0} == 1 ]]; then
+  : "${GW_CORE_SIGNAL_QUEUE:?Set the installed Core signal queue object}"
   if [[ -n $dispatch ]]; then
     echo "Borrowed JNI does not use the TP-switching unwind transport" >&2
     exit 2
@@ -49,8 +50,7 @@ if [[ ${GW_NATIVE_UNWIND_INTEGRATION:-0} == 1 ]]; then
     "$GW_CORE_INCLUDE/internal/signal-execution-guest.c"
     "$GW_CORE_INCLUDE/internal/start.S"
     "$GW_CORE_INCLUDE/internal/signal-targets.c"
-    "$GW_CORE_INCLUDE/internal/signal-inbox.c"
-    "$GW_CORE_INCLUDE/internal/signal-pending.c"
+    "$GW_CORE_SIGNAL_QUEUE"
     "$GW_CORE_INCLUDE/internal/signal-user-copy.c"
   )
 else

@@ -1,6 +1,7 @@
 #ifndef GW_SIGNAL_PENDING_H
 #define GW_SIGNAL_PENDING_H
 #include <signal.h>
+#include <stddef.h>
 #include <stdatomic.h>
 #include <stdint.h>
 
@@ -21,6 +22,16 @@ struct gw_signal_pending {
   uint64_t queued;
   int closed;
 };
+
+_Static_assert(sizeof(siginfo_t) == 128 && _Alignof(siginfo_t) == 8 &&
+                   offsetof(siginfo_t, si_signo) == 0 &&
+                   offsetof(siginfo_t, si_code) == 8,
+               "Zig siginfo ABI");
+_Static_assert(sizeof(atomic_flag) == 1 &&
+                   sizeof(struct gw_signal_pending) == 5184 &&
+                   offsetof(struct gw_signal_pending, present) == 8 &&
+                   offsetof(struct gw_signal_pending, queued) == 5168,
+               "Zig pending queue ABI");
 
 int gw_signal_pending_put(struct gw_signal_pending *, const siginfo_t *,
                           uint64_t realtime_limit);

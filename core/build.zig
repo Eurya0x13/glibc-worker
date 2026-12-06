@@ -43,6 +43,23 @@ pub fn build(b: *std.Build) void {
     const plan_install = b.addInstallFileWithDir(plan.getEmittedBin(), .prefix, "bootstrap_plan.o");
     b.step("bootstrap-plan", "Compile the load planner for standalone fixtures").dependOn(&plan_install.step);
 
+    const queue = b.addObject(.{
+        .name = "signal_queue",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/domain/signal_inbox.zig"),
+            .target = host,
+            .optimize = .ReleaseFast,
+            .pic = true,
+            .error_tracing = false,
+            .stack_check = false,
+            .stack_protector = false,
+        }),
+    });
+    queue.bundle_compiler_rt = false;
+    const queue_install = b.addInstallFileWithDir(queue.getEmittedBin(), .prefix, "signal_queue.o");
+    b.getInstallStep().dependOn(&queue_install.step);
+    b.step("signal-queue", "Compile the libc-independent signal queue").dependOn(&queue_install.step);
+
     const gnu = b.resolveTargetQuery(.{
         .cpu_arch = host.result.cpu.arch,
         .cpu_model = .baseline,

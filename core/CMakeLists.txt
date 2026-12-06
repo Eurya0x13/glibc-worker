@@ -24,8 +24,9 @@ else()
   set(core_zig_target native)
 endif()
 set(core_runtime_object "${CMAKE_CURRENT_BINARY_DIR}/core_runtime.o")
+set(signal_queue_object "${CMAKE_CURRENT_BINARY_DIR}/signal_queue.o")
 set(gnu_owner_archive "${CMAKE_CURRENT_BINARY_DIR}/lib/libglibc_worker_borrowed_owner_gnu.a")
-add_custom_command(OUTPUT "${core_runtime_object}" "${gnu_owner_archive}"
+add_custom_command(OUTPUT "${core_runtime_object}" "${gnu_owner_archive}" "${signal_queue_object}"
   COMMAND ${GW_ZIG_EXECUTABLE} build --build-file "${CMAKE_CURRENT_SOURCE_DIR}/build.zig"
     --prefix "${CMAKE_CURRENT_BINARY_DIR}" --cache-dir "${CMAKE_CURRENT_BINARY_DIR}/zig-cache"
     --global-cache-dir "${CMAKE_CURRENT_SOURCE_DIR}/build/zig-global-cache"
@@ -35,10 +36,13 @@ add_custom_command(OUTPUT "${core_runtime_object}" "${gnu_owner_archive}"
     src/bootstrap/loader_backend.h src/bootstrap/loader_elf.zig
     src/bootstrap/loader_stack.zig
     src/domain/context.zig src/domain/signal_contract.zig
+    src/domain/signal_pending.zig src/domain/signal_inbox.zig
     src/domain/borrowed_carrier_owner.zig
   VERBATIM)
-add_custom_target(core_zig_artifacts DEPENDS "${core_runtime_object}" "${gnu_owner_archive}")
-set_source_files_properties("${core_runtime_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+add_custom_target(core_zig_artifacts DEPENDS "${core_runtime_object}" "${gnu_owner_archive}"
+  "${signal_queue_object}")
+set_source_files_properties("${core_runtime_object}" "${signal_queue_object}"
+  PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
 add_library(core STATIC src/bootstrap/loader_image.c src/bootstrap/clone.S
   ${core_runtime_object} src/domain/host-fault-chain.c)
 add_dependencies(core core_zig_artifacts)
@@ -46,10 +50,11 @@ add_library(domains STATIC src/domain/switch.S src/domain/start.S
   src/domain/signals.c src/domain/signal-entry.S src/domain/signal-router.c
   src/domain/signal-quiescence.c
   src/domain/nonlocal.c src/domain/signal-stack.S
-  src/domain/signal-pending.c
+  ${signal_queue_object}
   src/domain/signal-deferred.c src/domain/signal-relay.c
-  src/domain/signal-inbox.c src/domain/signal-targets.c
+  src/domain/signal-targets.c
   src/domain/signal-actions.c src/domain/signal-execution.c)
+add_dependencies(domains core_zig_artifacts)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
   target_sources(domains PRIVATE src/domain/borrowed-platform.c
     src/domain/borrowed-platform-entry.S)
@@ -317,8 +322,7 @@ install(FILES src/bootstrap/loader_image.h src/bootstrap/raw_syscall.h DESTINATI
 install(DIRECTORY src/domain/ DESTINATION
         ${CMAKE_INSTALL_INCLUDEDIR}/glibc-worker/core/internal
         FILES_MATCHING PATTERN "*.h")
-install(FILES src/domain/signal-stack.S src/domain/signal-pending.c
-        src/domain/signal-inbox.c src/domain/signal-targets.c
+install(FILES src/domain/signal-stack.S src/domain/signal-targets.c
         src/domain/signal-actions.c src/domain/signal-execution-guest.c
         src/domain/signal-execution.c
         src/domain/signal-consuming.c src/domain/signal-user-copy.c
@@ -337,6 +341,8 @@ install(TARGETS core domains signal_interpose signal_bootstrap nonlocal_interpos
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(FILES "${gnu_owner_archive}" DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(FILES "${signal_queue_object}"
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/glibc-worker/core/internal)
 install(EXPORT GlibcWorkerCoreTargets NAMESPACE glibc_worker::
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GlibcWorkerCore)
 configure_package_config_file(cmake/GlibcWorkerCoreConfig.cmake.in

@@ -149,6 +149,7 @@ run(
 )
 run(["cmake", "--build", out / "sdk", "--parallel", "2"])
 run(["cmake", "--install", out / "sdk"])
+signal_queue = prefix / "include/glibc-worker/core/internal/signal_queue.o"
 run(
     [
         "cmake",
@@ -180,8 +181,7 @@ run(
         source / "send-lifetime.c",
         source / "private-threads.c",
         source / "mask-inheritance.c",
-        core / "src/domain/signal-pending.c",
-        core / "src/domain/signal-inbox.c",
+        signal_queue,
         core / "src/domain/signal-targets.c",
         core / "src/domain/signal-execution-guest.c",
         core / "src/domain/signal-execution.c",
@@ -222,8 +222,7 @@ run(
         "-I" + str(core / "src/domain"),
         "-I" + str(core / "src/runtime"),
         source / "create-control.c",
-        core / "src/domain/signal-pending.c",
-        core / "src/domain/signal-inbox.c",
+        signal_queue,
         core / "src/domain/signal-targets.c",
         "-ldl",
         "-pthread",
@@ -262,8 +261,7 @@ run(
         "-UNDEBUG",
         "-I" + str(core / "src/domain"),
         core / "tests/signal_targets.c",
-        core / "src/domain/signal-pending.c",
-        core / "src/domain/signal-inbox.c",
+        signal_queue,
         core / "src/domain/signal-targets.c",
         "-pthread",
         "-o",
@@ -283,8 +281,7 @@ run(
         "-I" + str(core / "src/domain"),
         core / "tests/signal_actions.c",
         core / "src/domain/signal-actions.c",
-        core / "src/domain/signal-pending.c",
-        core / "src/domain/signal-inbox.c",
+        signal_queue,
         core / "src/domain/signal-targets.c",
         "-pthread",
         "-o",
@@ -310,8 +307,7 @@ run(
         core / "src/domain/guest-epoll.c",
         core / "src/domain/signal-user-copy.c",
         core / "src/domain/signal-actions.c",
-        core / "src/domain/signal-pending.c",
-        core / "src/domain/signal-inbox.c",
+        signal_queue,
         core / "src/domain/signal-targets.c",
         "-ldl",
         "-pthread",
@@ -340,6 +336,9 @@ inputs = [
     *source.iterdir(),
     *core.glob("src/domain/*.[chS]"),
     *core.glob("src/domain/*.inc"),
+    core / "src/domain/signal_pending.zig",
+    core / "src/domain/signal_inbox.zig",
+    signal_queue,
     *core.glob("include/*.h"),
     *core.glob("src/bootstrap/*.[chS]"),
     *core.glob("cmake/*"),

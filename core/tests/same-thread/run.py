@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import platform
 import shlex
 import shutil
@@ -150,10 +151,29 @@ if args.credential_guard:
         parser.error("--credential-guard requires --adopt")
     guest_flags += ["-DGW_ADOPT_SETXID_GUARD"]
 if args.signals:
+    signal_queue = output / "signal_queue.o"
+    subprocess.run(
+        [
+            os.environ.get("ZIG", "zig"),
+            "build",
+            "--build-file",
+            str(core / "build.zig"),
+            "signal-queue",
+            "--prefix",
+            str(output),
+            "--cache-dir",
+            str(output / "zig-cache"),
+            "--global-cache-dir",
+            str(core / "build/zig-global-cache"),
+            f"-Dtarget={bootstrap_target}",
+            "-Dcpu=baseline",
+        ],
+        check=True,
+    )
     host_sources += [
         domain / "signals.c",
         domain / "signal-entry.S",
-        domain / "signal-pending.c",
+        signal_queue,
         domain / "signal-deferred.c",
     ]
     host_flags += ["-DGW_DOMAIN_SIGNALS"]
@@ -215,6 +235,9 @@ if args.adopt:
     ]
 if args.signals:
     files += [
+        domain / "signal_pending.zig",
+        domain / "signal_inbox.zig",
+        signal_queue,
         domain / "signals.h",
         domain / "signal-entry.S",
         domain / "signal-registry.inc",

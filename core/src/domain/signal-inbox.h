@@ -27,6 +27,12 @@ struct gw_signal_receiver {
   int closed;
 };
 
+_Static_assert(sizeof(struct gw_signal_inbox) == 5224 &&
+                   offsetof(struct gw_signal_inbox, reserved) == 5192 &&
+                   sizeof(struct gw_signal_receiver) == 5208 &&
+                   offsetof(struct gw_signal_receiver, blocked) == 5192,
+               "Zig signal inbox ABI");
+
 /* Called under the inbox lock, with catchable signals blocked on the sender.
  * Only issue a nonblocking notification; do not call application code or any
  * inbox API. NULL target means shared pending: the integration selects a live

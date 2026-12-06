@@ -144,6 +144,9 @@ service_env = {
     "GW_GUEST_CC": "gcc",
     "GW_GUEST_OUT": str(out / "service"),
     "GW_CORE_INCLUDE": str(args.core_prefix / "include/glibc-worker/core"),
+    "GW_CORE_SIGNAL_QUEUE": str(
+        args.core_prefix / "include/glibc-worker/core/internal/signal_queue.o"
+    ),
     "GW_DLOPEN_INCLUDE": str(
         args.dlopen_prefix / "include/glibc-worker/bionic-dlopen"
     ),
