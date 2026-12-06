@@ -31,7 +31,7 @@ add_custom_command(OUTPUT "${core_runtime_object}" "${gnu_owner_archive}"
     --global-cache-dir "${CMAKE_CURRENT_SOURCE_DIR}/build/zig-global-cache"
     -Dtarget=${core_zig_target} -Dcpu=baseline
   DEPENDS build.zig src/core_runtime.zig src/bootstrap/owner.zig
-    src/bootstrap/borrowed_carrier.zig
+    src/bootstrap/borrowed_carrier.zig src/bootstrap/loader_plan.zig
     src/domain/context.zig src/domain/signal_contract.zig
     src/domain/borrowed_carrier_owner.zig
   VERBATIM)

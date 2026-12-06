@@ -100,7 +100,8 @@ Host 负责 VM 入口、JNI 引用、异常和进程信号链。Guest 负责 GNU
 
 - [ ] **Core。**
   - [x] 用 Zig 管理 GNU 载体准入和 TLS 快照。
-  - [ ] 迁移 ELF 引导、信号状态和原生恢复。
+  - [x] 用 Zig 验证并规划固定 ELF 解释器的装载段。
+  - [ ] 迁移其余 ELF 引导、信号状态和原生恢复。
 - [ ] **bionic-dlopen。**
   - [x] 用有界 Zig 解析器完成 ELF 分流。
   - [x] 将模组代数、执行 scope 和借用计数归入 Zig 注册表。

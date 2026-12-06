@@ -76,7 +76,10 @@ for version in first second; do
   printf 'Verified final %s.so TLS descriptor, global-dynamic and local-dynamic code and relocations\n' "$version"
 done
 "$cc" "${flags[@]}" -fPIE -pie -Wl,-z,now "$here/owner.c" -ldl -o "$out/owner"
+python3 "$core/scripts/build-bootstrap-plan.py" "$out/bootstrap-plan" \
+  --target aarch64-linux-android.29
 "$ndk" "${flags[@]}" -I"$core/src/bootstrap" -I"$core/include" "$here/host.c" \
-  "$core/src/bootstrap/loader_image.c" "$core/src/bootstrap/clone.S" -o "$out/host"
+  "$core/src/bootstrap/loader_image.c" "$core/src/bootstrap/clone.S" \
+  "$out/bootstrap-plan/bootstrap_plan.o" -o "$out/host"
 aarch64-linux-gnu-strip --strip-debug "$v/obj/elf/ld.so" -o "$out/ld-linux-aarch64.so.1"
 aarch64-linux-gnu-strip --strip-debug "$v/obj/libc.so" -o "$out/libc.so.6"

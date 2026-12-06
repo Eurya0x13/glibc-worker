@@ -19,8 +19,11 @@ fi
 # Keep the same GNU owner, lifetime gate, version reuse and live-close test.
 # The replacement module inserts mutex checks inside each genuine DSO frame.
 "$base/build.sh" "$variant" "$out"
+python3 "$core/scripts/build-bootstrap-plan.py" "$out/bootstrap-plan-gnu" --target aarch64-linux-gnu
 "$cc" "${flags[@]}" -std=gnu17 -I"$core/src/bootstrap" -I"$core/include" \
-  "$base/host.c" "$core/src/bootstrap/loader_image.c" "$core/src/bootstrap/clone.S" \
+  "$base/host.c" \
+  "$core/src/bootstrap/loader_image.c" "$core/src/bootstrap/clone.S" \
+  "$out/bootstrap-plan-gnu/bootstrap_plan.o" \
   -pthread -o "$out/host-gnu"
 "$cc" "${flags[@]}" -fPIC -c "$here/module.c" -o "$out/mutex.o"
 for version in first second; do

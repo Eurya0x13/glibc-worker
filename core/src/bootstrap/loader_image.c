@@ -13,8 +13,16 @@
 #include "loader_image.h"
 #include "arch.h"
 #include "loader_auxv.h"
+#include "loader_plan.h"
 
-enum { BOOTSTRAP_AUX_CAPACITY = 24, BOOTSTRAP_PHDR_CAPACITY = 64 };
+enum { BOOTSTRAP_AUX_CAPACITY = 24 };
+
+_Static_assert(GW_BOOTSTRAP_PHDR_CAPACITY == 64 &&
+                   sizeof(struct gw_bootstrap_segment) == 48 &&
+                   offsetof(struct gw_bootstrap_plan, segments) == 16,
+               "Zig bootstrap planner ABI");
+_Static_assert(PROT_READ == 1 && PROT_WRITE == 2 && PROT_EXEC == 4,
+               "Linux bootstrap protections");
 
 static void die(const char *msg) {
   perror(msg);
@@ -35,7 +43,7 @@ static int read_headers(int fd, uint64_t size, Elf64_Ehdr *eh, Elf64_Phdr *ph) {
       eh->e_ident[EI_CLASS] != ELFCLASS64 ||
       eh->e_ident[EI_DATA] != ELFDATA2LSB || eh->e_machine != GW_ELF_MACHINE ||
       eh->e_phentsize != sizeof *ph || !eh->e_phnum ||
-      eh->e_phnum > BOOTSTRAP_PHDR_CAPACITY) {
+      eh->e_phnum > GW_BOOTSTRAP_PHDR_CAPACITY) {
     return ENOEXEC;
   }
 
@@ -59,7 +67,7 @@ int gw_bootstrap_check_program(const char *path) {
 
   struct stat status;
   Elf64_Ehdr eh;
-  Elf64_Phdr ph[BOOTSTRAP_PHDR_CAPACITY];
+  Elf64_Phdr ph[GW_BOOTSTRAP_PHDR_CAPACITY];
   int error = fstat(fd, &status) ? errno : 0;
   if (!error) {
     error = S_ISREG(status.st_mode) ? read_headers(fd, status.st_size, &eh, ph)
@@ -136,7 +144,7 @@ int gw_bootstrap_open_note(const char *path, const char owner[4],
   struct stat status;
   int error = fstat(fd, &status) ? errno : 0;
   Elf64_Ehdr eh;
-  Elf64_Phdr ph[BOOTSTRAP_PHDR_CAPACITY];
+  Elf64_Phdr ph[GW_BOOTSTRAP_PHDR_CAPACITY];
   if (!error) {
     error = S_ISREG(status.st_mode) ? read_headers(fd, status.st_size, &eh, ph)
                                     : ENOEXEC;
@@ -184,86 +192,48 @@ int gw_bootstrap_map_checked(const char *path, struct gw_bootstrap_image *out) {
   int error = ENOEXEC;
 
   Elf64_Ehdr e;
-  Elf64_Phdr ph[BOOTSTRAP_PHDR_CAPACITY];
-  if (read_headers(fd, st.st_size, &e, ph) || e.e_type != ET_DYN) {
-    goto fail;
-  }
-  size_t bytes = e.e_phnum * sizeof *ph;
-
-  size_t page = (size_t)sysconf(_SC_PAGESIZE), total = 0;
-  uintptr_t last = 0;
-  int entry_ok = 0, header_ok = 0;
-  for (unsigned i = 0; i < e.e_phnum; i++) {
-    if (ph[i].p_type == PT_LOAD && ph[i].p_memsz) {
-      Elf64_Phdr *p = &ph[i];
-      if (!(p->p_filesz <= p->p_memsz && p->p_offset <= (uint64_t)st.st_size &&
-            p->p_filesz <= (uint64_t)st.st_size - p->p_offset &&
-            p->p_vaddr < 16 * 1024 * 1024 && p->p_memsz < 16 * 1024 * 1024)) {
-        goto fail;
-      }
-      uintptr_t lo = down(p->p_vaddr, page),
-                hi = up(p->p_vaddr + p->p_memsz, page);
-      if (!(lo >= last)) {
-        goto fail;
-      }
-      last = hi;
-      if (hi > total) {
-        total = hi;
-      }
-      if ((p->p_flags & PF_X) && e.e_entry >= p->p_vaddr &&
-          e.e_entry < p->p_vaddr + p->p_memsz) {
-        entry_ok = 1;
-      }
-      if (p->p_vaddr == 0 && p->p_offset == 0 &&
-          p->p_filesz >= e.e_phoff + bytes) {
-        header_ok = 1;
-      }
-    }
-  }
-  if (!(total && entry_ok && header_ok)) {
+  Elf64_Phdr headers[GW_BOOTSTRAP_PHDR_CAPACITY];
+  struct gw_bootstrap_plan plan;
+  long page_size = sysconf(_SC_PAGESIZE);
+  if (st.st_size < 0 || page_size <= 0 ||
+      read_headers(fd, st.st_size, &e, headers) ||
+      gw_bootstrap_plan(&e, headers, st.st_size, (size_t)page_size, &plan)) {
     goto fail;
   }
 
-  char *base = mmap(NULL, total, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  char *base = mmap(NULL, plan.mapped_size, PROT_NONE,
+                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (base == MAP_FAILED) {
     error = errno;
     goto fail;
   }
 
   mapping = base;
-  mapped_size = total;
-  for (unsigned i = 0; i < e.e_phnum; i++) {
-    if (ph[i].p_type == PT_LOAD && ph[i].p_memsz) {
-      Elf64_Phdr *p = &ph[i];
-      uintptr_t lo = down(p->p_vaddr, page);
-      size_t len = up(p->p_vaddr + p->p_memsz, page) - lo;
-      if (mmap(base + lo, len, PROT_READ | PROT_WRITE,
-               MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
-        error = errno;
-        goto fail;
-      }
-      if (!(pread(fd, base + p->p_vaddr, p->p_filesz, p->p_offset) ==
-            (ssize_t)p->p_filesz)) {
-        goto fail;
-      }
-      __builtin___clear_cache(base + lo, base + lo + len);
-      int prot = ((p->p_flags & PF_R) ? PROT_READ : 0) |
-                 ((p->p_flags & PF_W) ? PROT_WRITE : 0) |
-                 ((p->p_flags & PF_X) ? PROT_EXEC : 0);
-      if (!(!(p->p_flags & PF_W) || !(p->p_flags & PF_X))) {
-        goto fail;
-      }
-      if (mprotect(base + lo, len, prot)) {
-        error = errno;
-        goto fail;
-      }
+  mapped_size = plan.mapped_size;
+  for (size_t i = 0; i < plan.count; i++) {
+    const struct gw_bootstrap_segment *segment = &plan.segments[i];
+    char *start = base + segment->page_offset;
+    if (mmap(start, segment->page_size, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
+      error = errno;
+      goto fail;
+    }
+    if (pread(fd, base + segment->image_offset, segment->file_size,
+              segment->file_offset) != (ssize_t)segment->file_size) {
+      goto fail;
+    }
+
+    __builtin___clear_cache(start, start + segment->page_size);
+    if (mprotect(start, segment->page_size, segment->protection)) {
+      error = errno;
+      goto fail;
     }
   }
 
   close(fd);
   *out = (struct gw_bootstrap_image){.base = base,
                                      .entry = base + e.e_entry,
-                                     .size = total,
+                                     .size = mapped_size,
                                      .eh = e,
                                      .device = st.st_dev,
                                      .inode = st.st_ino};

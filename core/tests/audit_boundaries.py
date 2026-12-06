@@ -9,6 +9,11 @@ PROJECT = Path(__file__).resolve().parents[1]
 output = PROJECT / "build/test-work/audit-boundaries"
 output.mkdir(parents=True, exist_ok=True)
 (output / "summary.json").unlink(missing_ok=True)
+subprocess.run(
+    ["python3", str(PROJECT / "scripts/build-bootstrap-plan.py"), str(output)],
+    check=True,
+)
+bootstrap_plan = output / "bootstrap_plan.o"
 rows = []
 for name, sources, modes in (
     (
@@ -48,6 +53,12 @@ for name, sources, modes in (
             "-I" + str(PROJECT / "src/bootstrap"),
             *("-D" + k + "=" + str(v) for k, v in mode.items()),
             *(str(PROJECT / p) for p in sources),
+            *([str(bootstrap_plan)] if name.startswith("bootstrap_") else []),
+            *(
+                ["-Wl,--wrap=mmap", "-Wl,--wrap=mprotect"]
+                if name == "bootstrap_checked"
+                else []
+            ),
             "-o",
             str(binary),
         ]

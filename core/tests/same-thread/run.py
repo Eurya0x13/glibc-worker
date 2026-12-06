@@ -93,6 +93,20 @@ else:
     host_cc = guest_cc
 
 commands = []
+bootstrap_plan = output / "bootstrap_plan.o"
+bootstrap_target = (
+    target["ndk_triplet"] + ".29" if args.ndk else target["gnu_triplet"]
+)
+subprocess.run(
+    [
+        "python3",
+        str(core / "scripts/build-bootstrap-plan.py"),
+        str(output),
+        "--target",
+        bootstrap_target,
+    ],
+    check=True,
+)
 
 
 def build(cc, name, sources, flags=()):
@@ -123,6 +137,7 @@ host_sources = [
     source / ("adopt-host.c" if args.adopt else "host.c"),
     domain / "switch.S",
     core / "src/bootstrap/loader_image.c",
+    bootstrap_plan,
 ]
 if args.adopt:
     host_sources += [domain / "start.S", core / "src/bootstrap/clone.S"]
@@ -171,6 +186,10 @@ files = [
     Path(__file__).resolve(),
     core / "src/bootstrap/loader_image.c",
     core / "src/bootstrap/loader_image.h",
+    core / "src/bootstrap/loader_plan.h",
+    core / "src/bootstrap/loader_plan.zig",
+    core / "scripts/build-bootstrap-plan.py",
+    bootstrap_plan,
     core / "src/bootstrap/raw_syscall.h",
     core / "include/arch.h",
     core / "include/domain_context.h",

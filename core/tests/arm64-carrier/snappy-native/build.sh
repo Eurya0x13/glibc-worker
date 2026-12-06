@@ -27,8 +27,10 @@ cc -O2 -fPIC -shared -Wall -Wextra -Werror -I"$jdk/include" -I"$jdk/include/linu
 "$jdk/bin/java" -Xcheck:jni -classpath "$out/desktop:$jar" DesktopOracle "$(realpath "$out/desktop")"
 
 "$base/build.sh" "$v" "$out"
+python3 "$core/scripts/build-bootstrap-plan.py" "$out/bootstrap-plan-gnu" --target aarch64-linux-gnu
 "$cc" "${flags[@]}" -I"$core/src/bootstrap" -I"$core/include" "$base/host.c" \
-  "$core/src/bootstrap/loader_image.c" "$core/src/bootstrap/clone.S" -pthread -o "$out/host-gnu"
+  "$core/src/bootstrap/loader_image.c" "$core/src/bootstrap/clone.S" \
+  "$out/bootstrap-plan-gnu/bootstrap_plan.o" -pthread -o "$out/host-gnu"
 aarch64-linux-gnu-strip --strip-debug "$v/libm.so.6" -o "$out/libm.so.6"
 "$cc" "${flags[@]}" -I"$jdk/include" -I"$jdk/include/linux" -fPIC -c "$here/consumer.c" -o "$out/snappy.o"
 for version in first second; do

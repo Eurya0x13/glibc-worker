@@ -150,7 +150,8 @@ same outputs when measuring a performance change.
 
 - [ ] **Core.**
   - [x] Move GNU carrier admission and TLS snapshot ownership to Zig.
-  - [ ] Migrate ELF bootstrap, signal state, and native recovery.
+  - [x] Validate and plan the pinned ELF interpreter's load segments in Zig.
+  - [ ] Migrate remaining ELF bootstrap, signal state, and native recovery.
 - [ ] **bionic-dlopen.**
   - [x] Move ELF routing to a bounded Zig parser.
   - [x] Consolidate module generations, scopes, and borrow counts in the

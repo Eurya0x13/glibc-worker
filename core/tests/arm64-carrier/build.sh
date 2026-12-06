@@ -78,9 +78,12 @@ if [[ ${4:-} == --art-events ]]; then
     -o "$stage/libeventagent.so"
   event_sources=(-I"$apk/jvmti" "$here/art-events/events.c")
 fi
+python3 "$core/scripts/build-bootstrap-plan.py" "$out/bootstrap-plan" \
+  --target aarch64-linux-android.29
 "$cc" -std=gnu17 -O2 -fPIC -shared -Wall -Wextra -Werror -DHASH_SYMBOL_SIZE="$symbol_size" "${profile[@]}" \
   -I"$core/src/bootstrap" -I"$core/include" "$here/host.c" "${event_sources[@]}" \
   "$core/src/bootstrap/loader_image.c" "$core/src/bootstrap/clone.S" \
+  "$out/bootstrap-plan/bootstrap_plan.o" \
   -llog -ldl -o "$stage/libhostprobe.so"
 
 javac --release 8 -cp "$sdk" -d "$apk/classes" "$here/Probe.java" "$here/art-events/ArtEvents.java" "${event_java[@]}"

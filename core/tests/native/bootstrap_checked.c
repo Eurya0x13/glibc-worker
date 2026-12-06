@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "loader_image.h"
+#include "loader_plan.h"
 #include "arch.h"
 #include <assert.h>
 #include <dirent.h>
@@ -12,6 +13,32 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+static unsigned reservations, protect_calls;
+static int reject_protection;
+static void *reserved;
+
+void *__real_mmap(void *, size_t, int, int, int, off_t);
+int __real_mprotect(void *, size_t, int);
+
+void *__wrap_mmap(void *address, size_t size, int protection, int flags, int fd,
+                  off_t offset) {
+  void *mapped = __real_mmap(address, size, protection, flags, fd, offset);
+  if (protection == PROT_NONE && !(flags & MAP_FIXED)) {
+    reservations++;
+    reserved = mapped;
+  }
+  return mapped;
+}
+
+int __wrap_mprotect(void *address, size_t size, int protection) {
+  protect_calls++;
+  if (reject_protection && protect_calls == 2) {
+    errno = EACCES;
+    return -1;
+  }
+  return __real_mprotect(address, size, protection);
+}
+
 static unsigned file_descriptors(void) {
   DIR *dir = opendir("/proc/self/fd");
   assert(dir);
@@ -23,7 +50,39 @@ static unsigned file_descriptors(void) {
   return count;
 }
 
+static void mapped_page_granules(void) {
+  const Elf64_Ehdr header = {
+      .e_type = ET_DYN, .e_entry = 256, .e_phoff = sizeof header, .e_phnum = 2};
+  const size_t granules[] = {4096, 16384, 65536};
+  for (size_t i = 0; i < sizeof granules / sizeof granules[0]; i++) {
+    const size_t page = granules[i];
+    const size_t second_page = 65536 + page;
+    const Elf64_Phdr segments[] = {{.p_type = PT_LOAD,
+                                    .p_flags = PF_R | PF_X,
+                                    .p_filesz = 512,
+                                    .p_memsz = 65536},
+                                   {.p_type = PT_LOAD,
+                                    .p_flags = PF_R | PF_W,
+                                    .p_offset = 512,
+                                    .p_vaddr = second_page + 7,
+                                    .p_filesz = 16,
+                                    .p_memsz = 17}};
+    struct gw_bootstrap_plan output;
+    assert(!gw_bootstrap_plan(&header, segments, 1024, page, &output));
+    assert(output.count == 2 && output.mapped_size == 65536 + 2 * page);
+    assert(output.segments[0].protection == (PROT_READ | PROT_EXEC));
+    assert(output.segments[1].page_offset == second_page);
+    assert(output.segments[1].page_size == page);
+    assert(output.segments[1].image_offset == second_page + 7);
+    assert(output.segments[1].file_offset == 512 &&
+           output.segments[1].file_size == 16);
+    assert(output.segments[1].protection == (PROT_READ | PROT_WRITE));
+  }
+}
+
 int main(void) {
+  mapped_page_granules();
+
   struct gw_bootstrap_image image, untouched;
   memset(&image, 0x5a, sizeof image);
   untouched = image;
@@ -58,14 +117,51 @@ int main(void) {
   assert(pwrite(fd, segments, sizeof segments, sizeof eh) == sizeof segments);
   unsigned before = file_descriptors();
   for (int i = 0; i < 1000; ++i) {
-    /* The invalid second segment is encountered after reserving/mapping the
-     * first. Repeated failure must close descriptors and keep out unchanged. */
+    /* Reject W|X in the plan before even reserving the mapping. */
     assert(gw_bootstrap_map_checked(filename, &image) == ENOEXEC);
     assert(!memcmp(&image, &untouched, sizeof image));
   }
-  assert(file_descriptors() == before);
+  assert(!reservations && !protect_calls && file_descriptors() == before);
   segments[1].p_flags = PF_R | PF_W;
+
+  const Elf64_Phdr invalid[] = {{.p_type = PT_LOAD,
+                                 .p_flags = PF_R,
+                                 .p_vaddr = page / 2,
+                                 .p_offset = 512,
+                                 .p_filesz = 64,
+                                 .p_memsz = page},
+                                {.p_type = PT_LOAD,
+                                 .p_flags = PF_R,
+                                 .p_vaddr = page,
+                                 .p_offset = UINT64_MAX - 1,
+                                 .p_filesz = 64,
+                                 .p_memsz = page},
+                                {.p_type = PT_LOAD,
+                                 .p_flags = PF_R,
+                                 .p_vaddr = UINT64_MAX - 1,
+                                 .p_offset = 512,
+                                 .p_filesz = 64,
+                                 .p_memsz = page}};
+  for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; i++) {
+    size_t offset = sizeof eh + sizeof segments[0];
+    assert(pwrite(fd, &invalid[i], sizeof invalid[i], offset) ==
+           sizeof invalid[i]);
+    assert(gw_bootstrap_map_checked(filename, &image) == ENOEXEC);
+    assert(!memcmp(&image, &untouched, sizeof image));
+  }
+  assert(!reservations && !protect_calls && file_descriptors() == before);
   assert(pwrite(fd, segments, sizeof segments, sizeof eh) == sizeof segments);
+
+  /* After a valid plan, an OS protection error must unwind both mappings. */
+  reject_protection = 1;
+  assert(gw_bootstrap_map_checked(filename, &image) == EACCES);
+  assert(protect_calls == 2 && reservations == 1 && reserved != MAP_FAILED);
+  unsigned char residency[2];
+  assert(mincore(reserved, 2 * page, residency) == -1 && errno == ENOMEM);
+  assert(!memcmp(&image, &untouched, sizeof image));
+  assert(file_descriptors() == before);
+
+  reject_protection = 0;
   assert(!gw_bootstrap_map_checked(filename, &image));
   assert(image.size == 2 * page);
   assert(image.entry == (char *)image.base + eh.e_entry);
@@ -88,6 +184,9 @@ int main(void) {
   for (size_t i = 0; i < sizeof stack; ++i) {
     assert(stack[i] == 0x5a);
   }
-  puts("{\"result\":\"PASS\",\"failed_maps\":1000,\"checked_errors\":true}");
+  puts(
+      "{\"result\":\"PASS\",\"failed_maps\":1004,\"checked_errors\":true,"
+      "\"page_granules\":[4096,16384,65536],\"preflight_rejection\":true,"
+      "\"protection_failure_unmapped\":true}");
   return 0;
 }

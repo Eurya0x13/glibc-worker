@@ -27,6 +27,22 @@ pub fn build(b: *std.Build) void {
     const install = b.addInstallFileWithDir(object.getEmittedBin(), .prefix, "core_runtime.o");
     b.getInstallStep().dependOn(&install.step);
 
+    const plan = b.addObject(.{
+        .name = "bootstrap_plan",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/bootstrap/loader_plan.zig"),
+            .target = host,
+            .optimize = .ReleaseFast,
+            .pic = true,
+            .error_tracing = false,
+            .stack_check = false,
+            .stack_protector = false,
+        }),
+    });
+    plan.bundle_compiler_rt = false;
+    const plan_install = b.addInstallFileWithDir(plan.getEmittedBin(), .prefix, "bootstrap_plan.o");
+    b.step("bootstrap-plan", "Compile the load planner for standalone fixtures").dependOn(&plan_install.step);
+
     const gnu = b.resolveTargetQuery(.{
         .cpu_arch = host.result.cpu.arch,
         .cpu_model = .baseline,

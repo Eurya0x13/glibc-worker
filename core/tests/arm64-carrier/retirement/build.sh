@@ -9,12 +9,16 @@ cc=aarch64-linux-gnu-gcc
 cxx=aarch64-linux-gnu-g++
 if [[ ${3:-android} == gnu ]]; then
   hostcc=$cc
+  host_target=aarch64-linux-gnu
 else
   hostcc="${ANDROID_NDK_HOME:?}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
+  host_target=aarch64-linux-android.29
 fi
 opts=(-O2 -g -ffixed-x18 -Wall -Wextra -Werror)
+python3 "$core/scripts/build-bootstrap-plan.py" "$out/bootstrap-plan" --target "$host_target"
 "$hostcc" -std=gnu17 "${opts[@]}" "$here/host.c" -I"$core/src/bootstrap" -I"$core/include" \
-  "$core/src/bootstrap/loader_image.c" "$core/src/bootstrap/clone.S" -pthread -o "$out/host"
+  "$core/src/bootstrap/loader_image.c" "$core/src/bootstrap/clone.S" \
+  "$out/bootstrap-plan/bootstrap_plan.o" -pthread -o "$out/host"
 "$cc" -std=gnu17 "${opts[@]}" "$here/owner.c" -Wl,-z,now -ldl -pthread -o "$out/owner"
 objects=()
 exceptions=(-fno-exceptions -fno-rtti)

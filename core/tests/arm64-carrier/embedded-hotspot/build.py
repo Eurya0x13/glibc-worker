@@ -76,6 +76,14 @@ def build(out, stage, jre, stream_provider, stream_libm):
 
     harness = ROOT / "jvm-jni/tests/native/harness"
     flags = ["-std=gnu17", "-g", "-O2", "-Wall", "-Wextra", "-Werror"]
+    plan = out / "bootstrap-plan"
+    run(
+        sys.executable,
+        CORE / "scripts/build-bootstrap-plan.py",
+        plan,
+        "--target",
+        "aarch64-linux-android.29",
+    )
     run(
         cc,
         *flags,
@@ -93,6 +101,7 @@ def build(out, stage, jre, stream_provider, stream_libm):
         harness / "jre_layout_spike.c",
         CORE / "src/bootstrap/loader_image.c",
         CORE / "src/bootstrap/clone.S",
+        plan / "bootstrap_plan.o",
         "-llog",
         "-ldl",
         "-o",

@@ -36,8 +36,11 @@ if grep -qsx '#define CARRIER_COMPAT 1' "$v/probe-profile.h"; then
 fi
 
 "$base/build.sh" "$v" "$out/base"
+python3 "$core/scripts/build-bootstrap-plan.py" "$out/base/bootstrap-plan-gnu" \
+  --target aarch64-linux-gnu
 "$cc" "${flags[@]}" -I"$core/src/bootstrap" -I"$core/include" "$base/host.c" \
-  "$core/src/bootstrap/loader_image.c" "$core/src/bootstrap/clone.S" -pthread -o "$out/base/host-gnu"
+  "$core/src/bootstrap/loader_image.c" "$core/src/bootstrap/clone.S" \
+  "$out/base/bootstrap-plan-gnu/bootstrap_plan.o" -pthread -o "$out/base/host-gnu"
 
 for mode in control carrier; do
   dest="$out/$mode"
@@ -53,10 +56,14 @@ for mode in control carrier; do
     heap=(-DGW_CHECK_STREAM_HEAP -DSTREAMING="$stream")
     for compiler in "$cc" "$ndk"; do
       host=host
-      if [[ $compiler == "$cc" ]]; then host="host-gnu"; fi
+      plan="$out/base/bootstrap-plan/bootstrap_plan.o"
+      if [[ $compiler == "$cc" ]]; then
+        host=host-gnu
+        plan="$out/base/bootstrap-plan-gnu/bootstrap_plan.o"
+      fi
       "$compiler" "${flags[@]}" "${heap[@]}" -I"$core/src/bootstrap" -I"$core/include" \
         "$base/host.c" "$core/src/bootstrap/loader_image.c" "$core/src/bootstrap/clone.S" \
-        -pthread -o "$dest/$host"
+        "$plan" -pthread -o "$dest/$host"
     done
     "$cc" "${flags[@]}" "${heap[@]}" -fPIE -pie -Wl,-z,now "$base/owner.c" -ldl -o "$dest/owner"
   fi

@@ -28,9 +28,11 @@ ANDROID_SERIAL="$SERIAL" "$f/carrier-lifecycle/device.sh" "$s"
 省略 `--before` 可单独检查实验库。检查器按符号地址与大小定位共享实现，输出旧版与 C23 入口、`__uselocale`、`__errno_location` 的反汇编，以及数值解析器内的 errno 调用点。它还检查最终 DSO 的版本化导入。下列命令在同一目录中另建 GNU Host，用 QEMU 验证两个 GNU 运行时。
 
 ```bash
+python3 core/scripts/build-bootstrap-plan.py "$s/bootstrap-plan-gnu" --target aarch64-linux-gnu
 aarch64-linux-gnu-gcc -O2 -ffixed-x18 -DGW_CHECK_C_LOCALE -pthread \
   -Icore/src/bootstrap -Icore/include "$f/carrier-lifecycle/host.c" \
-  core/src/bootstrap/loader_image.c core/src/bootstrap/clone.S -o "$s/host-gnu"
+  core/src/bootstrap/loader_image.c core/src/bootstrap/clone.S \
+  "$s/bootstrap-plan-gnu/bootstrap_plan.o" -o "$s/host-gnu"
 (cd "$s" && qemu-aarch64 -L /usr/aarch64-linux-gnu ./host-gnu)
 ```
 
