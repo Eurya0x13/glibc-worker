@@ -134,44 +134,50 @@ unload, and cleanup failures. Order the work by correctness dependencies.
   during borrowed-carrier admission. Identify instrumented and release
   artifacts separately and exercise the applicable SDK.
 
-## Zig refactor before chapter 4
+## Zig ownership and performance work
 
-Migrate project-owned C by subsystem before starting the release and
-build work below. Preserve the public C ABI, error contracts, and the
-Host/Guest execution boundaries. Use typed ownership, slices, error
-sets, and scoped cleanup where they express the contract. Keep assembly
-and thin platform adapters at the ABI boundary.
+Use profiling on the original workload to identify a material bottleneck
+before selecting another path for Zig. Measure the isolated cost and verify
+equivalent outputs. Use typed ownership, slices, error sets, and scoped
+cleanup where they express the contract. Preserve the public ABI,
+error semantics, and Host/Guest runtime boundaries.
 
-Give each allocation and piece of mutable state an explicit owner. Keep the
-owning libc's allocator at cross-domain boundaries. Review what each lock
-protects, which threads share the state, and whether allocation or callbacks
-can move outside the critical section. Use the original workload and the
-same outputs when measuring a performance change.
-
-- [ ] **Core.**
+- **Core.**
   - [x] Move GNU carrier admission and TLS snapshot ownership to Zig.
   - [x] Validate and plan the pinned ELF interpreter's load segments in Zig.
-  - [ ] Migrate remaining ELF bootstrap, signal state, and native recovery.
-- [x] **bionic-dlopen.**
+  - [x] Move interpreter mapping rollback and initial stack construction to Zig.
+  - [x] Move pending signals, recipient indexes, action selection, quiescence
+    state, descriptor leases, and epoll registration ownership to Zig.
+  - [x] Move Guest poll/select buffer planning and readiness projection to Zig.
+  - [x] Move Host native continuation records and transfer state to Zig.
+- **bionic-dlopen.**
   - [x] Move ELF routing to a bounded Zig parser.
   - [x] Consolidate module generations, scopes, and borrow counts in the
     Zig registry.
   - [x] Move JNI registration owner and provider scopes and deferred
     retirement scheduling to Zig.
   - [x] Migrate Guest image identity and dependency lookup bookkeeping.
-- [x] **android-jni.**
+  - [x] Move backend lifecycle, in-flight operation admission, and last
+    committed handle tracking to Zig.
+- **android-jni.**
   - [x] Move primitive array leases and their JNI adapters to Zig.
   - [x] Move Host command-frame preparation and retirement to Zig.
   - [x] Move carrier-local JNI references to Zig and avoid shared-table locks
     for their allocation, lookup, and cleanup.
   - [x] Move provisional load and ordered unload transactions to Zig.
-- [x] **jvm-jni.**
+  - [x] Move the Guest JNI call plan cache and borrowed-carrier admission to
+    Zig.
+  - [x] Move Guest continuation ownership to Zig and validate the native
+    recovery path on Linux, ARM64 Android, and x86_64 Android.
+  - [x] Move Host lifecycle, stable slot publication, and shutdown ordering
+    to Zig.
+- **jvm-jni.**
   - [x] Move reviewed profile and loader-family data to Zig.
   - [x] Move installation, residency, and hook restoration to Zig.
   - [x] Move per-call loading, lookup and retirement behind the VM ABI.
-- [ ] Validate each replaced entry point and remove its superseded C
-  implementation. Verify Linux and both Android SDK targets, with
-  runtime tests on ARM64 and x86_64 Android for changed platform paths.
+Validate replaced entry points on Linux and both Android SDK targets.
+Run device regressions for changed platform paths and remove superseded C
+implementations after verification.
 
 ## 4. Builds, artifacts, and adapters
 
