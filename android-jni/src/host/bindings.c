@@ -339,10 +339,26 @@ struct binding *make_binding(uint64_t module, uintptr_t guest, const char *sig,
   return b;
 }
 
-void release_bindings(uint64_t module) {
+static int binding_idle(void *object) {
+  struct binding *b = object;
+  return !atomic_load(&b->active);
+}
+
+int fh_check_bindings(uint64_t module) {
   pthread_mutex_lock(&bindings_lock);
-  binding_release(module);
+  int rc = binding_check(module, binding_idle);
   pthread_mutex_unlock(&bindings_lock);
+  return rc;
+}
+
+int release_bindings(uint64_t module) {
+  pthread_mutex_lock(&bindings_lock);
+  int rc = binding_check(module, binding_idle);
+  if (rc == GW_BINDING_OK) {
+    rc = binding_release(module);
+  }
+  pthread_mutex_unlock(&bindings_lock);
+  return rc;
 }
 
 int fh_rollback_bindings(uint64_t module) {
@@ -482,6 +498,7 @@ jint fh_unregister(struct host_context *c, jclass cls) {
     return JNI_ERR;
   }
   uint64_t token = 0, owner = 0;
+  int borrowed = 0;
   pthread_mutex_lock(&registrations_lock);
   for (size_t i = 0; i < gw_slot_capacity(registrations); i++) {
     uint64_t candidate;
@@ -489,20 +506,32 @@ jint fh_unregister(struct host_context *c, jclass cls) {
     if (!r || !(*env)->IsSameObject(env, r->clazz, cls)) {
       continue;
     }
+    int owns_unload = c->unloading_module && c->module == c->unloading_module &&
+                      r->module == c->unloading_module &&
+                      !gw_dlopen_is_quarantined();
     if (r->pending || r->unregistering ||
         (c->module && c->module != r->module) ||
-        !gw_loader_scope_enter(r->module)) {
+        (c->unloading_module && !owns_unload) ||
+        (!owns_unload && !gw_loader_scope_enter(r->module))) {
       pthread_mutex_unlock(&registrations_lock);
       fh_throw(env, FB_FAILURE_STATE,
                "Native class mutation is busy or belongs to another module");
       return JNI_ERR;
     }
+    borrowed = !owns_unload;
     owner = r->module;
     token = candidate;
     r->unregistering = 1;
     break;
   }
   if (!token) {
+    if (c->unloading_module) {
+      pthread_mutex_unlock(&registrations_lock);
+      fh_throw(env, FB_FAILURE_STATE,
+               "JNI_OnUnload can unregister only its own native class");
+      return JNI_ERR;
+    }
+
     token = new_registration(env, cls, 0);
     struct registered_class *reservation = gw_slot_get(registrations, token);
     if (!reservation) {
@@ -527,13 +556,16 @@ jint fh_unregister(struct host_context *c, jclass cls) {
   /* On uncertain failure the record, closures and image remain reachable. */
   pthread_mutex_unlock(&registrations_lock);
   if (!safe && owner) {
+    if (!borrowed) {
+      c->unload_unbind_failed = 1;
+    }
     gw_dlopen_quarantine();
     atomic_fetch_add(&gw_host_bridge->errors, 1);
     fh_throw(env, FB_FAILURE_STATE,
              "Native unregister failed; discard process");
     result = JNI_ERR;
   }
-  if (owner) {
+  if (borrowed) {
     gw_loader_scope_leave(owner);
   }
   return result;

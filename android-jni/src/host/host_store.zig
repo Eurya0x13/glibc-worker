@@ -9,5 +9,6 @@ pub const panic = std.debug.FullPanic(struct {
 }.call);
 comptime {
     _ = @import("binding_store.zig");
+    _ = @import("close_transaction.zig");
     _ = @import("slot_store.zig");
 }

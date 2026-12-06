@@ -81,10 +81,12 @@ void binding_discard(struct binding *b) {
   gw_binding_store_discard(store, b->module, b->guest, b->sig, strlen(b->sig));
 }
 
-void binding_release(uint64_t module) {
-  if (store) {
-    gw_binding_store_release(store, module);
-  }
+int binding_check(uint64_t module, int (*idle)(void *)) {
+  return gw_binding_store_check(store, module, idle);
+}
+
+int binding_release(uint64_t module) {
+  return gw_binding_store_release(store, module);
 }
 
 void binding_expose(uint64_t module) {

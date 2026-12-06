@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include "host_internal.h"
 #include "binding_store.h"
+#include "close_transaction.h"
 #include "dlopen_backend.h"
 #ifdef GW_DOMAIN_JNI
 #include "domain_runtime.h"
@@ -172,9 +173,66 @@ jint fh_transport_load(JNIEnv *env, uint64_t id, const char *image,
   return accepted ? out.i : JNI_ERR;
 }
 
-/* Guest unload transaction: prepare (JNI_OnUnload), remove VM native
-   entries, then dlclose; only a fully successful pass releases the module's
-   bindings and ID-cache entries. */
+struct close_transaction {
+  struct host_context *context;
+  uint64_t module;
+  jthrowable pending;
+  int unbind_failed_in_hook;
+};
+
+static int close_step(void *opaque, int phase) {
+  struct close_transaction *tx = opaque;
+  struct host_context *c = tx->context;
+  JNIEnv *env = c->env;
+  if (gw_dlopen_is_quarantined()) {
+    return 0;
+  }
+
+  switch (phase) {
+    case FH_CLOSE_PREPARE: {
+      uint64_t previous = c->unloading_module;
+      int previous_error = c->unload_unbind_failed;
+      c->unloading_module = tx->module;
+      c->unload_unbind_failed = 0;
+      fh_command(c, FB_PREPARE_UNLOAD, 0, NULL, NULL);
+      tx->unbind_failed_in_hook = c->unload_unbind_failed;
+      c->unload_unbind_failed = previous_error;
+      c->unloading_module = previous;
+      tx->pending = take_exception(env);
+      return !c->command_error && !tx->unbind_failed_in_hook &&
+             !gw_dlopen_is_quarantined();
+    }
+    case FH_CLOSE_UNBIND:
+      return release_registrations(env, tx->module) == JNI_OK;
+    case FH_CLOSE_CHECK:
+      return fh_check_bindings(tx->module) == GW_BINDING_OK;
+    case FH_CLOSE_ELF:
+      fh_command(c, FB_UNLOAD, 0, NULL, NULL);
+      merge_exception(env, &tx->pending);
+      return !c->command_error;
+    case FH_CLOSE_RELEASE:
+      return release_bindings(tx->module) == GW_BINDING_OK;
+  }
+  return 0;
+}
+
+static const char *close_failure(int phase, const struct host_context *c) {
+  switch (phase) {
+    case FH_CLOSE_PREPARE:
+      return c->diagnostic[0] ? c->diagnostic
+                              : "Guest unload preparation failed";
+    case FH_CLOSE_UNBIND:
+      return "Unload cannot unregister VM entries";
+    case FH_CLOSE_CHECK:
+      return "Unload found active native trampolines before dlclose";
+    case FH_CLOSE_ELF:
+      return c->diagnostic[0] ? c->diagnostic : "Guest dlclose failed";
+    case FH_CLOSE_RELEASE:
+      return "Unload could not retire native trampolines after dlclose";
+  }
+  return "Unknown Guest close failure";
+}
+
 static int close_image(JNIEnv *env, struct host_context *c, uint64_t id,
                        struct gw_loader_error *error) {
   struct load_frame saved;
@@ -185,30 +243,18 @@ static int close_image(JNIEnv *env, struct host_context *c, uint64_t id,
     return GW_ERROR;
   }
 
-  /* OnUnload runs once, then Host removes VM native entries, then dlclose.
-     Failure in any phase retains every resource still potentially reachable. */
-  fh_command(c, FB_PREPARE_UNLOAD, 0, NULL, NULL);
-  jthrowable pending = take_exception(env);
-  int rc;
-  if (c->command_error) {
-    rc = quarantine(error, "Guest unload preparation failed; discard process");
-  } else if (release_registrations(env, id) != JNI_OK) {
-    rc = quarantine(error,
-                    "Unload cannot unregister VM entries; resources retained; "
-                    "discard process");
-  } else {
-    fh_command(c, FB_UNLOAD, 0, NULL, NULL);
-    merge_exception(env, &pending);
-    if (c->command_error) {
-      rc = quarantine(
-          error, "Guest dlclose failed; closures retained; discard process");
-    } else {
-      release_bindings(id);
-      sweep_ids(env, 0);
-      rc = GW_OK;
-    }
+  struct close_transaction tx = {.context = c, .module = id};
+  int phase = gw_host_close_transaction(&tx, close_step);
+  if (tx.unbind_failed_in_hook) {
+    phase = FH_CLOSE_UNBIND;
   }
-  restore_exception(env, pending);
+  int rc = GW_OK;
+  if (phase != FH_CLOSE_COMPLETE) {
+    rc = quarantine(error, close_failure(phase, c));
+  } else {
+    sweep_ids(env, 0);
+  }
+  restore_exception(env, tx.pending);
   leave_frame(c, saved);
   return rc;
 }

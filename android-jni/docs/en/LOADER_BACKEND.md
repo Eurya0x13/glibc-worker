@@ -59,8 +59,13 @@ One configuration, Guest and target VM are supported per process. There is no ge
 <a id="卸载与失败隔离"></a>
 ## Unload and quarantine
 
-Close performs Guest `JNI_OnUnload` while mapped, Host VM native
-unregistration, Guest `dlclose`, then trampoline release and ID sweep.
+Close drains module borrows and keeps the image mapped for `JNI_OnUnload`.
+The synchronous unload hook may unregister classes still owned by its
+module. The Zig transaction then checks remaining VM unregistrations,
+trampoline quiescence, Guest `dlclose`, and trampoline retirement in order.
+The first failed stage stops cleanup and gives the caller a quarantine
+diagnostic. Deferred close reports the same result to the retirement
+executor. A successful enqueue acknowledges scheduling.
 
 During `JNI_OnLoad`, the initialization thread can synchronously call a
 registered method from that image. Other threads can enter after commit.

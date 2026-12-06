@@ -32,7 +32,9 @@ One logical module owns a Java class's bridged native registration at a time. We
 2. Preparation failure before VM entry withdraws new unpublished records/trampolines. VM RegisterNatives may partially publish even on failure; retain ownership/trampolines until safe unregister/unload.
 3. Explicit UnregisterNatives of an owned class requires the same current module; without a current module, borrow its recorded owner. Reserve even unowned-class unregister to prevent racing new registration.
 4. Successful VM unregister without pending exception removes class ownership, allowing handoff. Release only the class record; old module trampolines stay until module unload to protect other classes/in-flight calls.
-5. Old unload unregisters only classes it still owns, never those transferred to a new owner.
+5. Synchronous `JNI_OnUnload` may unregister a class recorded against its
+   closing module. This permission ends with the hook. The final unbind
+   handles remaining classes owned by that same module.
 6. Uncertain unregister of an owned class permanently quarantines, retaining records/trampolines/images for embedder process disposal; no automatic kill/recovery.
 
 Reservations occur under the lock, VM RegisterNatives/explicit UnregisterNatives outside it. Callers still synchronize method execution with unload. Successful unregister does not prove cached entries held elsewhere are invalidated.

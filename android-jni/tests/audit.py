@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from host_build import build
 
 PROJECT = Path(__file__).resolve().parents[1]
 ROOT = PROJECT.parent
@@ -16,6 +17,8 @@ if not javac:
     raise SystemExit("Install a desktop JDK")
 jdk = Path(javac).resolve().parents[1]
 binary = out / "transport"
+host_store = out / "host_store.o"
+build(host_store)
 command = [
     os.environ.get("SANITIZER_CC", "clang"),
     "-std=gnu17",
@@ -55,6 +58,7 @@ command = [
             "bionic-dlopen/src/elf_route.c",
         )
     ),
+    str(host_store),
     "-o",
     str(binary),
 ]

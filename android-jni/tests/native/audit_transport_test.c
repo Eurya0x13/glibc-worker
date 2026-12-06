@@ -29,6 +29,7 @@ static struct host_context context;
 static int pending, pushed, popped, dropped, released, swept, fail_unregister;
 static int fail_command, reject_load, throw_load, throw_prepare, throw_close;
 static int hold_load_scope, fail_retire, rollback_attempts;
+static int fail_check, fail_release, checked, hook_unbind_fail;
 static uint64_t transaction_id;
 static jint load_version = JNI_VERSION_1_8;
 static int operations[32], operation_count, cleanup[32], cleanup_count;
@@ -196,10 +197,18 @@ void fh_drop_locals(struct host_context *c, int depth) {
   dropped++;
 }
 
-void release_bindings(uint64_t id) {
+int fh_check_bindings(uint64_t id) {
+  assert(id == 17);
+  checked++;
+  cleanup[cleanup_count++] = 103;
+  return fail_check ? GW_BINDING_BUSY : GW_BINDING_OK;
+}
+
+int release_bindings(uint64_t id) {
   assert(id == 17);
   released++;
   cleanup[cleanup_count++] = 101;
+  return fail_release ? GW_BINDING_BUSY : GW_BINDING_OK;
 }
 
 int fh_rollback_bindings(uint64_t id) {
@@ -268,6 +277,11 @@ static void complete_command(void) {
   }
   if (command->op == FB_PREPARE_UNLOAD && throw_prepare) {
     pending = 77;
+  }
+  if (command->op == FB_PREPARE_UNLOAD && hook_unbind_fail) {
+    assert(context.unloading_module == command->module);
+    context.unload_unbind_failed = 1;
+    gw_dlopen_quarantine();
   }
   if (command->op == FB_UNLOAD && throw_close) {
     pending = 99;
@@ -399,8 +413,13 @@ static void scenario(unsigned test) {
     assert(operations[0] == FB_PREPARE_UNLOAD);
     assert(operation_count == (test == 3 || test == 6 ? 2 : 1));
     if (test == 3) {
-      assert(cleanup_count == 4 && cleanup[0] == FB_PREPARE_UNLOAD &&
-             cleanup[1] == 100 && cleanup[2] == FB_UNLOAD && cleanup[3] == 101);
+      assert(cleanup_count == 5 && cleanup[0] == FB_PREPARE_UNLOAD &&
+             cleanup[1] == 100 && cleanup[2] == 103 &&
+             cleanup[3] == FB_UNLOAD && cleanup[4] == 101);
+    }
+    if (test == 6) {
+      assert(error.code == GW_E_QUARANTINED &&
+             !strcmp(error.message, "controlled Guest failure"));
     }
   } else if (test == 7 || test == 8) {
     reject_load = 1;
@@ -462,6 +481,21 @@ static void scenario(unsigned test) {
     if (hold_load_scope) {
       assert(gw_dlopen_scope_leave(transaction_id));
     }
+    return;
+  } else if (test >= 20 && test <= 22) {
+    fail_check = test == 20;
+    fail_release = test == 21;
+    hook_unbind_fail = test == 22;
+    throw_prepare = 1;
+    assert(fh_transport_close(&environment, 17, &error) == GW_ERROR);
+    assert(pending == 77 && error.code == GW_E_QUARANTINED &&
+           gw_dlopen_is_quarantined() && !context.unloading_module &&
+           !context.unload_unbind_failed && !swept);
+    assert(checked == !hook_unbind_fail && released == fail_release);
+    assert(operation_count == (fail_release ? 2 : 1));
+    assert(strstr(error.message, hook_unbind_fail ? "unregister"
+                                 : fail_release   ? "after dlclose"
+                                                  : "before dlclose"));
     return;
   } else if (test == 12) {
     struct fb_call *hello = &bridge.ctx[0].call[0];
@@ -531,8 +565,7 @@ static void scenario(unsigned test) {
   assert(pushed == 1 && popped == 1 && dropped == 1 && !context.module &&
          !context.local_depth);
   if (gw_dlopen_is_quarantined()) {
-    assert(error.code == GW_E_QUARANTINED &&
-           strstr(error.message, "discard process"));
+    assert(error.code == GW_E_QUARANTINED && error.message[0]);
     int before = operation_count;
     pending = 0;
     assert(fh_transport_close(&environment, 17, &error) == GW_ERROR);
@@ -632,7 +665,7 @@ static void pending_case(int lost) {
 }
 
 int main(void) {
-  for (unsigned test = 0; test < 20; test++) {
+  for (unsigned test = 0; test < 23; test++) {
     pid_t pid = fork();
     assert(pid >= 0);
     if (!pid) {
@@ -651,7 +684,7 @@ int main(void) {
   pending_case(1);
 
   puts(
-      "{\"result\":\"PASS\",\"scenarios\":22,\"cleanup_order\":true,"
+      "{\"result\":\"PASS\",\"scenarios\":25,\"cleanup_order\":true,"
       "\"completed_reply_skips_poll\":true,\"nested_callback\":true,"
       "\"quarantine\":true,\"exception_preserved\":true,"
       "\"pending_call_retained\":true,\"late_reply\":true,"

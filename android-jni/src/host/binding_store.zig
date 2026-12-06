@@ -254,7 +254,7 @@ fn discard(store_: ?*Store, module_id: u64, guest: usize, text: [*:0]const u8, l
 }
 
 fn release(store_: ?*Store, module_id: u64) callconv(.c) c_int {
-    const store = store_ orelse return argument_error;
+    const store = store_ orelse return ok;
     const module = store.modules.get(module_id) orelse return ok;
     if (module.publication == .withdrawn) return busy;
 
@@ -269,6 +269,17 @@ fn release(store_: ?*Store, module_id: u64) callconv(.c) c_int {
     }
     store.dropEmpty(module_id, module);
     return result;
+}
+
+fn check(store_: ?*Store, module_id: u64, idle: *const fn (*anyopaque) callconv(.c) c_int) callconv(.c) c_int {
+    const store = store_ orelse return ok;
+    const module = store.modules.get(module_id) orelse return ok;
+    if (module.publication == .withdrawn) return busy;
+
+    for (module.slots.items) |slot| {
+        if (idle(store.object(slot).ptr) == 0) return busy;
+    }
+    return ok;
 }
 
 fn expose(store_: ?*Store, module_id: u64) callconv(.c) void {
@@ -311,6 +322,7 @@ comptime {
     @export(&get, .{ .name = "gw_binding_store_get", .visibility = .hidden });
     @export(&discard, .{ .name = "gw_binding_store_discard", .visibility = .hidden });
     @export(&release, .{ .name = "gw_binding_store_release", .visibility = .hidden });
+    @export(&check, .{ .name = "gw_binding_store_check", .visibility = .hidden });
     @export(&expose, .{ .name = "gw_binding_store_expose", .visibility = .hidden });
     @export(&rollback, .{ .name = "gw_binding_store_rollback", .visibility = .hidden });
     @export(&destroy, .{ .name = "gw_binding_store_destroy", .visibility = .hidden });

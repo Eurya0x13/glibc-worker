@@ -105,10 +105,12 @@ int main(int argc, char **argv) {
     if (phase == 1) {
       assert(api->close(NULL, retained_id, &error) == GW_ERROR);
       assert(closes == 1 && error.code == GW_E_QUARANTINED);
+      assert(!strcmp(error.message, "Close failed; discard process"));
     } else if (phase == 4) {
       assert(gw_dlopen_defer_close(retained_id, &error) == GW_OK);
       assert(gw_dlopen_finish_close(NULL, retained_id, &error) == GW_ERROR);
       assert(closes == 1 && error.code == GW_E_QUARANTINED);
+      assert(!strcmp(error.message, "Injected deferred close failure"));
     } else {
       assert(phase == 3 ? gw_dlopen_scope_enter(retained_id)
                         : gw_dlopen_enter(retained_id));

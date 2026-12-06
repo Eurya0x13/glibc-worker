@@ -626,6 +626,50 @@ static void rejected_publication(void) {
          !WEXITSTATUS(status));
 }
 
+static void unload_owns_registration(void) {
+  const JNINativeMethod methods[] = {{"a", "(J)J", (void *)(uintptr_t)1},
+                                     {"b", "(J)J", (void *)(uintptr_t)2},
+                                     {"c", "(J)J", (void *)(uintptr_t)3}};
+  jclass own = (jclass)(uintptr_t)7;
+  jclass other = (jclass)(uintptr_t)8;
+  context = (struct host_context){.env = &env, .module = 41};
+  assert(fh_register(&context, own, methods, 3) == JNI_OK);
+  context.module = 42;
+  assert(fh_register(&context, other, methods, 3) == JNI_OK);
+
+  rollback_module = context.module = context.unloading_module = 41;
+  int called = unregister_calls;
+  assert(fh_unregister(&context, other) == JNI_ERR && exception_pending);
+  exception_pending = 0;
+  assert(fh_unregister(&context, (jclass)(uintptr_t)9) == JNI_ERR &&
+         exception_pending);
+  exception_pending = 0;
+  assert(unregister_calls == called && registration_weaks == 2);
+  assert(fh_unregister(&context, own) == JNI_OK && !exception_pending);
+  assert(unregister_calls == called + 1 && registration_weaks == 1 &&
+         !context.unload_unbind_failed);
+
+  assert(release_registrations(&env, 41) == JNI_OK &&
+         unregister_calls == called + 1);
+  assert(release_registrations(&env, 42) == JNI_OK &&
+         unregister_calls == called + 2);
+
+  struct binding *binding = make_binding(41, 1, "(J)J", NULL);
+  assert(binding);
+  int live = atomic_load(&counters.live_closures);
+  atomic_store(&binding->active, 1);
+  assert(fh_check_bindings(41) == GW_BINDING_BUSY);
+  assert(release_bindings(41) == GW_BINDING_BUSY);
+  assert(atomic_load(&counters.live_closures) == live);
+
+  atomic_store(&binding->active, 0);
+  assert(fh_check_bindings(41) == GW_BINDING_OK);
+  assert(release_bindings(41) == GW_BINDING_OK);
+  assert(release_bindings(42) == GW_BINDING_OK);
+  fh_bindings_finish();
+  rollback_module = 0;
+}
+
 static void production_backend(void) {
   struct gw_loader_error error = {0};
   struct binding *first = make_binding(21, 1, "(J)J", &error);
@@ -875,6 +919,7 @@ int main(void) {
   store_failures();
   production_backend();
   rejected_publication();
+  unload_owns_registration();
   assert(atomic_load(&counters.errors) ==
          3); /* Busy rejection, weak promotion OOM, unregister failure. */
 

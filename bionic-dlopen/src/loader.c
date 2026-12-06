@@ -659,17 +659,23 @@ static int drain_close(void *context, struct module *m, int deferred,
 
   int rc = config.transport.close(context, id, error);
   pthread_mutex_lock(&lock);
+  if (rc != GW_OK && deferred && !quarantined) {
+    atomic_store_explicit(&quarantined, 1, memory_order_release);
+    pthread_cond_broadcast(&quiescent);
+  }
+
   if (quarantined) {
-    rc = quarantine_error(error);
+    rc = GW_ERROR;
+    if (error && error->message[0]) {
+      error->code = GW_E_QUARANTINED;
+    } else {
+      quarantine_error(error);
+    }
   } else if (rc == GW_OK) {
     m->state = 0;
     m->id = 0;
     m->deferred_close = CLOSE_NONE;
     observe(GW_DLOPEN_CLOSED, id, 0);
-  } else if (deferred) {
-    atomic_store_explicit(&quarantined, 1, memory_order_release);
-    pthread_cond_broadcast(&quiescent);
-    rc = quarantine_error(error);
   } else {
     m->state = GW_MODULE_LIVE;
     atomic_fetch_or_explicit(&m->lifetime, MODULE_ADMIT, memory_order_release);

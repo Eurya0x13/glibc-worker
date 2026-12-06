@@ -50,7 +50,8 @@ struct field_cache_entry {
 struct host_context {
   JNIEnv *env;
   int id, depth, local_depth, critical, command_error, marshal_error, emergency;
-  uint64_t module;
+  uint64_t module, unloading_module;
+  int unload_unbind_failed;
   uint64_t field_cache_epoch;
   struct field_cache_entry field_cache[GW_FIELD_CACHE_SLOTS];
 #if GW_ENTRY_LOCAL_REFERENCES
@@ -117,7 +118,8 @@ jvalue fh_native_command(struct host_context *, const struct binding *,
                          const jvalue *);
 struct binding *make_binding(uint64_t, uintptr_t, const char *,
                              struct gw_loader_error *);
-void release_bindings(uint64_t);
+int fh_check_bindings(uint64_t);
+int release_bindings(uint64_t);
 int fh_rollback_bindings(uint64_t);
 void fh_bindings_finish(void);
 const char *fh_binding_backend(void);

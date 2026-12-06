@@ -62,7 +62,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
 - [x] **1. Unify failed-load rollback.** Separate internal initialization
   access from external execution admission. Stop new execution and check
   outstanding borrows before revoking registrations and closing the ELF.
-- [ ] **2. Unify close status.** Let `JNI_OnUnload` revoke its own
+- [x] **2. Unify close status.** Let `JNI_OnUnload` revoke its own
   registrations. Propagate errors from VM unbinding, Zig trampoline
   retirement, and ELF close. Retain resources and quarantine when safe
   reclamation cannot be established.
