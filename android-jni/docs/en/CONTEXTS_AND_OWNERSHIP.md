@@ -87,6 +87,16 @@ On a Guest attachment with no current module, all addresses must identify
 one managed provider before the bridge can assign registration ownership.
 An unknown or mixed batch is rejected before any VM entry is published.
 
+During a registration batch, Zig owns the scope for the registration
+owner and each independently managed provider. If a provider is already
+retiring, publication stops and the batch returns the acquired scopes in
+reverse order.
+
+The retirement scheduler serializes queue admission and startup of the
+unload daemon. The daemon joins the Host VM for deferred close and detaches
+before the loader returns from shutdown. A failure to start or join it
+quarantines the bridge.
+
 ## Validation entrypoints
 
 - `python3 android-jni/tests/context_pages.py`: ASan/UBSan concurrent claims, stable addresses, 96-depth frames, page allocation failure/recovery.

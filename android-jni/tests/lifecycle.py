@@ -41,7 +41,14 @@ includes = [
     "android-jni/src/guest",
     "android-jni/build/jni-include",
     "core/include",
+    "core/src/bootstrap",
+    "core/src/domain",
     "bionic-dlopen/include",
+]
+loader_sources = [
+    "android-jni/src/host/loader_backend.c",
+    "bionic-dlopen/src/loader.c",
+    "bionic-dlopen/src/elf_file.c",
 ]
 sources = [
     "android-jni/tests/native/lifecycle.c",
@@ -53,18 +60,16 @@ sources = [
     "android-jni/src/host/binding_table.c",
     "android-jni/src/host/slot_allocator.c",
     "android-jni/src/host/command.c",
-    "android-jni/src/host/loader_backend.c",
     "android-jni/src/host/loader_transport.c",
     "android-jni/src/host/image_policy.c",
-    "bionic-dlopen/src/loader.c",
-    "bionic-dlopen/src/elf_file.c",
+    *loader_sources,
 ]
 ffi = shlex.split(
     subprocess.check_output(
         ["pkg-config", "--cflags", "--libs", "libffi"], text=True
     )
 )
-cmd = [
+test_flags = [
     os.environ.get("SANITIZER_CC", "clang"),
     "-std=gnu17",
     "-O1",
@@ -77,17 +82,23 @@ cmd = [
     "-ffunction-sections",
     "-fdata-sections",
     "-Wl,--gc-sections",
-    "-Wl,--wrap=mmap",
     "-Wl,--wrap=pthread_create",
     "-Wl,--wrap=pthread_join",
     "-I" + str(out),
     *("-I" + str(root / p) for p in includes),
-    *(str(root / p) for p in sources),
+]
+test_libraries = [
     str(obj),
     str(route_object),
     *ffi,
     "-ldl",
     "-pthread",
+]
+cmd = [
+    *test_flags,
+    "-Wl,--wrap=mmap",
+    *(str(root / p) for p in sources),
+    *test_libraries,
     "-o",
     str(out / "lifecycle"),
 ]
@@ -104,5 +115,38 @@ if r.returncode:
     raise SystemExit("Lifecycle checks failed: " + str(out / "run.log"))
 d = json.loads(r.stdout)
 assert d["result"] == "PASS"
+
+retirement = ["android-jni/tests/native/retirement.c", *loader_sources]
+subprocess.run(
+    [
+        *test_flags,
+        "-DGW_DOMAIN_JNI",
+        *(str(root / p) for p in retirement),
+        *test_libraries,
+        "-o",
+        str(out / "retirement"),
+    ],
+    check=True,
+)
+d["retirement_failures"] = []
+for mode in ("create-failure", "join-failure"):
+    r = subprocess.run(
+        [str(out / "retirement"), mode],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        env={**os.environ, "UBSAN_OPTIONS": "halt_on_error=1"},
+    )
+    log = out / f"retirement-{mode}.log"
+    log.write_text(r.stdout + r.stderr)
+    if r.returncode:
+        raise SystemExit("Retirement checks failed: " + str(log))
+    assert json.loads(r.stdout.splitlines()[-1]) == {
+        "result": "PASS",
+        "failure": mode,
+    }
+    d["retirement_failures"].append(mode)
+
 (out / "summary.json").write_text(json.dumps(d, indent=2) + "\n")
 print("Production lifecycle checks: PASS")

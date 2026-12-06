@@ -11,9 +11,11 @@ comptime {
     _ = @import("binding_store.zig");
     _ = @import("array_copy.zig");
     _ = @import("close_transaction.zig");
+    _ = @import("code_origin.zig");
     _ = @import("direct_handoff.zig");
     _ = @import("forward_entry.zig");
     _ = @import("registration_store.zig");
+    _ = @import("retirement.zig");
     _ = @import("id_intern.zig");
     _ = @import("jni_layout");
     _ = @import("bootstrap_wire");

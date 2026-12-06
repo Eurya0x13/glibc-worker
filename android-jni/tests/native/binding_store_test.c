@@ -30,6 +30,21 @@ static void *registered_entry;
 static uint64_t reverse_owner[4];
 static const JNINativeMethod *mutation_methods;
 
+enum scope_action { SCOPE_ENTER, SCOPE_LEAVE };
+
+struct scope_event {
+  uint64_t module;
+  enum scope_action action;
+};
+
+struct registration_scope_trace {
+  uint64_t owner, providers[3];
+  struct scope_event events[8];
+  size_t count;
+};
+
+static struct registration_scope_trace *scope_trace;
+
 int gw_dlopen_is_quarantined(void) {
   return quarantined;
 }
@@ -138,6 +153,9 @@ static jint register_methods(JNIEnv *env, jclass cls,
   (void)env;
   (void)cls;
   assert(count == 3 && methods[0].fnPtr && methods[2].fnPtr);
+  if (scope_trace) {
+    assert(scope_trace->count == 4);
+  }
   register_calls++;
   registered_entry = methods[0].fnPtr;
 
@@ -236,6 +254,15 @@ jvalue fh_command(struct host_context *c, int op, uintptr_t guest,
   rpc_calls++;
   assert(op == FB_CODE_ORIGIN && arguments[0].l);
   struct fb_code_origin *origin = (struct fb_code_origin *)arguments[0].l;
+  if (scope_trace) {
+    assert(c->module == scope_trace->owner && guest >= 1 && guest <= 3);
+    *origin =
+        (struct fb_code_origin){.serial = guest,
+                                .module = scope_trace->providers[guest - 1],
+                                .retention = FB_CODE_INDEPENDENT};
+    return (jvalue){0};
+  }
+
   *origin = (struct fb_code_origin){
       .serial = guest,
       .module = c->module ? c->module : (guest < 4 ? reverse_owner[guest] : 0),
@@ -258,13 +285,24 @@ jvalue fh_native_command(struct host_context *c, const struct binding *b,
                        ((arguments[3].l != NULL) << 2)};
 }
 
+static void record_scope(uint64_t module, enum scope_action action) {
+  if (scope_trace) {
+    assert(scope_trace->count <
+           sizeof scope_trace->events / sizeof scope_trace->events[0]);
+    scope_trace->events[scope_trace->count++] =
+        (struct scope_event){.module = module, .action = action};
+  }
+}
+
 int gw_loader_scope_enter(uint64_t module) {
   assert(module);
+  record_scope(module, SCOPE_ENTER);
   return module != rollback_module;
 }
 
 int gw_loader_scope_leave(uint64_t module) {
   assert(module);
+  record_scope(module, SCOPE_LEAVE);
   return 1;
 }
 
@@ -706,6 +744,76 @@ static void independent_provider(void) {
   rollback_module = 0;
 }
 
+static void expect_registration_scopes(
+    const struct registration_scope_trace *trace, size_t held) {
+  const uint64_t attempted[] = {trace->owner, trace->providers[0],
+                                trace->providers[1], trace->providers[2]};
+  const size_t attempts = sizeof attempted / sizeof attempted[0];
+  assert(trace->count == attempts + held);
+  for (size_t i = 0; i < attempts; ++i) {
+    assert(trace->events[i].action == SCOPE_ENTER &&
+           trace->events[i].module == attempted[i]);
+  }
+
+  for (size_t i = 0; i < held; ++i) {
+    assert(trace->events[attempts + i].action == SCOPE_LEAVE &&
+           trace->events[attempts + i].module == attempted[held - 1 - i]);
+  }
+}
+
+static void partial_provider_registration(void) {
+  const JNINativeMethod methods[] = {{"a", "(J)J", (void *)(uintptr_t)1},
+                                     {"b", "(J)J", (void *)(uintptr_t)2},
+                                     {"c", "(J)J", (void *)(uintptr_t)3}};
+  jclass cls = (jclass)(uintptr_t)1234;
+  struct registration_scope_trace trace = {.owner = 51,
+                                           .providers = {52, 53, 54}};
+  context = (struct host_context){.env = &env, .module = trace.owner};
+  int published = register_calls;
+  int unbound = unregister_calls;
+  assert(!registration_weaks && !atomic_load(&counters.live_closures));
+
+  scope_trace = &trace;
+  rollback_module = trace.providers[2];
+  assert(fh_register(&context, cls, methods, 3) == JNI_ERR);
+  expect_registration_scopes(&trace, 3);
+  assert(exception_pending &&
+         !strcmp(exception_class, "java/lang/IllegalStateException"));
+  assert(register_calls == published && unregister_calls == unbound &&
+         !registration_weaks && !atomic_load(&counters.live_closures));
+
+  // The failed attempt did not claim the class. A new owner can publish it.
+  rollback_module = exception_pending = 0;
+  context.module = trace.owner = 55;
+  trace.count = 0;
+  assert(fh_register(&context, cls, methods, 3) == JNI_OK);
+  expect_registration_scopes(&trace, 4);
+  scope_trace = NULL;
+  assert(register_calls == published + 1 && registration_weaks == 1 &&
+         atomic_load(&counters.live_closures) == 3);
+
+  // The provider's registration set is separate from the class owner. Once
+  // it retires, the published trampoline rejects calls into the stale image.
+  uint64_t provider = trace.providers[0];
+  assert(release_registrations(&env, provider) == JNI_OK &&
+         unregister_calls == unbound && registration_weaks == 1);
+  typedef jlong (*native_fn)(JNIEnv *, jclass, jlong);
+  native_fn invoke_registered = (native_fn)registered_entry;
+  assert(invoke_registered(&env, cls, 10) == 11 + (jlong)trace.owner);
+  int prior_calls = rpc_calls;
+  int prior_contexts = context_calls;
+  rollback_module = provider;
+  assert(invoke_registered(&env, cls, 10) == 0 && exception_pending);
+  assert(rpc_calls == prior_calls && context_calls == prior_contexts);
+
+  rollback_module = exception_pending = 0;
+  assert(release_registrations(&env, trace.owner) == JNI_OK &&
+         unregister_calls == unbound + 1 && !registration_weaks);
+  assert(release_bindings(trace.owner) == GW_BINDING_OK);
+  fh_bindings_finish();
+  assert(!atomic_load(&counters.live_closures));
+}
+
 static void production_backend(void) {
   struct gw_loader_error error = {0};
   struct binding *first = make_binding(
@@ -995,6 +1103,7 @@ int main(void) {
   rejected_publication();
   unload_owns_registration();
   independent_provider();
+  partial_provider_registration();
   assert(atomic_load(&counters.errors) == 1); /* Busy trampoline rejection. */
 
   printf(
@@ -1003,7 +1112,7 @@ int main(void) {
       "\"registered_classes\":%d,\"concurrent_calls\":10000,\"oom_cases\":40,"
       "\"injected_failures\":%zu,\"live_closures\":0,"
       "\"initial_capacity\":512,\"shared_modules\":64,\"initial_oom_cases\":24,"
-      "\"outstanding_allocations\":0}\n",
+      "\"outstanding_allocations\":0,\"partial_provider_rollback\":true}\n",
       "zig", 4096, 1024, injected_failures);
   return 0;
 }

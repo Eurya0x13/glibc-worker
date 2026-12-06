@@ -155,7 +155,9 @@ same outputs when measuring a performance change.
   - [x] Move ELF routing to a bounded Zig parser.
   - [x] Consolidate module generations, scopes, and borrow counts in the
     Zig registry.
-  - [ ] Migrate dependency ownership and retirement orchestration.
+  - [x] Move JNI registration owner and provider scopes and deferred
+    retirement scheduling to Zig.
+  - [ ] Migrate Guest image identity and dependency lookup bookkeeping.
 - [ ] **android-jni.**
   - [x] Move primitive array leases and their JNI adapters to Zig.
   - [ ] Migrate the remaining call frames, JNI references, and loader

@@ -7,26 +7,24 @@
 #ifdef GW_DOMAIN_JNI
 #include "domain_runtime.h"
 #include "host_internal.h"
+#include "retirement.h"
 #endif
 
 static struct gw_loader_config config;
 
 #ifdef GW_DOMAIN_JNI
-static struct {
-  pthread_mutex_t lock;
-  pthread_t thread;
-  int started, stop;
-} retirement = {.lock = PTHREAD_MUTEX_INITIALIZER};
-
-static _Thread_local int retirement_thread;
+_Static_assert(GW_OK == 1 && GW_RETIREMENT_QUEUED == 0 &&
+                   GW_RETIREMENT_REJECTED == 1 && GW_RETIREMENT_STOPPED == 2 &&
+                   GW_RETIREMENT_START_FAILED == 3,
+               "Zig retirement ABI");
 
 int gw_loader_on_retirement_thread(void) {
-  return retirement_thread;
+  return gw_retirement_is_worker();
 }
 
 static void *retire_images(void *unused) {
   (void)unused;
-  retirement_thread = 1;
+  gw_retirement_mark_worker();
   JavaVMAttachArgs args = {.version = JNI_VERSION_1_6,
                            .name = "glibc-worker-unload"};
   JNIEnv *env = NULL;
@@ -60,39 +58,20 @@ static void *retire_images(void *unused) {
 }
 
 static int enqueue_retirement(uint64_t id, struct gw_loader_error *error) {
-  pthread_mutex_lock(&retirement.lock);
-  if (retirement.stop) {
-    pthread_mutex_unlock(&retirement.lock);
-    return gw_loader_fail(error, GW_E_NOT_READY, "Guest loader stopped");
+  int queued;
+  switch (gw_retirement_enqueue(id, error, gw_dlopen_defer_close, retire_images,
+                                &queued)) {
+    case GW_RETIREMENT_QUEUED:
+    case GW_RETIREMENT_REJECTED:
+      return queued;
+    case GW_RETIREMENT_STOPPED:
+      return gw_loader_fail(error, GW_E_NOT_READY, "Guest loader stopped");
+    case GW_RETIREMENT_START_FAILED:
+      gw_dlopen_quarantine();
+      return gw_loader_fail(error, GW_E_QUARANTINED,
+                            "Cannot schedule Guest unload; discard process");
   }
-
-  int rc = gw_dlopen_defer_close(id, error);
-  if (rc != GW_OK) {
-    pthread_mutex_unlock(&retirement.lock);
-    return rc;
-  }
-  if (!retirement.started) {
-    retirement.started =
-        pthread_create(&retirement.thread, NULL, retire_images, NULL) == 0;
-  }
-  if (!retirement.started) {
-    pthread_mutex_unlock(&retirement.lock);
-    gw_dlopen_quarantine();
-    return gw_loader_fail(error, GW_E_QUARANTINED,
-                          "Cannot schedule Guest unload; discard process");
-  }
-
-  pthread_mutex_unlock(&retirement.lock);
-  return GW_OK;
-}
-
-static int stop_retirement(void) {
-  pthread_mutex_lock(&retirement.lock);
-  retirement.stop = 1;
-  int started = retirement.started;
-  pthread_mutex_unlock(&retirement.lock);
-
-  return started ? pthread_join(retirement.thread, NULL) : 0;
+  __builtin_unreachable();
 }
 #endif
 
@@ -185,7 +164,7 @@ int gw_loader_activate(struct gw_loader_error *error) {
 int gw_loader_stop(struct gw_loader_error *error) {
   int rc = gw_dlopen_stop(error);
 #ifdef GW_DOMAIN_JNI
-  if (rc == GW_OK && stop_retirement()) {
+  if (rc == GW_OK && gw_retirement_stop()) {
     gw_dlopen_quarantine();
     return gw_loader_fail(error, GW_E_QUARANTINED,
                           "Cannot join Guest unload thread; discard process");

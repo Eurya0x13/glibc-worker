@@ -26,6 +26,19 @@ struct gw_registration {
   int state;
 };
 
+enum gw_registration_code_refusal {
+  GW_REGISTRATION_NO_OWNER,
+  GW_REGISTRATION_PROVIDER_RETIRING,
+};
+
+struct gw_registration_code_ops {
+  int (*discover)(void *, size_t, struct fb_code_origin *);
+  int (*enter)(uint64_t);
+  int (*leave)(uint64_t);
+  jint (*publish)(void *, uint64_t);
+  jint (*refuse)(void *, enum gw_registration_code_refusal);
+};
+
 struct gw_unbind_ops {
   jclass (*promote)(JNIEnv *, jweak);
   int (*pending)(JNIEnv *);
@@ -39,6 +52,9 @@ struct gw_unbind_ops {
 /* All arrays share one allocation. Free origins to release the batch. */
 int gw_registration_batch_allocate(jint, void *(*)(size_t, size_t),
                                    struct gw_registration_batch *);
+jint gw_registration_with_code_scopes(void *, uint64_t, struct fb_code_origin *,
+                                      size_t,
+                                      const struct gw_registration_code_ops *);
 uint64_t gw_registration_find(struct gw_slot_store *, JNIEnv *, jclass,
                               int (*)(JNIEnv *, jweak, jclass));
 uint64_t gw_registration_insert(struct gw_slot_store *, uint64_t, jweak, int);

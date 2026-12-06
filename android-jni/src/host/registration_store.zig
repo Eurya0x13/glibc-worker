@@ -90,7 +90,7 @@ fn unbind(env: *anyopaque, token: u64, weak: *anyopaque, strong: ?*anyopaque, op
 }
 
 const max_methods = @import("jni_layout").max_registration;
-const Origin = extern struct { module: u64, serial: u64, retention: c_int };
+const Origin = @import("code_origin.zig").Origin;
 const Method = extern struct { name: ?*anyopaque, signature: ?*anyopaque, entry: ?*anyopaque };
 const Batch = extern struct {
     origins: ?[*]Origin = null,

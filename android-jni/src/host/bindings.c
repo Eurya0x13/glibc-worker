@@ -682,31 +682,57 @@ static jint register_owned(struct host_context *c, jclass cls,
   return result;
 }
 
-static uint64_t registration_origins(struct host_context *c,
-                                     const JNINativeMethod *methods, int n,
-                                     struct fb_code_origin *origins) {
-  uint64_t owner = c->module;
-  for (int i = 0; i < n; i++) {
-    struct fb_code_origin *origin = &origins[i];
-    jvalue args[] = {{.l = (jobject)origin}};
-    fh_command(c, FB_CODE_ORIGIN, (uintptr_t)methods[i].fnPtr, NULL, args);
-    if (c->command_error || origin->retention == FB_CODE_UNKNOWN ||
-        (origin->retention == FB_CODE_INDEPENDENT && !origin->module)) {
-      return 0;
-    }
+struct registration_code_request {
+  struct host_context *context;
+  jclass cls;
+  const JNINativeMethod *methods;
+  struct gw_registration_batch *batch;
+  jint count;
+};
 
-    if (!c->module) {
-      if (owner && owner != origin->module) {
-        return 0;
-      }
-      owner = origin->module;
-    }
-    if (origin->module == owner) {
-      origin->retention = FB_CODE_DEPENDENCY;
-    }
-  }
-  return owner;
+static int discover_registration_origin(void *payload, size_t index,
+                                        struct fb_code_origin *origin) {
+  struct registration_code_request *request = payload;
+  struct host_context *context = request->context;
+  jvalue args[] = {{.l = (jobject)origin}};
+  fh_command(context, FB_CODE_ORIGIN, (uintptr_t)request->methods[index].fnPtr,
+             NULL, args);
+  return !context->command_error;
 }
+
+static jint publish_registration(void *payload, uint64_t owner) {
+  struct registration_code_request *request = payload;
+  return register_owned(request->context, request->cls, request->methods,
+                        request->batch, request->count, owner);
+}
+
+static jint refuse_registration(void *payload,
+                                enum gw_registration_code_refusal reason) {
+  struct registration_code_request *request = payload;
+  const char *message = reason == GW_REGISTRATION_NO_OWNER
+                            ? "Native registration needs a live owner and "
+                              "retained code"
+                            : "Native code provider is retiring";
+  fh_throw(request->context->env, FB_FAILURE_STATE, message);
+  return JNI_ERR;
+}
+
+static const struct gw_registration_code_ops registration_code_ops = {
+    .discover = discover_registration_origin,
+    .enter = gw_loader_scope_enter,
+    .leave = gw_loader_scope_leave,
+    .publish = publish_registration,
+    .refuse = refuse_registration,
+};
+
+_Static_assert(sizeof(struct fb_code_origin) == 24 &&
+                   offsetof(struct fb_code_origin, serial) == 0 &&
+                   offsetof(struct fb_code_origin, module) == 8 &&
+                   offsetof(struct fb_code_origin, retention) == 16 &&
+                   FB_CODE_UNKNOWN == 0 && FB_CODE_DEPENDENCY == 1 &&
+                   FB_CODE_INDEPENDENT == 2 && GW_REGISTRATION_NO_OWNER == 0 &&
+                   GW_REGISTRATION_PROVIDER_RETIRING == 1,
+               "Zig code origin ABI");
 
 jint fh_register(struct host_context *c, jclass cls,
                  const JNINativeMethod *methods, jint n) {
@@ -731,34 +757,9 @@ jint fh_register(struct host_context *c, jclass cls,
     return JNI_OK;
   }
 
-  struct fb_code_origin *origins = batch.origins;
-  uint64_t owner = registration_origins(c, methods, n, origins);
-  if (!owner || !gw_loader_scope_enter(owner)) {
-    free(origins);
-    fh_throw(c->env, FB_FAILURE_STATE,
-             "Native registration needs a live owner and retained code");
-    return JNI_ERR; /* CLOSING/quarantined modules cannot publish VM entries. */
-  }
-
-  int held = 0;
-  for (; held < n; held++) {
-    if (origins[held].retention == FB_CODE_INDEPENDENT &&
-        !gw_loader_scope_enter(origins[held].module)) {
-      break;
-    }
-  }
-  jint result = JNI_ERR;
-  if (held == n) {
-    result = register_owned(c, cls, methods, &batch, n, owner);
-  } else {
-    fh_throw(c->env, FB_FAILURE_STATE, "Native code provider is retiring");
-  }
-  while (held) {
-    if (origins[--held].retention == FB_CODE_INDEPENDENT) {
-      gw_loader_scope_leave(origins[held].module);
-    }
-  }
-  gw_loader_scope_leave(owner);
-  free(origins);
+  struct registration_code_request request = {c, cls, methods, &batch, n};
+  jint result = gw_registration_with_code_scopes(
+      &request, c->module, batch.origins, (size_t)n, &registration_code_ops);
+  free(batch.origins);
   return result;
 }
