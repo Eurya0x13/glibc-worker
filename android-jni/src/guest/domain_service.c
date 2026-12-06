@@ -543,10 +543,7 @@ static void adopted_entry(void *argument) {
     error = b->leave(b->token, b->ticket);
   }
   if (!error) {
-    error = b->finish(b->token, b->ticket);
-  }
-  if (!error) {
-    error = b->detach(b->token, b->ticket);
+    error = gw_borrowed_carrier_retire(b);
   }
   c->borrowed_stop_error = error;
 #else

@@ -56,6 +56,9 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("../core/src/domain/context.zig"),
     });
     guest_module.addImport("domain_context", domain_context);
+    guest_module.addImport("borrowed_carrier", b.createModule(.{
+        .root_source_file = b.path("../core/src/bootstrap/borrowed_carrier.zig"),
+    }));
     guest_module.addImport("handoff_frame", frame);
     guest_module.addImport("jni_layout", layout);
     guest_module.addImport("bootstrap_wire", bootstrap_wire);
@@ -72,6 +75,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("tests/direct_handoff.zig"),
         .target = target,
         .optimize = .Debug,
+        .link_libc = true,
     });
     tests.addImport("handoff_frame", frame);
     tests.addImport("host_handoff", host_handoff);

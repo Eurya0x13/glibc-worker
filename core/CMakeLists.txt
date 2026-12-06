@@ -30,11 +30,12 @@ add_custom_command(OUTPUT "${core_runtime_object}"
     --global-cache-dir "${CMAKE_CURRENT_SOURCE_DIR}/build/zig-global-cache"
     -Dtarget=${core_zig_target} -Dcpu=baseline
   DEPENDS build.zig src/core_runtime.zig src/bootstrap/owner.zig
+    src/bootstrap/borrowed_carrier.zig
     src/domain/context.zig src/domain/signal_contract.zig
   VERBATIM)
 set_source_files_properties("${core_runtime_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
 add_library(core STATIC src/bootstrap/loader_image.c src/bootstrap/clone.S
-  ${core_runtime_object} src/bootstrap/borrowed-owner.c src/domain/host-fault-chain.c)
+  ${core_runtime_object} src/domain/host-fault-chain.c)
 add_library(domains STATIC src/domain/switch.S src/domain/start.S
   src/domain/signals.c src/domain/signal-entry.S src/domain/signal-router.c
   src/domain/signal-quiescence.c
@@ -110,6 +111,10 @@ set_target_properties(core PROPERTIES OUTPUT_NAME glibc_worker_core)
 include(CTest)
 if(BUILD_TESTING)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_executable(borrowed_retire_test tests/borrowed_retire.c)
+  target_link_libraries(borrowed_retire_test PRIVATE core)
+  target_compile_options(borrowed_retire_test PRIVATE -UNDEBUG)
+  add_test(NAME borrowed_retire COMMAND borrowed_retire_test)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(borrowed_tls_snapshot_test tests/borrowed_tls_snapshot.c
       src/domain/borrowed-carrier-owner.c)

@@ -173,7 +173,6 @@ def build(args, output):
             HERE / "carrier-host.c",
             bootstrap / "loader_image.c",
             bootstrap / "clone.S",
-            bootstrap / "borrowed-owner.c",
             core_zig / "core_runtime.o",
             "-pthread",
             "-o",
