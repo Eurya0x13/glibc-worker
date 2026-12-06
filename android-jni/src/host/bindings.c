@@ -6,6 +6,7 @@
 #include "typed_native.h"
 #include "binding_table.h"
 #include "forward_entry.h"
+#include "registration_store.h"
 #include "slot_store.h"
 #include "resource_limits.h"
 #include "dlopen_backend.h"
@@ -20,13 +21,6 @@ extern int gw_domain_host_active(void);
 
 static pthread_mutex_t bindings_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t registrations_lock = PTHREAD_MUTEX_INITIALIZER;
-
-struct registered_class {
-  uint64_t module;
-  jweak clazz;
-  size_t pending;
-  int published, unregistering;
-};
 
 static struct gw_slot_store *registrations;
 
@@ -445,190 +439,171 @@ void fh_bindings_finish(void) {
   pthread_mutex_unlock(&registrations_lock);
 }
 
-/* Caller holds registrations_lock. Weak ownership must not pin a loader. */
-static uint64_t new_registration(JNIEnv *env, jclass cls, uint64_t module) {
+static int same_class(JNIEnv *env, jweak weak, jclass cls) {
+  return (*env)->IsSameObject(env, weak, cls);
+}
+
+struct registration_request {
+  uint64_t token;
+  jweak spare;
+  int created;
+};
+
+/* Returns with registrations_lock held so the caller can claim the record.
+   Weak allocation may run VM code, so retry identity after taking the lock
+   again. A spare reference belongs to the caller after it unlocks. */
+static struct registration_request lock_registration(JNIEnv *env, jclass cls,
+                                                     uint64_t owner, int create,
+                                                     int removing) {
+  struct registration_request req = {0};
+  pthread_mutex_lock(&registrations_lock);
+  req.token = gw_registration_find(registrations, env, cls, same_class);
+  if (req.token || !create) {
+    return req;
+  }
+
+  pthread_mutex_unlock(&registrations_lock);
+  req.spare = (*env)->NewWeakGlobalRef(env, cls);
+  pthread_mutex_lock(&registrations_lock);
+  if (!req.spare) {
+    return req;
+  }
+
+  req.token = gw_registration_find(registrations, env, cls, same_class);
+  if (req.token) {
+    return req;
+  }
   if (!registrations) {
-    registrations = fh_slot_create(sizeof(struct registered_class),
-                                   _Alignof(struct registered_class), 0,
+    registrations = fh_slot_create(sizeof(struct gw_registration),
+                                   _Alignof(struct gw_registration), 0,
                                    GW_REGISTRATION_INITIAL_CAPACITY);
   }
-
-  uint64_t token = 0;
-  struct registered_class *record =
-      gw_slot_insert(registrations, -1, 0, &token);
-  if (record) {
-    jweak weak = (*env)->NewWeakGlobalRef(env, cls);
-    if (weak) {
-      *record = (struct registered_class){
-          .module = module, .clazz = weak, .pending = 1};
-    } else {
-      gw_slot_erase(registrations, token);
-      token = 0;
-    }
+  req.token = gw_registration_insert(registrations, owner, req.spare, removing);
+  if (req.token) {
+    req.created = 1;
+    req.spare = NULL;
   }
-  return token;
+  return req;
 }
 
-/* One registering library owns a declaring class until its registrations
-   retire. Weak refs track ownership without keeping a class loader alive. */
+static void drop_class_weak(JNIEnv *env, jweak weak) {
+  if (weak) {
+    (*env)->DeleteWeakGlobalRef(env, weak);
+  }
+}
+
 static uint64_t own_registration(JNIEnv *env, jclass cls, uint64_t module,
                                  enum fb_failure *failure) {
+  struct registration_request req = lock_registration(env, cls, module, 1, 0);
+  struct gw_registration *record = gw_slot_get(registrations, req.token);
   *failure = FB_FAILURE_MEMORY;
-  pthread_mutex_lock(&registrations_lock);
-  for (size_t i = 0; i < gw_slot_capacity(registrations); i++) {
-    uint64_t token;
-    struct registered_class *record = gw_slot_at(registrations, i, &token);
-    if (record && (*env)->IsSameObject(env, record->clazz, cls)) {
-      if (record->module != module || record->pending ||
-          record->unregistering) {
-        *failure = FB_FAILURE_STATE;
-        token = 0;
-      } else {
-        record->pending++;
-      }
-      pthread_mutex_unlock(&registrations_lock);
-      return token;
-    }
+  if (record && !req.created && !gw_registration_update(record, module)) {
+    *failure = FB_FAILURE_STATE;
+    req.token = 0;
   }
-
-  uint64_t token = new_registration(env, cls, module);
   pthread_mutex_unlock(&registrations_lock);
-  return token;
+  drop_class_weak(env, req.spare);
+  return req.token;
 }
 
-/* A failed preparation must not reserve a class forever. A class update is
-   exclusive while pending; once the attempt reaches the VM the record stays,
-   because RegisterNatives may publish a prefix even when it returns JNI_ERR. */
 static void finish_registration(JNIEnv *env, uint64_t token, int published) {
   pthread_mutex_lock(&registrations_lock);
-  struct registered_class *record = gw_slot_get(registrations, token);
-  if (record) {
-    record->published |= published;
-    record->pending--;
-
-    if (!record->pending && !record->published) {
-      (*env)->DeleteWeakGlobalRef(env, record->clazz);
-      gw_slot_erase(registrations, token);
-    }
-  }
+  jweak weak = gw_registration_publish(registrations, token, published);
   pthread_mutex_unlock(&registrations_lock);
+  drop_class_weak(env, weak);
 }
 
-/* UnregisterNatives needs a strong jclass, so the weak ref is revived first;
-   a cleared weak skips the unregister call but is still deleted. */
-int release_registrations(JNIEnv *env, uint64_t module) {
-  int result = JNI_OK;
+static jclass promote_class(JNIEnv *env, jweak weak) {
+  return (jclass)(*env)->NewLocalRef(env, weak);
+}
+
+static int exception_pending(JNIEnv *env) {
+  return (*env)->ExceptionCheck(env);
+}
+
+static int unbind_class(JNIEnv *env, jclass cls) {
+  return (*env)->UnregisterNatives(env, cls);
+}
+
+static void drop_class_local(JNIEnv *env, jclass cls) {
+  (*env)->DeleteLocalRef(env, cls);
+}
+
+static jweak finish_unbind(uint64_t token, int safe) {
   pthread_mutex_lock(&registrations_lock);
-
-  for (size_t i = 0; i < gw_slot_capacity(registrations); i++) {
-    uint64_t token;
-    struct registered_class *record = gw_slot_at(registrations, i, &token);
-    if (record && record->module == module) {
-      if (record->pending || record->unregistering) {
-        result = JNI_ERR;
-        break;
-      }
-      jobject cls = (*env)->NewLocalRef(env, record->clazz);
-      if (!cls && (*env)->ExceptionCheck(env)) {
-        result = JNI_ERR; /* OOM is different from a collected weak class. */
-        break;
-      }
-      if (cls) {
-        int rc = (*env)->UnregisterNatives(env, (jclass)cls);
-        (*env)->DeleteLocalRef(env, cls);
-        if (rc != JNI_OK || (*env)->ExceptionCheck(env)) {
-          result = JNI_ERR;
-          break;
-        }
-      }
-      (*env)->DeleteWeakGlobalRef(env, record->clazz);
-      gw_slot_erase(registrations, token);
-    }
-  }
-
+  jweak weak = gw_registration_finish(registrations, token, safe);
   pthread_mutex_unlock(&registrations_lock);
-  if (result != JNI_OK) {
-    atomic_fetch_add(&gw_host_bridge->errors, 1);
-  }
-  return result;
+  return weak;
 }
 
-/* Successful explicit unregister releases class ownership, not module-wide
-   closures. Those may still be cached or executing in another class. Class
-   mutation is reserved under the lock, but the VM is called without it. */
+static const struct gw_unbind_ops unbind_ops = {
+    .promote = promote_class,
+    .pending = exception_pending,
+    .unbind = unbind_class,
+    .drop_local = drop_class_local,
+    .finish = finish_unbind,
+    .drop_weak = drop_class_weak,
+};
+
+int release_registrations(JNIEnv *env, uint64_t module) {
+  for (;;) {
+    pthread_mutex_lock(&registrations_lock);
+    uint64_t token = gw_slot_index_candidate(registrations, 0, module, 0);
+    struct gw_registration *record = gw_slot_get(registrations, token);
+    jweak weak = record && gw_registration_claim(record) ? record->clazz : NULL;
+    pthread_mutex_unlock(&registrations_lock);
+    if (!token) {
+      return JNI_OK;
+    }
+    if (!weak ||
+        gw_registration_unbind(env, token, weak, NULL, &unbind_ops) != JNI_OK) {
+      atomic_fetch_add(&gw_host_bridge->errors, 1);
+      return JNI_ERR;
+    }
+  }
+}
+
 jint fh_unregister(struct host_context *c, jclass cls) {
   JNIEnv *env = c->env;
   if (!cls) {
     fh_throw(env, FB_FAILURE_ARGUMENT, "UnregisterNatives requires a class");
     return JNI_ERR;
   }
-  uint64_t token = 0, owner = 0;
+
+  struct registration_request req =
+      lock_registration(env, cls, 0, !c->unloading_module, 1);
+  struct gw_registration *record = gw_slot_get(registrations, req.token);
+  uint64_t owner = record ? record->module : 0;
+  int unload = c->unloading_module && c->module == c->unloading_module &&
+               owner == c->unloading_module && !gw_dlopen_is_quarantined();
   int borrowed = 0;
-  pthread_mutex_lock(&registrations_lock);
-  for (size_t i = 0; i < gw_slot_capacity(registrations); i++) {
-    uint64_t candidate;
-    struct registered_class *r = gw_slot_at(registrations, i, &candidate);
-    if (!r || !(*env)->IsSameObject(env, r->clazz, cls)) {
-      continue;
-    }
-    int owns_unload = c->unloading_module && c->module == c->unloading_module &&
-                      r->module == c->unloading_module &&
-                      !gw_dlopen_is_quarantined();
-    if (r->pending || r->unregistering ||
-        (c->module && c->module != r->module) ||
-        (c->unloading_module && !owns_unload) ||
-        (!owns_unload && !gw_loader_scope_enter(r->module))) {
-      pthread_mutex_unlock(&registrations_lock);
-      fh_throw(env, FB_FAILURE_STATE,
-               "Native class mutation is busy or belongs to another module");
-      return JNI_ERR;
-    }
-    borrowed = !owns_unload;
-    owner = r->module;
-    token = candidate;
-    r->unregistering = 1;
-    break;
+  int claimed = req.created;
+  if (record && !req.created && (!c->module || c->module == owner) &&
+      (!c->unloading_module || unload)) {
+    borrowed = !unload && owner && gw_loader_scope_enter(owner);
+    claimed = (unload || borrowed) && gw_registration_claim(record);
   }
-  if (!token) {
-    if (c->unloading_module) {
-      pthread_mutex_unlock(&registrations_lock);
-      fh_throw(env, FB_FAILURE_STATE,
-               "JNI_OnUnload can unregister only its own native class");
-      return JNI_ERR;
-    }
-
-    token = new_registration(env, cls, 0);
-    struct registered_class *reservation = gw_slot_get(registrations, token);
-    if (!reservation) {
-      pthread_mutex_unlock(&registrations_lock);
-      fh_throw(env, FB_FAILURE_MEMORY,
-               "Cannot reserve native class unregister");
-      return JNI_ERR;
-    }
-    reservation->pending = 0;
-    reservation->unregistering = 1;
-  }
+  jweak weak = claimed ? record->clazz : NULL;
   pthread_mutex_unlock(&registrations_lock);
+  drop_class_weak(env, req.spare);
 
-  jint result = (*env)->UnregisterNatives(env, cls);
-  int safe = result == JNI_OK && !(*env)->ExceptionCheck(env);
-  pthread_mutex_lock(&registrations_lock);
-  struct registered_class *record = gw_slot_get(registrations, token);
-  if (safe || !owner) {
-    (*env)->DeleteWeakGlobalRef(env, record->clazz);
-    gw_slot_erase(registrations, token);
-  }
-  /* On uncertain failure the record, closures and image remain reachable. */
-  pthread_mutex_unlock(&registrations_lock);
-  if (!safe && owner) {
-    if (!borrowed) {
-      c->unload_unbind_failed = 1;
+  jint result = JNI_ERR;
+  if (!claimed) {
+    fh_throw(
+        env,
+        req.token || c->unloading_module ? FB_FAILURE_STATE : FB_FAILURE_MEMORY,
+        req.token || c->unloading_module
+            ? "Native class mutation is busy or belongs to another module"
+            : "Cannot reserve native class unregister");
+  } else {
+    result = gw_registration_unbind(env, req.token, weak, cls, &unbind_ops);
+    if (result != JNI_OK && owner) {
+      c->unload_unbind_failed = unload;
+      gw_dlopen_quarantine();
+      atomic_fetch_add(&gw_host_bridge->errors, 1);
+      fh_throw(env, FB_FAILURE_STATE,
+               "Native unregister failed; discard process");
     }
-    gw_dlopen_quarantine();
-    atomic_fetch_add(&gw_host_bridge->errors, 1);
-    fh_throw(env, FB_FAILURE_STATE,
-             "Native unregister failed; discard process");
-    result = JNI_ERR;
   }
   if (borrowed) {
     gw_loader_scope_leave(owner);

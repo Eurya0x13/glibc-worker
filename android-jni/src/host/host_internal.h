@@ -96,6 +96,7 @@ int fh_add_entry_refs(struct host_context *, struct entry_local_frame *,
 void fh_add_local_args(struct host_context *, jvalue *, const int *slots,
                        int count);
 jobject fh_add_id(struct host_context *, void *, int, const char *, jclass);
+jobject fh_cached_id(struct host_context *, void *, int, const char *, jclass);
 jobject fh_ref(struct host_context *, jobject);
 void *fh_id(struct host_context *, jobject, int);
 void fh_throw(JNIEnv *, enum fb_failure, const char *);

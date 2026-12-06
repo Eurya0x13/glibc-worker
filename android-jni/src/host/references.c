@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "host_internal.h"
+#include "id_intern.h"
 #include "jni_signature.h"
 #include "slot_store.h"
 #include "resource_limits.h"
@@ -24,6 +25,7 @@ struct handle {
 static struct gw_slot_store *handles;
 static pthread_mutex_t handles_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t field_epoch;
+static uint64_t id_revision; /* Protected by handles_lock. */
 
 static struct handle *get_handle(jobject token) {
   return gw_slot_get(handles, (uint64_t)(uintptr_t)token);
@@ -294,73 +296,118 @@ static struct method_parameters *method_parameters_create(const char *sig) {
   return params;
 }
 
-/* Intern a method/field ID keyed by (kind, value, same declaring class).
-   Interned entries carry owner -1 and no frame level: they are not tied to
-   any local frame and stay valid until the class is collected (sweep_ids)
-   or the bridge shuts down. */
-jobject fh_add_id(struct host_context *c, void *value, int kind,
-                  const char *sig, jclass clazz) {
-  if (!value || !clazz) {
-    return NULL;
-  }
-  JNIEnv *env = c->env;
-  pthread_mutex_lock(&handles_lock);
-
-  if ((kind != H_METHOD && kind != H_FIELD) ||
-      (sig && strnlen(sig, FB_SIG) >= FB_SIG)) {
-    pthread_mutex_unlock(&handles_lock);
-    handle_error(c, FB_FAILURE_ARGUMENT,
-                 "Invalid bridge ID kind or descriptor");
-    return NULL;
-  }
+/* The declaring-class comparison must keep the weak token alive against a
+   concurrent sweep. Only the indexed identity check runs under this lock. */
+static jobject find_id_locked(JNIEnv *env, void *value, int kind,
+                              jclass clazz) {
   uint64_t candidate;
   for (size_t i = 0; (candidate = gw_slot_index_candidate(handles, kind,
                                                           (uintptr_t)value, i));
        i++) {
     struct handle *h = gw_slot_get(handles, candidate);
     if ((*env)->IsSameObject(env, h->clazz, clazz)) {
-      pthread_mutex_unlock(&handles_lock);
       return (jobject)(uintptr_t)candidate;
     }
   }
+  return NULL;
+}
 
-  jweak weak = (*env)->NewWeakGlobalRef(env, clazz);
-  if (!weak) {
-    pthread_mutex_unlock(&handles_lock);
-    handle_error(c, FB_FAILURE_MEMORY, "Cannot retain declaring class");
-    return NULL;
-  }
-  /* Prepare arguments once, on an intern miss. Field IDs only need the
-     weak declaring class. */
-  int needs_parameters = kind == H_METHOD && sig && sig[0];
-  struct method_parameters *params =
-      needs_parameters ? method_parameters_create(sig) : NULL;
-  uint64_t token = 0;
-  struct handle *h = NULL;
-  if (!needs_parameters || params) {
-    h = insert_handle(-1, 0, &token);
-  }
-
-  if (h && gw_slot_index_insert(handles, token, kind, (uintptr_t)value)) {
-    h->value = value;
-    h->kind = kind;
-    h->owner = -1;
-    h->clazz = weak;
-    h->parameters = params;
-    atomic_fetch_add(&gw_host_bridge->id_cache_weak, 1);
-  } else {
-    if (h) {
-      gw_slot_erase(handles, token);
-    }
-    free(params);
-    (*env)->DeleteWeakGlobalRef(env, weak);
-    token = 0;
+static jobject lookup_id(JNIEnv *env, void *value, int kind, jclass clazz,
+                         uint64_t *revision) {
+  pthread_mutex_lock(&handles_lock);
+  jobject token = find_id_locked(env, value, kind, clazz);
+  if (revision) {
+    *revision = id_revision;
   }
   pthread_mutex_unlock(&handles_lock);
+  return token;
+}
+
+jobject fh_cached_id(struct host_context *c, void *value, int kind,
+                     const char *sig, jclass clazz) {
+  if (!value || !clazz || (sig && strnlen(sig, FB_SIG) >= FB_SIG)) {
+    return NULL;
+  }
+  return lookup_id(c->env, value, kind, clazz, NULL);
+}
+
+static int prepare_id(JNIEnv *env, int kind, const char *sig, jclass clazz,
+                      struct gw_id_metadata *metadata) {
+  metadata->clazz = (*env)->NewWeakGlobalRef(env, clazz);
+  if (!metadata->clazz) {
+    return 0;
+  }
+  if (kind == H_METHOD && sig && sig[0]) {
+    metadata->parameters = method_parameters_create(sig);
+    return metadata->parameters != NULL;
+  }
+  return 1;
+}
+
+/* Another carrier may have interned the same ID during unlocked preparation.
+   Transfer ownership of metadata only when publishing a new token. */
+static int publish_id(JNIEnv *env, void *value, int kind, jclass clazz,
+                      uint64_t revision, const struct gw_id_metadata *metadata,
+                      jobject *result) {
+  pthread_mutex_lock(&handles_lock);
+  *result = revision == id_revision && revision != UINT64_MAX
+                ? NULL
+                : find_id_locked(env, value, kind, clazz);
+  int published = 0;
+  if (!*result) {
+    uint64_t token;
+    struct handle *h = insert_handle(-1, 0, &token);
+    if (h && gw_slot_index_insert(handles, token, kind, (uintptr_t)value)) {
+      *h = (struct handle){.value = value,
+                           .kind = kind,
+                           .owner = -1,
+                           .clazz = metadata->clazz,
+                           .parameters = metadata->parameters};
+      *result = (jobject)(uintptr_t)token;
+      published = 1;
+      if (id_revision != UINT64_MAX) {
+        id_revision++;
+      }
+      atomic_fetch_add(&gw_host_bridge->id_cache_weak, 1);
+    } else if (h) {
+      gw_slot_erase(handles, token);
+    }
+  }
+  pthread_mutex_unlock(&handles_lock);
+  return published;
+}
+
+static void discard_id_metadata(JNIEnv *env, struct gw_id_metadata *metadata) {
+  if (metadata->clazz) {
+    (*env)->DeleteWeakGlobalRef(env, metadata->clazz);
+  }
+  free(metadata->parameters);
+}
+
+static const struct gw_id_ops id_ops = {
+    .lookup = lookup_id,
+    .prepare = prepare_id,
+    .publish = publish_id,
+    .discard = discard_id_metadata,
+};
+
+jobject fh_add_id(struct host_context *c, void *value, int kind,
+                  const char *sig, jclass clazz) {
+  if (!value || !clazz) {
+    return NULL;
+  }
+  if ((kind != H_METHOD && kind != H_FIELD) ||
+      (sig && strnlen(sig, FB_SIG) >= FB_SIG)) {
+    handle_error(c, FB_FAILURE_ARGUMENT,
+                 "Invalid bridge ID kind or descriptor");
+    return NULL;
+  }
+
+  jobject token = gw_id_intern(c->env, value, kind, sig, clazz, &id_ops);
   if (!token) {
     handle_error(c, FB_FAILURE_MEMORY, "Cannot allocate bridge ID token");
   }
-  return (jobject)(uintptr_t)token;
+  return token;
 }
 
 /* Drop ID-cache entries whose declaring class was collected — a cleared

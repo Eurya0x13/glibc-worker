@@ -225,14 +225,26 @@ for i, (ret, name, ts) in enumerate(api):
             h.extend(
                 [
                     " if(value){",
-                    "  char sig[FB_SIG];",
-                    '  snprintf(sig,sizeof sig,"%s",fh_describe(c,rpc_arg0));',
-                    "  if((*env)->ExceptionCheck(env))break;",
                     "  jclass owner=fh_declaring_class(c,rpc_arg0);",
-                    f"  id_result(call,(void*)value,{kind},sig,NULL,owner);",
-                    " }",
                 ]
             )
+            if ret == "jmethodID":
+                h.extend(
+                    [
+                        "  if(!owner)break;",
+                        "  jobject cached=fh_cached_id(c,(void*)value,H_METHOD,NULL,owner);",
+                        "  if(cached){id_token_result(call,cached,NULL,owner);break;}",
+                        "  char sig[FB_SIG];",
+                        '  snprintf(sig,sizeof sig,"%s",fh_describe(c,rpc_arg0));',
+                        "  if((*env)->ExceptionCheck(env)){discard_local(c,NULL,owner);break;}",
+                        "  id_result(call,(void*)value,H_METHOD,sig,NULL,owner);",
+                    ]
+                )
+            else:
+                h.append(
+                    "  id_result(call,(void*)value,H_FIELD,NULL,NULL,owner);"
+                )
+            h.append(" }")
         else:
             reflected = (
                 "ToReflectedMethod"
@@ -243,6 +255,8 @@ for i, (ret, name, ts) in enumerate(api):
             h.extend(
                 [
                     " if(value){",
+                    f"  jobject cached=fh_cached_id(c,(void*)value,{kind},{sig},rpc_arg0);",
+                    "  if(cached){id_token_result(call,cached,NULL,NULL);break;}",
                     f"  jobject member=(*env)->{reflected}(env,rpc_arg0,value,{static});",
                     "  if((*env)->ExceptionCheck(env)){discard_local(c,NULL,member);break;}",
                     "  jclass owner=fh_declaring_class(c,member);",

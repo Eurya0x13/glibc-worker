@@ -817,18 +817,31 @@ static void production_backend(void) {
   context.module = 23;
   assert(fh_register(&context, (jclass)(uintptr_t)7, methods, 3) == JNI_ERR);
   context.module = 22;
+  exception_pending = 0;
   size_t retained_weaks = registration_weaks;
-  local_failure = 1;
-  assert(release_registrations(&env, 22) == JNI_ERR);
-  assert(exception_pending && registration_weaks == retained_weaks);
-  assert(atomic_load(&counters.live_closures) == 3);
-  local_failure = exception_pending = 0;
-  unregister_failure = 1;
-  assert(release_registrations(&env, 22) == JNI_ERR);
-  assert(registration_weaks == retained_weaks &&
-         atomic_load(&counters.live_closures) == 3);
-  unregister_failure = 0;
+  for (int fail_promotion = 0; fail_promotion < 2; fail_promotion++) {
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+      int earlier_unbinds = unregister_calls;
+      local_failure = fail_promotion;
+      unregister_failure = !fail_promotion;
+      assert(release_registrations(&env, 22) == JNI_ERR);
+      assert(unregister_calls == earlier_unbinds + !fail_promotion);
+      assert(registration_weaks == retained_weaks &&
+             atomic_load(&counters.live_closures) == 3);
+      _exit(0);
+    }
+
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+           !WEXITSTATUS(status));
+  }
+  mutation_probe = 2;
+  mutation_methods = methods;
+  int earlier_checks = mutation_checks;
   assert(release_registrations(&env, 22) == JNI_OK);
+  assert(mutation_checks == earlier_checks + 2);
   release_bindings(22);
   fh_bindings_finish();
   assert(!registration_weaks && !atomic_load(&counters.live_closures));
@@ -968,8 +981,7 @@ int main(void) {
   rejected_publication();
   unload_owns_registration();
   independent_provider();
-  assert(atomic_load(&counters.errors) ==
-         3); /* Busy rejection, weak promotion OOM, unregister failure. */
+  assert(atomic_load(&counters.errors) == 1); /* Busy trampoline rejection. */
 
   printf(
       "{\"result\":\"PASS\",\"backend\":\"%s\","

@@ -138,16 +138,21 @@ static void reference_result(struct jni_callback *call, jobject value,
   call->request->result.l = token;
 }
 
-static void id_result(struct jni_callback *call, void *value, int kind,
-                      const char *signature, jobject member, jclass owner) {
-  call->request->result.l =
-      fh_add_id(call->context, value, kind, signature, owner);
+static void id_token_result(struct jni_callback *call, jobject token,
+                            jobject member, jclass owner) {
+  call->request->result.l = token;
   if (member || owner) {
     own_result(call, (struct rpc_result){.discard = discard_local,
                                          .owner = member,
                                          .value = owner,
                                          .temporary = 1});
   }
+}
+
+static void id_result(struct jni_callback *call, void *value, int kind,
+                      const char *signature, jobject member, jclass owner) {
+  jobject token = fh_add_id(call->context, value, kind, signature, owner);
+  id_token_result(call, token, member, owner);
 }
 
 static void discard_frame(struct host_context *c, jobject unused,

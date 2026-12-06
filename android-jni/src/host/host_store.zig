@@ -12,5 +12,7 @@ comptime {
     _ = @import("close_transaction.zig");
     _ = @import("direct_handoff.zig");
     _ = @import("forward_entry.zig");
+    _ = @import("registration_store.zig");
+    _ = @import("id_intern.zig");
     _ = @import("slot_store.zig");
 }

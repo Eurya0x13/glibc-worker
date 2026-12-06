@@ -92,7 +92,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
   VM local references. Common signatures can use prebound entries.
   Preserve JNI local frames, exceptions, and possible native reentry
   when simplifying the ordinary return path.
-- [ ] **8. Shrink shared reference and ID lock regions.** Keep
+- [x] **8. Shrink shared reference and ID lock regions.** Keep
   carrier-local tokens and the warm field-ID cache. Move reflection,
   declaring-class lookup, and parameter metadata work to paths that
   need it. Unify explicit and automatic unregister transactions to

@@ -316,8 +316,18 @@ struct vm_class {
   int identity;
 };
 
+static struct host_context *reenter_weak;
+static jobject reentered_id;
+
 static jweak new_weak(JNIEnv *env, jobject object) {
   (void)env;
+
+  if (reenter_weak) {
+    struct host_context *context = reenter_weak;
+    reenter_weak = NULL;
+    reentered_id =
+        fh_add_id(context, (void *)(uintptr_t)42, H_FIELD, "J", (jclass)object);
+  }
 
   struct vm_class *weak = malloc(sizeof *weak);
   assert(weak);
@@ -510,6 +520,19 @@ static void references(void) {
   pending_exception = 0;
 }
 
+static void reentrant_id_publication(void) {
+  struct host_context context = {.env = &env};
+  struct vm_class clazz = {4};
+  reenter_weak = &context;
+  jobject token =
+      fh_add_id(&context, (void *)(uintptr_t)42, H_FIELD, "J", (jclass)&clazz);
+  assert(token && token == reentered_id && weak_count == 1);
+  assert(fh_cached_id(&context, (void *)(uintptr_t)42, H_FIELD, "J",
+                      (jclass)&clazz) == token);
+  sweep_ids(&env, 1);
+  assert(!weak_count && !atomic_load(&counters.id_cache_weak));
+}
+
 static void method_parameters(void) {
   struct host_context c = {.env = &env};
   struct vm_class clazz = {3};
@@ -626,6 +649,7 @@ int main(void) {
   frame_retirement();
   dynamic_owners();
   references();
+  reentrant_id_publication();
   method_parameters();
   decode_references();
   reflection_boundaries();

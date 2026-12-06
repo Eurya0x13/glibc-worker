@@ -37,7 +37,18 @@ One logical module owns a Java class's bridged native registration at a time. We
    handles remaining classes owned by that same module.
 6. Uncertain unregister of an owned class permanently quarantines, retaining records/trampolines/images for embedder process disposal; no automatic kill/recovery.
 
-Reservations occur under the lock, VM RegisterNatives/explicit UnregisterNatives outside it. Callers still synchronize method execution with unload. Successful unregister does not prove cached entries held elsewhere are invalidated.
+The Zig registry tracks live registrations and indexes them by module.
+Explicit unregister and automatic retirement claim the same removal state.
+VM reference promotion and unregistration run after releasing the registry
+lock. The claim protects the weak reference until the VM result is known.
+Callers still synchronize method execution and any cached entries with
+unload.
+
+Method and field lookups reuse an interned ID once the requesting class
+matches its weak declaring class. A miss can require reflection to find
+the actual declaring class. Descriptor parsing and weak-reference creation
+run outside the shared handle lock, followed by a publication check.
+The field cache preserves its per-carrier invalidation rules.
 
 These rules follow class-level [JNI registration/relinking](https://docs.oracle.com/en/java/javase/26/docs/specs/jni/functions.html#registering-native-methods), not arbitrary per-method multiple ownership.
 
