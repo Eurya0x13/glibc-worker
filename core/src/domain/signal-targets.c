@@ -9,8 +9,6 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#define TOMBSTONE ((struct gw_signal_target *)(uintptr_t)1)
-
 static void lock(struct gw_signal_targets *registry) {
   while (atomic_flag_test_and_set_explicit(&registry->writer,
                                            memory_order_acquire)) {
@@ -68,100 +66,24 @@ static int wake_waiters(struct gw_signal_targets *registry) {
   return error;
 }
 
-static size_t hash(uintptr_t key) {
-  key ^= key >> 30;
-  key *= UINT64_C(0xbf58476d1ce4e5b9);
-  key ^= key >> 27;
-  key *= UINT64_C(0x94d049bb133111eb);
-  return key ^ (key >> 31);
-}
-
-static struct gw_signal_target **find(struct gw_signal_targets *registry,
-                                      uintptr_t key) {
-  if (!registry->capacity) {
+static void *map_index(size_t size, int *error) {
+  void *address = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (address == MAP_FAILED) {
+    *error = errno;
     return NULL;
   }
-  size_t index = hash(key) & (registry->capacity - 1);
-  struct gw_signal_target **empty = NULL;
-  for (;;) {
-    struct gw_signal_target **slot = &registry->slots[index];
-    if (!*slot) {
-      return empty ? empty : slot;
-    }
-    if (*slot == TOMBSTONE) {
-      if (!empty) {
-        empty = slot;
-      }
-    } else if ((*slot)->key == key) {
-      return slot;
-    }
-    index = (index + 1) & (registry->capacity - 1);
-  }
+  return address;
 }
 
-static int reserve_index(struct gw_signal_targets *registry) {
-  if (registry->capacity &&
-      registry->occupied < registry->capacity - registry->capacity / 4) {
-    return 0;
-  }
-  size_t capacity = registry->capacity ? registry->capacity : 16;
-  if (registry->count >= capacity / 2) {
-    if (capacity > SIZE_MAX / 2) {
-      return EOVERFLOW;
-    }
-    capacity *= 2;
-  }
-  if (capacity > SIZE_MAX / sizeof *registry->slots) {
-    return EOVERFLOW;
-  }
-  struct gw_signal_target **slots =
-      mmap(NULL, capacity * sizeof *slots, PROT_READ | PROT_WRITE,
-           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (slots == MAP_FAILED) {
-    return errno;
-  }
-
-  struct gw_signal_target **old = registry->slots;
-  size_t old_capacity = registry->capacity;
-  registry->slots = slots;
-  registry->capacity = capacity;
-  registry->occupied = registry->count;
-  for (size_t i = 0; i < registry->count; ++i) {
-    struct gw_signal_target *target = registry->active[i];
-    *find(registry, target->key) = target;
-  }
-  if (old) {
-    munmap(old, old_capacity * sizeof *old);
-  }
-  return 0;
+static void unmap_index(void *address, size_t size) {
+  munmap(address, size);
 }
 
-static int reserve_active(struct gw_signal_targets *registry) {
-  if (registry->count < registry->active_capacity) {
-    return 0;
-  }
-  size_t capacity = registry->active_capacity;
-  if (capacity > SIZE_MAX / 2 / sizeof *registry->active) {
-    return EOVERFLOW;
-  }
-  capacity = capacity ? capacity * 2 : 16;
-  struct gw_signal_target **active =
-      mmap(NULL, capacity * sizeof *active, PROT_READ | PROT_WRITE,
-           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (active == MAP_FAILED) {
-    return errno;
-  }
-  if (registry->count) {
-    memcpy(active, registry->active, registry->count * sizeof *active);
-  }
-  if (registry->active) {
-    munmap(registry->active,
-           registry->active_capacity * sizeof *registry->active);
-  }
-  registry->active = active;
-  registry->active_capacity = capacity;
-  return 0;
-}
+static const struct gw_signal_index_mapping index_mapping = {
+    .map = map_index,
+    .unmap = unmap_index,
+};
 
 /* The inbox writer is held; active membership is stable under our outer
  * registry writer. Only recipients with an actually deliverable shared bit
@@ -174,10 +96,10 @@ static int notify(void *argument, struct gw_signal_receiver *receiver) {
                       offsetof(struct gw_signal_target, receiver));
   } else {
     uint64_t pending = gw_signal_pending_bits(&registry->inbox.shared);
-    for (size_t i = 0; i < registry->count; ++i) {
-      if (registry->active[i]->tid > 0 &&
-          (pending & ~registry->active[i]->receiver.blocked)) {
-        target = registry->active[i];
+    for (size_t i = 0; i < registry->members.count; ++i) {
+      if (registry->members.active[i]->tid > 0 &&
+          (pending & ~registry->members.active[i]->receiver.blocked)) {
+        target = registry->members.active[i];
         break;
       }
     }
@@ -204,10 +126,10 @@ void gw_signal_targets_init(struct gw_signal_targets *registry,
 
 int gw_signal_targets_enable_waits(struct gw_signal_targets *registry) {
   lock(registry);
-  int error = registry->closed                        ? ESRCH
-              : registry->waits_enabled               ? EALREADY
-              : registry->count || registry->retained ? EBUSY
-                                                      : 0;
+  int error = registry->closed                                ? ESRCH
+              : registry->waits_enabled                       ? EALREADY
+              : registry->members.count || registry->retained ? EBUSY
+                                                              : 0;
   if (!error) {
     registry->waits_enabled = 1;
     error = wake_waiters(registry);
@@ -225,16 +147,12 @@ int gw_signal_targets_enable_waits(struct gw_signal_targets *registry) {
 static int create_target(struct gw_signal_targets *registry, uintptr_t key,
                          int tid, uint64_t blocked, void *context,
                          struct gw_signal_target **output) {
-  struct gw_signal_target **slot = find(registry, key);
-  int error = registry->closed                      ? ESRCH
-              : slot && *slot && *slot != TOMBSTONE ? EALREADY
-              : registry->retained == SIZE_MAX      ? EOVERFLOW
-                                                    : 0;
+  int error = registry->closed                                ? ESRCH
+              : gw_signal_index_find(&registry->members, key) ? EALREADY
+              : registry->retained == SIZE_MAX                ? EOVERFLOW
+                                                              : 0;
   if (!error) {
-    error = reserve_index(registry);
-  }
-  if (!error) {
-    error = reserve_active(registry);
+    error = gw_signal_index_reserve(&registry->members, &index_mapping);
   }
   struct gw_signal_target *target = MAP_FAILED;
   if (!error) {
@@ -259,11 +177,7 @@ static int create_target(struct gw_signal_targets *registry, uintptr_t key,
   target->tid = tid;
   target->pins = tid ? 0 : 1;
   target->context = context;
-  target->index = registry->count;
-  slot = find(registry, key);
-  registry->occupied += !*slot;
-  *slot = target;
-  registry->active[registry->count++] = target;
+  target->index = gw_signal_index_insert(&registry->members, key, target);
   ++registry->retained;
   *output = target;
   /* A shared packet may predate this admission. Publish the caller's handle
@@ -322,9 +236,9 @@ static int discard_pending(struct gw_signal_targets *registry, int number) {
   int error = gw_signal_inbox_discard(&registry->inbox, NULL, number);
   if (!error) {
     /* Closed identities already discarded their private queues. */
-    for (size_t i = 0; i < registry->count; ++i) {
-      error = gw_signal_inbox_discard(&registry->inbox,
-                                      &registry->active[i]->receiver, number);
+    for (size_t i = 0; i < registry->members.count; ++i) {
+      error = gw_signal_inbox_discard(
+          &registry->inbox, &registry->members.active[i]->receiver, number);
       if (error) {
         break;
       }
@@ -337,8 +251,8 @@ struct gw_signal_target *gw_signal_targets_pin_tid(
     struct gw_signal_targets *registry, int tid) {
   struct gw_signal_target *result = NULL;
   lock(registry);
-  for (size_t i = 0; !registry->closed && i < registry->count; ++i) {
-    struct gw_signal_target *target = registry->active[i];
+  for (size_t i = 0; !registry->closed && i < registry->members.count; ++i) {
+    struct gw_signal_target *target = registry->members.active[i];
     if (target->tid == tid && !target->receiver.closed) {
       if (target->pins < SIZE_MAX) {
         ++target->pins;
@@ -374,11 +288,10 @@ static struct gw_signal_publication send_filtered(
     return (struct gw_signal_publication){.status = EINVAL};
   }
   lock(registry);
-  struct gw_signal_target **slot = key ? find(registry, key) : NULL;
-  struct gw_signal_target *target = slot ? *slot : NULL;
+  struct gw_signal_target *target =
+      key ? gw_signal_index_find(&registry->members, key) : NULL;
   struct gw_signal_publication result = {0};
-  if (registry->closed ||
-      (key && (!target || target == TOMBSTONE || target->tid != tid))) {
+  if (registry->closed || (key && (!target || target->tid != tid))) {
     result.status = ESRCH;
   } else if (information->si_signo) {
     if (dispositions) {
@@ -655,9 +568,8 @@ static void close_target(struct gw_signal_target *target) {
     return;
   }
   gw_signal_receiver_close(&target->receiver);
-  *find(registry, target->key) = TOMBSTONE;
-  struct gw_signal_target *last = registry->active[--registry->count];
-  registry->active[target->index] = last;
+  struct gw_signal_target *last =
+      gw_signal_index_remove(&registry->members, target->key, target->index);
   last->index = target->index;
 }
 
@@ -708,8 +620,8 @@ int gw_signal_target_retire(struct gw_signal_target *target) {
 int gw_signal_targets_retry(struct gw_signal_targets *registry) {
   lock(registry);
   int error = 0;
-  for (size_t i = 0; i < registry->count; ++i) {
-    struct gw_signal_target *target = registry->active[i];
+  for (size_t i = 0; i < registry->members.count; ++i) {
+    struct gw_signal_target *target = registry->members.active[i];
     int next = gw_signal_receiver_mask(
         &target->receiver, target->receiver.blocked, notify, registry);
     if (next && !error) {
@@ -731,8 +643,8 @@ int gw_signal_targets_error(struct gw_signal_targets *registry) {
 int gw_signal_targets_only(struct gw_signal_targets *registry,
                            struct gw_signal_target *target) {
   lock(registry);
-  int alone = registry->retained == 1 && registry->count == 1 &&
-              registry->active[0] == target;
+  int alone = registry->retained == 1 && registry->members.count == 1 &&
+              registry->members.active[0] == target;
   unlock(registry);
   return alone;
 }
@@ -740,8 +652,8 @@ int gw_signal_targets_only(struct gw_signal_targets *registry,
 void gw_signal_targets_close(struct gw_signal_targets *registry) {
   lock(registry);
   registry->closed = 1;
-  while (registry->count) {
-    close_target(registry->active[registry->count - 1]);
+  while (registry->members.count) {
+    close_target(registry->members.active[registry->members.count - 1]);
   }
   gw_signal_inbox_close(&registry->inbox);
   wake_waiters(registry);
@@ -755,15 +667,7 @@ int gw_signal_targets_destroy(struct gw_signal_targets *registry) {
     error = gw_signal_inbox_destroy(&registry->inbox);
   }
   if (!error) {
-    if (registry->slots) {
-      munmap(registry->slots, registry->capacity * sizeof *registry->slots);
-    }
-    if (registry->active) {
-      munmap(registry->active,
-             registry->active_capacity * sizeof *registry->active);
-    }
-    registry->slots = registry->active = NULL;
-    registry->capacity = registry->active_capacity = registry->occupied = 0;
+    gw_signal_index_destroy(&registry->members, &index_mapping);
   }
   unlock(registry);
   return error;

@@ -353,7 +353,7 @@ int main(int argc, char **argv) {
 
   if (child_only) {
     prestart_case();
-    assert(!registry.count && !registry.retained);
+    assert(!registry.members.count && !registry.retained);
     gw_signal_targets_close(&registry);
     assert(!gw_signal_targets_destroy(&registry));
     puts("{\"result\":\"PASS\",\"missing_parent_admission_detected\":true}");
@@ -365,7 +365,7 @@ int main(int argc, char **argv) {
   assert(atomic_load(&entries) == 130 && atomic_load(&exits) == 130);
   assert(atomic_load(&preparations) == 133);
   assert(atomic_load(&completions) == 132 && early_exits == 64);
-  assert(!registry.count && !registry.retained);
+  assert(!registry.members.count && !registry.retained);
   gw_signal_targets_close(&registry);
   assert(!gw_signal_targets_destroy(&registry));
   puts(

@@ -26,8 +26,6 @@ parser.add_argument(
 args = parser.parse_args()
 if bool(args.ndk) != bool(args.serial):
     parser.error("Android requires both --ndk and --serial")
-if args.ndk and args.abi != "arm64-v8a":
-    parser.error("The current Android fixture requires --abi arm64-v8a")
 if args.ubsan and args.ndk:
     parser.error("The UBSan fixture currently supports native Host/core only")
 if (
@@ -69,7 +67,7 @@ out = (
     or core
     / "build/tests"
     / (
-        ("guest-async-android" if args.ndk else "guest-async")
+        (f"guest-async-android-{args.abi}" if args.ndk else "guest-async")
         + ("-ubsan" if args.ubsan else "")
     )
 ).resolve()
@@ -119,7 +117,7 @@ toolchain = (
     [
         "-DCMAKE_TOOLCHAIN_FILE="
         + str(args.ndk.resolve() / "build/cmake/android.toolchain.cmake"),
-        "-DANDROID_ABI=arm64-v8a",
+        f"-DANDROID_ABI={args.abi}",
         "-DANDROID_PLATFORM=android-29",
     ]
     if args.ndk
@@ -336,8 +334,7 @@ inputs = [
     *source.iterdir(),
     *core.glob("src/domain/*.[chS]"),
     *core.glob("src/domain/*.inc"),
-    core / "src/domain/signal_pending.zig",
-    core / "src/domain/signal_inbox.zig",
+    *core.glob("src/domain/*.zig"),
     signal_queue,
     *core.glob("include/*.h"),
     *core.glob("src/bootstrap/*.[chS]"),

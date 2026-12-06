@@ -1,6 +1,7 @@
 #ifndef GW_SIGNAL_TARGETS_H
 #define GW_SIGNAL_TARGETS_H
 #include "signal-inbox.h"
+#include "signal_target_index.h"
 #include <stddef.h>
 
 struct gw_signal_targets;
@@ -32,8 +33,8 @@ struct gw_signal_targets {
   atomic_flag writer;
   _Atomic uint32_t wait_sequence;
   struct gw_signal_inbox inbox;
-  struct gw_signal_target **slots, **active;
-  size_t capacity, occupied, count, active_capacity, retained;
+  struct gw_signal_target_index members;
+  size_t retained;
   struct gw_signal_target *poll_waiters;
   uint64_t poll_generation;
   gw_signal_target_notify notify;
