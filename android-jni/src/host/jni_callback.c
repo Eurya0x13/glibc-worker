@@ -4,6 +4,7 @@
 #include "host_internal.h"
 #include "array_copy_abi.h"
 #include "direct_handoff.h"
+#include "direct_callout.h"
 #ifdef GW_DOMAIN_NONLOCAL
 #include "domain_runtime.h"
 #include "domain_unwind.h"
@@ -248,17 +249,35 @@ static void pointer_result(struct jni_callback *call, jobject owner,
   call->request->result.l = (jobject)value;
 }
 
+static inline int ensure_vm_local_frame(struct host_context *c) {
+#if GW_ENTRY_LOCAL_REFERENCES
+  if (c->entry_local_depth && c->local_depth == c->entry_local_depth &&
+      !c->entry_vm_frame_pushed) {
+    if ((*c->env)->PushLocalFrame(c->env, 512) != JNI_OK) {
+      c->marshal_error = FB_FAILURE_MEMORY;
+      return 0;
+    }
+    c->entry_vm_frame_pushed = 1;
+  }
+#else
+  (void)c;
+#endif
+  return 1;
+}
+
 static void dispatch(struct jni_callback *call) {
   struct host_context *c = call->context;
   struct fb_rpc *r = call->request;
   JNIEnv *env = c->env;
 
+#if FB_TRACK_JNI_HITS
   if (r->api == 14) {
     printf(
         "JNI_EXPECTED_FATAL stage=host-forward index=14 name=FatalError "
         "calls=%u\n",
         fb_total_hits(gw_host_bridge, 14));
   }
+#endif
 
   if (r->api == FB_RPC_REPORT_FAILURE) {
     enum fb_failure kind = r->a[0].i;
@@ -307,6 +326,395 @@ void fh_service_direct(struct host_context *c, struct fb_rpc *frame) {
                           &c->emergency, &errno, direct_dispatch,
                           direct_failure);
 }
+
+static void co_generic_rpc(void *opaque, struct fb_rpc *frame) {
+  fh_service_direct((struct host_context *)opaque, frame);
+}
+
+static jint co_GetVersion(void *opaque) {
+  (void)opaque;
+  return gw_host_jni_version;
+}
+
+static jboolean co_ExceptionCheck(void *opaque) {
+  struct host_context *c = opaque;
+  return (*c->env)->ExceptionCheck(c->env);
+}
+
+static void co_ExceptionClear(void *opaque) {
+  struct host_context *c = opaque;
+  (*c->env)->ExceptionClear(c->env);
+}
+
+static jboolean co_IsSameObject(void *opaque, jobject a, jobject b) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jobject ra = fh_ref(c, a);
+  jobject rb = fh_ref(c, b);
+  if (c->marshal_error) {
+    c->marshal_error = prev;
+    return JNI_FALSE;
+  }
+  jboolean res = (*c->env)->IsSameObject(c->env, ra, rb);
+  c->marshal_error = prev;
+  return res;
+}
+
+static jsize co_GetArrayLength(void *opaque, jarray array) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jarray ra = (jarray)fh_ref(c, array);
+  if (c->marshal_error) {
+    c->marshal_error = prev;
+    return 0;
+  }
+  jsize res = (*c->env)->GetArrayLength(c->env, ra);
+  c->marshal_error = prev;
+  return res;
+}
+
+static void *co_GetDirectBufferAddress(void *opaque, jobject buf) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jobject rb = fh_ref(c, buf);
+  if (c->marshal_error) {
+    c->marshal_error = prev;
+    return NULL;
+  }
+  void *res = (*c->env)->GetDirectBufferAddress(c->env, rb);
+  c->marshal_error = prev;
+  return res;
+}
+
+static jlong co_GetDirectBufferCapacity(void *opaque, jobject buf) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jobject rb = fh_ref(c, buf);
+  if (c->marshal_error) {
+    c->marshal_error = prev;
+    return -1;
+  }
+  jlong res = (*c->env)->GetDirectBufferCapacity(c->env, rb);
+  c->marshal_error = prev;
+  return res;
+}
+
+static void *co_GetPrimitiveArrayCritical(void *opaque, jarray array,
+                                          jboolean *isCopy) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jarray ra = (jarray)fh_ref(c, array);
+  if (c->marshal_error) {
+    c->marshal_error = prev;
+    return NULL;
+  }
+  void *res = (*c->env)->GetPrimitiveArrayCritical(c->env, ra, isCopy);
+  if (res) {
+    c->critical++;
+  }
+  c->marshal_error = prev;
+  return res;
+}
+
+static void co_ReleasePrimitiveArrayCritical(void *opaque, jarray array,
+                                             void *carray, jint mode) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jarray ra = (jarray)fh_ref(c, array);
+  if (c->marshal_error) {
+    c->marshal_error = prev;
+    return;
+  }
+  (*c->env)->ReleasePrimitiveArrayCritical(c->env, ra, carray, mode);
+  if (c->critical) {
+    c->critical--;
+  }
+  c->marshal_error = prev;
+}
+
+static void co_GetByteArrayRegion(void *opaque, jbyteArray array, jsize start,
+                                  jsize len, jbyte *buf) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jbyteArray ra = (jbyteArray)fh_ref(c, array);
+  if (c->marshal_error) {
+    c->marshal_error = prev;
+    return;
+  }
+  (*c->env)->GetByteArrayRegion(c->env, ra, start, len, buf);
+  c->marshal_error = prev;
+}
+
+static void co_SetByteArrayRegion(void *opaque, jbyteArray array, jsize start,
+                                  jsize len, const jbyte *buf) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jbyteArray ra = (jbyteArray)fh_ref(c, array);
+  if (c->marshal_error) {
+    c->marshal_error = prev;
+    return;
+  }
+  (*c->env)->SetByteArrayRegion(c->env, ra, start, len, buf);
+  c->marshal_error = prev;
+}
+
+static jbyte *co_GetByteArrayElements(void *opaque, jbyteArray array,
+                                      jboolean *isCopy) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jbyteArray ra = (jbyteArray)fh_ref(c, array);
+  if (c->marshal_error) {
+    c->marshal_error = prev;
+    return NULL;
+  }
+  jbyte *res = fh_get_byte_elements(c->env, ra, isCopy);
+  c->marshal_error = prev;
+  return res;
+}
+
+static void co_ReleaseByteArrayElements(void *opaque, jbyteArray array,
+                                        jbyte *elems, jint mode) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jbyteArray ra = (jbyteArray)fh_ref(c, array);
+  if (c->marshal_error) {
+    c->marshal_error = prev;
+    return;
+  }
+  fh_release_byte_elements(c->env, ra, elems, mode);
+  c->marshal_error = prev;
+}
+
+// clang-format off
+#define CO_GET_FIELD(Name, Type)                                              \
+  static Type co_Get##Name##Field(void *opaque, jobject obj, jfieldID fid) {  \
+    struct host_context *c = opaque;                                          \
+    int prev = c->marshal_error;                                              \
+    c->marshal_error = 0;                                                     \
+    jobject ro = fh_ref(c, obj);                                              \
+    jfieldID rf = (jfieldID)fh_id(c, (jobject)fid, H_FIELD);                  \
+    if (c->marshal_error) {                                                   \
+      c->marshal_error = prev;                                                \
+      return (Type)0;                                                         \
+    }                                                                         \
+    Type res = (*c->env)->Get##Name##Field(c->env, ro, rf);                   \
+    c->marshal_error = prev;                                                  \
+    return res;                                                               \
+  }
+
+#define CO_SET_FIELD(Name, Type)                                              \
+  static void co_Set##Name##Field(void *opaque, jobject obj, jfieldID fid,    \
+                                  Type val) {                                 \
+    struct host_context *c = opaque;                                          \
+    int prev = c->marshal_error;                                              \
+    c->marshal_error = 0;                                                     \
+    jobject ro = fh_ref(c, obj);                                              \
+    jfieldID rf = (jfieldID)fh_id(c, (jobject)fid, H_FIELD);                  \
+    if (c->marshal_error) {                                                   \
+      c->marshal_error = prev;                                                \
+      return;                                                                 \
+    }                                                                         \
+    (*c->env)->Set##Name##Field(c->env, ro, rf, val);                         \
+    c->marshal_error = prev;                                                  \
+  }
+// clang-format on
+
+CO_GET_FIELD(Boolean, jboolean)
+CO_GET_FIELD(Byte, jbyte)
+CO_GET_FIELD(Char, jchar)
+CO_GET_FIELD(Short, jshort)
+CO_GET_FIELD(Int, jint)
+CO_GET_FIELD(Long, jlong)
+CO_GET_FIELD(Float, jfloat)
+CO_GET_FIELD(Double, jdouble)
+
+CO_SET_FIELD(Boolean, jboolean)
+CO_SET_FIELD(Byte, jbyte)
+CO_SET_FIELD(Char, jchar)
+CO_SET_FIELD(Short, jshort)
+CO_SET_FIELD(Int, jint)
+CO_SET_FIELD(Long, jlong)
+CO_SET_FIELD(Float, jfloat)
+CO_SET_FIELD(Double, jdouble)
+#undef CO_GET_FIELD
+#undef CO_SET_FIELD
+
+static jobject co_GetObjectField(void *opaque, jobject obj, jfieldID fid) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jobject ro = fh_ref(c, obj);
+  jfieldID rf = (jfieldID)fh_id(c, (jobject)fid, H_FIELD);
+  if (c->marshal_error || !ensure_vm_local_frame(c)) {
+    c->marshal_error = prev;
+    return NULL;
+  }
+  jobject val = (*c->env)->GetObjectField(c->env, ro, rf);
+  jobject tok = NULL;
+  if (val) {
+    tok = fh_add_ref(c, val, H_LOCAL);
+    if (!tok) {
+      (*c->env)->DeleteLocalRef(c->env, val);
+    }
+  }
+  c->marshal_error = prev;
+  return tok;
+}
+
+static void co_SetObjectField(void *opaque, jobject obj, jfieldID fid,
+                              jobject val) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jobject ro = fh_ref(c, obj);
+  jfieldID rf = (jfieldID)fh_id(c, (jobject)fid, H_FIELD);
+  jobject rv = fh_ref(c, val);
+  if (c->marshal_error) {
+    c->marshal_error = prev;
+    return;
+  }
+  (*c->env)->SetObjectField(c->env, ro, rf, rv);
+  c->marshal_error = prev;
+}
+
+static void co_DeleteLocalRef(void *opaque, jobject ref) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jobject rr = fh_ref(c, ref);
+  if (c->marshal_error) {
+    c->marshal_error = prev;
+    return;
+  }
+  (*c->env)->DeleteLocalRef(c->env, rr);
+  fh_drop_token(ref);
+  c->marshal_error = prev;
+}
+
+static jobject co_NewLocalRef(void *opaque, jobject ref) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jobject rr = fh_ref(c, ref);
+  if (c->marshal_error || !ensure_vm_local_frame(c)) {
+    c->marshal_error = prev;
+    return NULL;
+  }
+  jobject val = (*c->env)->NewLocalRef(c->env, rr);
+  jobject tok = NULL;
+  if (val) {
+    tok = fh_add_ref(c, val, H_LOCAL);
+    if (!tok) {
+      (*c->env)->DeleteLocalRef(c->env, val);
+    }
+  }
+  c->marshal_error = prev;
+  return tok;
+}
+
+static jint co_PushLocalFrame(void *opaque, jint capacity) {
+  struct host_context *c = opaque;
+  jint status = (*c->env)->PushLocalFrame(c->env, capacity);
+  if (status == JNI_OK) {
+    c->local_depth++;
+  }
+  return status;
+}
+
+static jobject co_PopLocalFrame(void *opaque, jobject result) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jobject rr = fh_ref(c, result);
+  if (c->marshal_error) {
+    c->marshal_error = prev;
+    return NULL;
+  }
+  jobject promoted = (*c->env)->PopLocalFrame(c->env, rr);
+  fh_drop_locals(c, c->local_depth);
+  c->local_depth--;
+  jobject tok = NULL;
+  if (promoted) {
+    tok = fh_add_ref(c, promoted, H_LOCAL);
+    if (!tok) {
+      (*c->env)->DeleteLocalRef(c->env, promoted);
+    }
+  }
+  c->marshal_error = prev;
+  return tok;
+}
+
+static jclass co_GetObjectClass(void *opaque, jobject obj) {
+  struct host_context *c = opaque;
+  int prev = c->marshal_error;
+  c->marshal_error = 0;
+  jobject ro = fh_ref(c, obj);
+  if (c->marshal_error || !ensure_vm_local_frame(c)) {
+    c->marshal_error = prev;
+    return NULL;
+  }
+  jclass val = (*c->env)->GetObjectClass(c->env, ro);
+  jclass tok = NULL;
+  if (val) {
+    tok = (jclass)fh_add_ref(c, val, H_LOCAL);
+    if (!tok) {
+      (*c->env)->DeleteLocalRef(c->env, val);
+    }
+  }
+  c->marshal_error = prev;
+  return tok;
+}
+
+const struct gw_host_callout_table gw_host_callout_table = {
+    .callout = (const void *)gw_host_callout,
+    .generic_rpc = co_generic_rpc,
+    .GetVersion = co_GetVersion,
+    .ExceptionCheck = co_ExceptionCheck,
+    .ExceptionClear = co_ExceptionClear,
+    .IsSameObject = co_IsSameObject,
+    .GetArrayLength = co_GetArrayLength,
+    .GetDirectBufferAddress = co_GetDirectBufferAddress,
+    .GetDirectBufferCapacity = co_GetDirectBufferCapacity,
+    .GetPrimitiveArrayCritical = co_GetPrimitiveArrayCritical,
+    .ReleasePrimitiveArrayCritical = co_ReleasePrimitiveArrayCritical,
+    .GetByteArrayRegion = co_GetByteArrayRegion,
+    .SetByteArrayRegion = co_SetByteArrayRegion,
+    .GetByteArrayElements = co_GetByteArrayElements,
+    .ReleaseByteArrayElements = co_ReleaseByteArrayElements,
+    .GetBooleanField = co_GetBooleanField,
+    .GetByteField = co_GetByteField,
+    .GetCharField = co_GetCharField,
+    .GetShortField = co_GetShortField,
+    .GetIntField = co_GetIntField,
+    .GetLongField = co_GetLongField,
+    .GetFloatField = co_GetFloatField,
+    .GetDoubleField = co_GetDoubleField,
+    .GetObjectField = co_GetObjectField,
+    .SetBooleanField = co_SetBooleanField,
+    .SetByteField = co_SetByteField,
+    .SetCharField = co_SetCharField,
+    .SetShortField = co_SetShortField,
+    .SetIntField = co_SetIntField,
+    .SetLongField = co_SetLongField,
+    .SetFloatField = co_SetFloatField,
+    .SetDoubleField = co_SetDoubleField,
+    .SetObjectField = co_SetObjectField,
+    .DeleteLocalRef = co_DeleteLocalRef,
+    .NewLocalRef = co_NewLocalRef,
+    .PushLocalFrame = co_PushLocalFrame,
+    .PopLocalFrame = co_PopLocalFrame,
+    .GetObjectClass = co_GetObjectClass,
+};
 #endif
 
 static void restore_callback(struct jni_callback *call,

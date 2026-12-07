@@ -8,6 +8,8 @@ struct gw_forward_frame {
   void *context;
   uint64_t *module;
   int *depth, *marshal_error;
+  int *entry_depth, *entry_pushed;
+  int lazy_frame;
 };
 
 struct gw_forward_entry_ops {
@@ -18,9 +20,20 @@ struct gw_forward_entry_ops {
   void (*pop)(void *, void *, int, jvalue *, void *);
 };
 
+struct gw_binding_guard {
+  void *node;
+  uint32_t index;
+  int used_fallback;
+};
+
 #pragma GCC visibility push(hidden)
 int gw_host_forward_entry(_Atomic int *, uint64_t, uint64_t, JNIEnv *, void *,
                           void **, void *, void *,
                           const struct gw_forward_entry_ops *);
+int gw_host_binding_in_use(const void *);
+void gw_host_binding_guard_enter(const void *, _Atomic int *,
+                                 struct gw_binding_guard *);
+void gw_host_binding_guard_leave(const struct gw_binding_guard *,
+                                 _Atomic int *);
 #pragma GCC visibility pop
 #endif

@@ -382,25 +382,7 @@ static void call_native_with_checkpoint(struct fb_call *cmd, ffi_cif *cif,
 }
 #endif
 
-/* Guest-side dispatcher for one posted fb_call. Runs on the worker that owns
-   ctx[gid], so the plain (non-atomic) fields need no locking: the
-   request/response sequence words are the only shared state, paired as an
-   acquire here and a release before the completion notify. Every path exits
-   through "done" to restore the caller's gmodule attribution. */
-void fg_execute(struct fb_call *cmd) {
-  int seq = atomic_load_explicit(&cmd->request, memory_order_acquire);
-  if (seq == atomic_load_explicit(&cmd->response, memory_order_relaxed)) {
-    return;
-  }
-
-#if GW_RPC_PROFILE
-  unsigned handoff_depth = (unsigned)gdepth;
-  struct gw_handoff_row *handoff = gw_rpc_peer_handoff((unsigned)gid);
-  if (fb_native_operation(cmd->op) && handoff_depth < GW_HANDOFF_DEPTH) {
-    gw_handoff_dispatch(handoff, handoff_depth);
-  }
-#endif
-
+static void execute_call_body(struct fb_call *cmd) {
   cmd->result = (jvalue){0};
   cmd->error = 0;
   cmd->diagnostic[0] = 0;
@@ -490,9 +472,15 @@ void fg_execute(struct fb_call *cmd) {
 
       gdepth++;
       /* Track the deepest bridge nesting reached; diagnostic only. */
-      int old = atomic_load(&G->max_depth);
-      while (old < gdepth &&
-             !atomic_compare_exchange_weak(&G->max_depth, &old, gdepth)) {
+      static __thread int local_max_depth;
+      if (gdepth > local_max_depth) {
+        local_max_depth = gdepth;
+        int old = atomic_load_explicit(&G->max_depth, memory_order_relaxed);
+        while (old < gdepth &&
+               !atomic_compare_exchange_weak_explicit(
+                   &G->max_depth, &old, gdepth, memory_order_relaxed,
+                   memory_order_relaxed)) {
+        }
       }
       GW_RPC_SCOPE_END(prepare);
 
@@ -522,6 +510,32 @@ done:
   if (cmd->error) {
     atomic_fetch_add(&G->errors, 1);
   }
+}
+
+void fg_execute_direct(struct fb_call *cmd) {
+  execute_call_body(cmd);
+}
+
+/* Guest-side dispatcher for one posted fb_call. Runs on the worker that owns
+   ctx[gid], so the plain (non-atomic) fields need no locking: the
+   request/response sequence words are the only shared state, paired as an
+   acquire here and a release before the completion notify. Every path exits
+   through "done" to restore the caller's gmodule attribution. */
+void fg_execute(struct fb_call *cmd) {
+  int seq = atomic_load_explicit(&cmd->request, memory_order_acquire);
+  if (seq == atomic_load_explicit(&cmd->response, memory_order_relaxed)) {
+    return;
+  }
+
+#if GW_RPC_PROFILE
+  unsigned handoff_depth = (unsigned)gdepth;
+  struct gw_handoff_row *handoff = gw_rpc_peer_handoff((unsigned)gid);
+  if (fb_native_operation(cmd->op) && handoff_depth < GW_HANDOFF_DEPTH) {
+    gw_handoff_dispatch(handoff, handoff_depth);
+  }
+#endif
+
+  execute_call_body(cmd);
 
 #if GW_RPC_PROFILE
   if (fb_native_operation(cmd->op) && handoff_depth < GW_HANDOFF_DEPTH) {

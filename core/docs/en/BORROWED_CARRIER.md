@@ -11,6 +11,8 @@ loader and Guest JNI share the game PID.
 
 A borrowed carrier keeps bionic's hardware TP and owns a logical GNU thread
 descriptor and TLS. AArch64 keeps `TPIDR_EL0` and x86_64 keeps the `%fs` base.
+The x86_64 switch reads the live `%fs` base with `ARCH_GET_FS` and uses
+`ARCH_SET_FS` when the destination needs a different base.
 Prepare the Guest module before lending a carrier.
 Retire the carrier while its owning thread is alive and pin executable
 mappings until every caller, callback and signal dispatch has retired.

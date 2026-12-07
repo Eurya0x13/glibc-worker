@@ -4,6 +4,7 @@ from apk_build import ARTIFACT, select
 
 BAMBOO_8 = "bamboojdk-8-c99cfa9-arm64-v8a"
 BAMBOO_ID = "bamboojdk-17-ef766d3-arm64-v8a"
+BAMBOO_17_V011 = "bamboojdk-17-bce66e3-arm64-v8a"
 BAMBOO_21 = "bamboojdk-21-9f51230-arm64-v8a"
 BAMBOO_25 = "bamboojdk-25-294a81f-arm64-v8a"
 BAMBOO_X86_8 = "bamboojdk-8-3db4472-x86_64"
@@ -26,6 +27,14 @@ BAMBOO_JRES = {
         5,
         "8dbeddca205f71157e2909897834c756a61e25f49c4736037450dae99a2ee9d9",
         "d3f23e3426417366d73358d5aaad7709813c0fca994f0c5dd04753b7d45dc553",
+        "718a6fc3f375ad2d8c7ebd06ad9ecceb90d15c7f0dcfada756a930553f6c6c79",
+    ),
+    BAMBOO_17_V011: (
+        "arm64-v8a",
+        17,
+        5,
+        "8dbeddca205f71157e2909897834c756a61e25f49c4736037450dae99a2ee9d9",
+        "06deffaab192b58043b1efcbbda9b1a6755370274a45ed223e64d6d9cbf7ab05",
         "718a6fc3f375ad2d8c7ebd06ad9ecceb90d15c7f0dcfada756a930553f6c6c79",
     ),
     BAMBOO_21: (

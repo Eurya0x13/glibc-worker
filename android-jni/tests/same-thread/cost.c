@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <time.h>
 
@@ -25,11 +26,14 @@ enum test {
   BORROWED_TRANSITION,
 #endif
   FRAME_ONLY,
+  FRAME_DEEP,
   PACK_EXACT,
   PACK_FULL,
   CALLBACK,
   REENTRY,
   FUTEX,
+  MUTEX,
+  CONDITION,
   TEST_COUNT
 };
 
@@ -40,11 +44,14 @@ static const char *const names[] = {
     [BORROWED_TRANSITION] = "borrowed_transition",
 #endif
     [FRAME_ONLY] = "frame",
+    [FRAME_DEEP] = "frame_deep",
     [PACK_EXACT] = "pack_exact",
     [PACK_FULL] = "pack_full",
     [CALLBACK] = "callback",
     [REENTRY] = "reentry",
     [FUTEX] = "futex",
+    [MUTEX] = "mutex",
+    [CONDITION] = "condition",
 };
 
 static struct {
@@ -54,8 +61,30 @@ static struct {
   _Atomic uint32_t request, response;
   _Atomic int done;
   uint32_t input, output, callback_result;
+  int depth;
   enum test mode;
 } state;
+
+static pthread_mutex_t task_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t task_ready = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t task_done = PTHREAD_COND_INITIALIZER;
+#if GW_RPC_PROFILE
+_Thread_local struct gw_rpc_row *gw_rpc_current;
+_Thread_local struct gw_rpc_scope *gw_rpc_scope_current;
+static struct gw_rpc_row event_rows[2];
+
+static void report_events(const char *thread, const struct gw_rpc_row *row) {
+  struct gw_rpc_counters costs = {0};
+  gw_rpc_accumulate(&costs, row);
+  fprintf(stderr,
+          "events thread=%s waits=%" PRIu64 " success=%" PRIu64
+          " eagain=%" PRIu64 " eintr=%" PRIu64 " wakes=%" PRIu64
+          " woken=%" PRIu64 " errors=%" PRIu64 "\n",
+          thread, costs.wait_syscalls, costs.wait_success, costs.wait_eagain,
+          costs.wait_eintr, costs.wake_syscalls, costs.wake_threads,
+          costs.syscall_errors);
+}
+#endif
 #if BORROWED_PLATFORM
 static struct gw_borrowed_host_stack carrier;
 #endif
@@ -146,7 +175,8 @@ __attribute__((noinline)) static void service_frame(struct fb_call *call) {
 }
 
 __attribute__((noinline)) static uint32_t run_frame(uint32_t value) {
-  struct fb_call *call = fb_call_at(&state.frames, 0);
+  assert(fb_ensure_frame(&state.frames, state.depth + 1));
+  struct fb_call *call = fb_call_at(&state.frames, state.depth++);
   int request = gw_rpc_next_sequence(
       atomic_load_explicit(&call->request, memory_order_relaxed));
 
@@ -154,7 +184,7 @@ __attribute__((noinline)) static uint32_t run_frame(uint32_t value) {
   call->result = (jvalue){0};
   call->diagnostic[0] = '\0';
   call->sig[0] = '\0';
-  if (state.mode == FRAME_ONLY) {
+  if (state.mode == FRAME_ONLY || state.mode == FRAME_DEEP) {
     call->args[0].i = (jint)value;
   } else {
     jvalue args[FB_ARGS + 2];
@@ -175,11 +205,16 @@ __attribute__((noinline)) static uint32_t run_frame(uint32_t value) {
   service_frame(call);
   assert(atomic_load_explicit(&call->response, memory_order_acquire) ==
          request);
+  state.depth--;
   return (uint32_t)call->result.i;
 }
 
 static void *futex_peer(void *unused) {
   (void)unused;
+  assert(!prctl(PR_SET_NAME, "gw-futex-peer", 0, 0, 0));
+#if GW_RPC_PROFILE
+  gw_rpc_current = &event_rows[1];
+#endif
   uint32_t previous = 0;
   for (;;) {
     uint32_t event = fb_event_sample(&state.request_event);
@@ -215,6 +250,46 @@ __attribute__((noinline)) static uint32_t run_futex(uint32_t value) {
   }
 }
 
+static void *condition_peer(void *unused) {
+  (void)unused;
+  assert(!prctl(PR_SET_NAME, "gw-cond-peer", 0, 0, 0));
+  uint32_t previous = 0;
+  assert(!pthread_mutex_lock(&task_lock));
+  while (!atomic_load_explicit(&state.done, memory_order_relaxed)) {
+    uint32_t request =
+        atomic_load_explicit(&state.request, memory_order_relaxed);
+    if (request == previous) {
+      assert(!pthread_cond_wait(&task_ready, &task_lock));
+      continue;
+    }
+
+    previous = request;
+    state.output = leaf(request);
+    assert(!pthread_cond_signal(&task_done));
+  }
+  assert(!pthread_mutex_unlock(&task_lock));
+  return NULL;
+}
+
+__attribute__((noinline)) static uint32_t run_condition(uint32_t value) {
+  assert(!pthread_mutex_lock(&task_lock));
+  atomic_store_explicit(&state.request, value, memory_order_relaxed);
+  assert(!pthread_cond_signal(&task_ready));
+  while (state.output != value + 1) {
+    assert(!pthread_cond_wait(&task_done, &task_lock));
+  }
+  uint32_t result = state.output;
+  assert(!pthread_mutex_unlock(&task_lock));
+  return result;
+}
+
+__attribute__((noinline)) static uint32_t run_mutex(uint32_t value) {
+  assert(!pthread_mutex_lock(&task_lock));
+  uint32_t result = leaf(value);
+  assert(!pthread_mutex_unlock(&task_lock));
+  return result;
+}
+
 static uint64_t clock_ns(clockid_t clock) {
   struct timespec now;
   assert(clock_gettime(clock, &now) == 0);
@@ -229,6 +304,10 @@ static void measure(unsigned batch, uint32_t iterations, uint32_t *next) {
     run = run_frame;
   } else if (state.mode == FUTEX) {
     run = run_futex;
+  } else if (state.mode == MUTEX) {
+    run = run_mutex;
+  } else if (state.mode == CONDITION) {
+    run = run_condition;
   }
 
   struct rusage before, after;
@@ -257,12 +336,33 @@ static void measure(unsigned batch, uint32_t iterations, uint32_t *next) {
 
 static void run_series(enum test mode, unsigned batches, uint32_t iterations) {
   state.mode = mode;
+  if (mode == FUTEX || mode == CONDITION) {
+    const char *name = mode == FUTEX ? "gw-futex-caller" : "gw-cond-caller";
+    assert(!prctl(PR_SET_NAME, name, 0, 0, 0));
+  }
+  state.depth = mode == FRAME_DEEP ? FB_DEPTH : 0;
+  state.output = 0;
+  atomic_store_explicit(&state.request, 0, memory_order_relaxed);
+  atomic_store_explicit(&state.done, 0, memory_order_relaxed);
+
+  if (mode == FRAME_DEEP) {
+    uint64_t start = clock_ns(CLOCK_MONOTONIC);
+    assert(fb_ensure_frame(&state.frames, state.depth + 1));
+    uint64_t elapsed = clock_ns(CLOCK_MONOTONIC) - start;
+    fprintf(stderr, "frame_growth_ns=%" PRIu64 " capacity=%d\n", elapsed,
+            fb_frame_capacity(&state.frames));
+  }
 
   /* Stack setup and thread creation are outside the measurement windows. */
   init_guest();
   pthread_t peer;
   if (mode == FUTEX) {
+#if GW_RPC_PROFILE
+    gw_rpc_current = &event_rows[0];
+#endif
     assert(pthread_create(&peer, NULL, futex_peer, NULL) == 0);
+  } else if (mode == CONDITION) {
+    assert(!pthread_create(&peer, NULL, condition_peer, NULL));
   }
 
   uint32_t next = 1;
@@ -275,6 +375,17 @@ static void run_series(enum test mode, unsigned batches, uint32_t iterations) {
     atomic_store_explicit(&state.done, 1, memory_order_release);
     fb_event_notify(&state.request_event);
     assert(pthread_join(peer, NULL) == 0);
+#if GW_RPC_PROFILE
+    report_events("caller", &event_rows[0]);
+    report_events("peer", &event_rows[1]);
+    gw_rpc_current = NULL;
+#endif
+  } else if (mode == CONDITION) {
+    assert(!pthread_mutex_lock(&task_lock));
+    atomic_store_explicit(&state.done, 1, memory_order_relaxed);
+    assert(!pthread_cond_signal(&task_ready));
+    assert(!pthread_mutex_unlock(&task_lock));
+    assert(!pthread_join(peer, NULL));
   }
 }
 

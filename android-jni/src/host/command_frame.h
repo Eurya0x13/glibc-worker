@@ -37,6 +37,8 @@ _Static_assert(FB_NATIVE_TYPED == 9, "Zig command discriminator must match C");
 /* Called after admission and before the request's release publication. */
 int gw_host_command_push(struct fb_call *, int *depth,
                          const struct gw_command_input *);
+void gw_host_command_push_direct(struct fb_call *, int *depth,
+                                 const struct gw_command_input *);
 /* Copy the reply while the slot still belongs to this call. */
 struct gw_command_reply gw_host_command_pop(const struct fb_call *, int *depth,
                                             int index, char *diagnostic);

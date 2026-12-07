@@ -6,6 +6,7 @@
 #include "full_bridge.h"
 #include "borrowed_carrier.h"
 #include "bootstrap_wire.h"
+#include "direct_callout.h"
 #include <stdatomic.h>
 #include <string.h>
 #include <linux/futex.h>
@@ -79,6 +80,10 @@ struct jni_domain_context {
   struct fb_rpc *pending_rpc;
   struct fb_context *direct_context;
   int pending_rpc_direct;
+  JNIEnv *guest_env;
+  int *guest_depth;
+  uint64_t *guest_module;
+  void (*guest_execute_direct)(struct fb_call *);
 #endif
 };
 
@@ -128,6 +133,7 @@ struct jni_domain_session {
   int (*signal_call)(const struct domain_signal_call *);
   int (*signal_select_host)(int, void *, void *);
   int (*signal_prepare_retire)(int, void *, void *);
+  const struct gw_host_callout_table *callout;
   /* Published with STOP response, after the native kernel mask is installed.
    * The supervisor never resumes application work or unmasks after this ACK. */
   uint64_t owner_start_mask, owner_stopped_mask;

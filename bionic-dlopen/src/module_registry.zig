@@ -1,7 +1,9 @@
-//! Host ownership of module generations, admission and execution borrows.
+//! Host ownership of module generations, admission and per-thread execution scopes.
 const std = @import("std");
+const linux = std.os.linux;
 
 const slot_count = 64;
+const static_thread_nodes = 128;
 const handle_tag = 0x474c;
 const Generation = enum(u32) { none = 0, _ };
 const SlotIndex = enum(u6) {
@@ -11,6 +13,47 @@ const SlotIndex = enum(u6) {
         return @intFromEnum(self);
     }
 };
+
+const membarrier_cmd_query: usize = 0;
+const membarrier_cmd_private_expedited: usize = 1 << 3;
+const membarrier_cmd_register_private_expedited: usize = 1 << 4;
+
+const MembarrierState = enum(u8) { unknown = 0, unsupported = 1, ready = 2 };
+var membarrier_state: std.atomic.Value(u8) = .init(@intFromEnum(MembarrierState.unknown));
+
+inline fn compilerBarrier() void {
+    asm volatile ("" ::: .{ .memory = true });
+}
+
+fn initMembarrier() bool {
+    const query = linux.syscall2(.membarrier, membarrier_cmd_query, 0);
+    if (@as(isize, @bitCast(query)) >= 0 and (query & membarrier_cmd_private_expedited) != 0) {
+        const reg = linux.syscall2(.membarrier, membarrier_cmd_register_private_expedited, 0);
+        if (@as(isize, @bitCast(reg)) == 0) {
+            membarrier_state.store(@intFromEnum(MembarrierState.ready), .release);
+            return true;
+        }
+    }
+    membarrier_state.store(@intFromEnum(MembarrierState.unsupported), .release);
+    return false;
+}
+
+inline fn membarrierReady() bool {
+    const state: MembarrierState = @enumFromInt(membarrier_state.load(.monotonic));
+    if (state == .ready) return true;
+    if (state == .unsupported) return false;
+    return initMembarrier();
+}
+
+fn expeditedBarrier() void {
+    if (membarrierReady()) {
+        _ = linux.syscall2(.membarrier, membarrier_cmd_private_expedited, 0);
+    } else {
+        // Without membarrier, readers use seq_cst stores/loads on their private
+        // lease slots and writers use seq_cst on slot.state.
+        _ = membarrier_state.fetchOr(0, .seq_cst);
+    }
+}
 
 const Handle = struct {
     slot: SlotIndex,
@@ -41,105 +84,176 @@ const Handle = struct {
     }
 };
 
+const SlotState = packed struct(u64) {
+    generation: Generation = .none,
+    admitted: bool = false,
+    closing: bool = false,
+    padding: u30 = 0,
+};
+
 const Lifetime = struct {
-    word: std.atomic.Value(u64) = .init(0),
+    word: std.atomic.Value(u64) align(64) = .init(0),
 
-    const Packed = packed struct(u64) {
-        borrowers: u31 = 0,
-        admitted: bool = false,
-        generation: Generation = .none,
-    };
-    const Access = enum { published, initializing };
-    const admission_bit: u64 = @bitCast(Packed{ .admitted = true });
-
-    fn snapshot(self: *const Lifetime) Packed {
+    fn snapshot(self: *const Lifetime) SlotState {
         return @bitCast(self.word.load(.acquire));
+    }
+
+    fn snapshotFast(self: *const Lifetime) SlotState {
+        return @bitCast(self.word.load(.monotonic));
     }
 
     fn beginGeneration(self: *Lifetime) ?Generation {
         const previous = self.snapshot();
-        std.debug.assert(previous.borrowers == 0 and !previous.admitted);
+        std.debug.assert(!previous.admitted and !previous.closing);
         const next = std.math.add(u32, @intFromEnum(previous.generation), 1) catch return null;
         const generation: Generation = @enumFromInt(next);
-        self.word.store(@bitCast(Packed{ .generation = generation }), .release);
+        self.word.store(@bitCast(SlotState{ .generation = generation }), .release);
         return generation;
     }
 
-    fn borrow(self: *Lifetime, generation: Generation, access: Access) bool {
-        var old = self.word.load(.monotonic);
-        while (true) {
-            var next: Packed = @bitCast(old);
-            if (next.generation != generation or
-                (!next.admitted and access == .published) or
-                next.borrowers == std.math.maxInt(u31))
-                return false;
-
-            next.borrowers += 1;
-            old = self.word.cmpxchgWeak(old, @bitCast(next), .acquire, .monotonic) orelse return true;
-        }
-    }
-
-    fn release(self: *Lifetime) bool {
-        // Each caller first consumes a corresponding scope or pin. The
-        // decrement cannot flow into the admission bit or generation.
-        const previous: Packed = @bitCast(self.word.fetchSub(1, .release));
-        std.debug.assert(previous.borrowers != 0);
-        return previous.borrowers == 1 and !previous.admitted;
-    }
-
     fn publish(self: *Lifetime) void {
-        _ = self.word.fetchOr(admission_bit, .release);
+        var cur = self.snapshot();
+        cur.admitted = true;
+        cur.closing = false;
+        self.word.store(@bitCast(cur), .release);
     }
 
-    fn close(self: *Lifetime, can_wait: bool) bool {
-        var old = self.word.load(.acquire);
-        while (true) {
-            var next: Packed = @bitCast(old);
-            if (!can_wait and next.borrowers != 0) return false;
+    fn beginClose(self: *Lifetime) Generation {
+        var cur = self.snapshot();
+        cur.admitted = false;
+        cur.closing = true;
+        self.word.store(@bitCast(cur), .seq_cst);
+        return cur.generation;
+    }
 
-            next.admitted = false;
-            old = self.word.cmpxchgWeak(old, @bitCast(next), .acq_rel, .acquire) orelse return true;
-        }
+    fn reopen(self: *Lifetime) void {
+        var cur = self.snapshot();
+        cur.admitted = true;
+        cur.closing = false;
+        self.word.store(@bitCast(cur), .release);
+    }
+
+    fn clearClosing(self: *Lifetime) void {
+        var cur = self.snapshot();
+        cur.admitted = false;
+        cur.closing = false;
+        self.word.store(@bitCast(cur), .release);
     }
 };
 
-const ThreadLease = struct {
+const LeaseBits = packed struct(u64) {
     generation: Generation = .none,
     scopes: u31 = 0,
     initializing: bool = false,
 
-    fn beginInitialization(self: *ThreadLease, generation: Generation) void {
-        std.debug.assert(self.generation == .none);
-        self.* = .{ .generation = generation, .initializing = true };
-    }
-
-    fn takeInitialization(self: *ThreadLease, generation: Generation) bool {
-        if (!self.initializing or self.generation != generation) return false;
-        self.initializing = false;
-        self.clearWhenEmpty();
-        return true;
-    }
-
-    fn access(self: ThreadLease, generation: Generation) ?Lifetime.Access {
-        if (self.generation == .none) return .published;
-        if (self.generation != generation) return null;
-        return if (self.initializing) .initializing else .published;
-    }
-
-    fn holdsScope(self: ThreadLease, generation: Generation) bool {
+    fn holdsScope(self: LeaseBits, generation: Generation) bool {
         return self.scopes != 0 and self.generation == generation;
     }
 
-    fn clearWhenEmpty(self: *ThreadLease) void {
+    fn clearWhenEmpty(self: *LeaseBits) void {
         if (self.scopes == 0 and !self.initializing) self.generation = .none;
     }
+};
 
-    fn leave(self: *ThreadLease, lifetime: *Lifetime) void {
-        self.scopes -= 1;
-        self.clearWhenEmpty();
-        if (lifetime.release()) gw_loader_scope_drained();
+const ThreadNode = struct {
+    in_use: std.atomic.Value(bool) align(64) = .init(false),
+    next: std.atomic.Value(?*ThreadNode) = .init(null),
+    leases: [slot_count]std.atomic.Value(u64) = @splat(.init(0)),
+
+    fn loadLease(self: *const ThreadNode, index: usize) LeaseBits {
+        return @bitCast(self.leases[index].load(.monotonic));
+    }
+
+    fn loadLeaseAcquire(self: *const ThreadNode, index: usize) LeaseBits {
+        return @bitCast(self.leases[index].load(.acquire));
+    }
+
+    fn storeLease(self: *ThreadNode, index: usize, bits: LeaseBits, comptime order: std.builtin.AtomicOrder) void {
+        self.leases[index].store(@bitCast(bits), order);
     }
 };
+
+var thread_pool: [static_thread_nodes]ThreadNode = @splat(.{});
+var thread_high_water: std.atomic.Value(usize) = .init(0);
+var thread_overflow: std.atomic.Value(?*ThreadNode) = .init(null);
+threadlocal var current_thread_node: ?*ThreadNode = null;
+
+extern fn gw_loader_scope_drained() void;
+extern fn gw_loader_register_thread_cleanup(*anyopaque) void;
+extern fn gw_loader_alloc_thread_node(usize, usize) ?*anyopaque;
+
+fn raiseHighWater(needed: usize) void {
+    var cur = thread_high_water.load(.monotonic);
+    while (cur < needed) {
+        cur = thread_high_water.cmpxchgWeak(cur, needed, .seq_cst, .monotonic) orelse break;
+    }
+}
+
+fn acquireThreadNode() ?*ThreadNode {
+    _ = membarrierReady();
+    for (&thread_pool, 0..) |*node, i| {
+        if (!node.in_use.load(.monotonic) and
+            node.in_use.cmpxchgStrong(false, true, .seq_cst, .monotonic) == null)
+        {
+            raiseHighWater(i + 1);
+            current_thread_node = node;
+            gw_loader_register_thread_cleanup(node);
+            return node;
+        }
+    }
+
+    var cursor = thread_overflow.load(.acquire);
+    while (cursor) |node| : (cursor = node.next.load(.acquire)) {
+        if (!node.in_use.load(.monotonic) and
+            node.in_use.cmpxchgStrong(false, true, .seq_cst, .monotonic) == null)
+        {
+            current_thread_node = node;
+            gw_loader_register_thread_cleanup(node);
+            return node;
+        }
+    }
+
+    const raw = gw_loader_alloc_thread_node(@alignOf(ThreadNode), @sizeOf(ThreadNode)) orelse return null;
+    const node: *ThreadNode = @ptrCast(@alignCast(raw));
+    node.in_use.store(true, .monotonic);
+    var head = thread_overflow.load(.acquire);
+    while (true) {
+        node.next.store(head, .monotonic);
+        head = thread_overflow.cmpxchgWeak(head, node, .seq_cst, .acquire) orelse break;
+    }
+    current_thread_node = node;
+    gw_loader_register_thread_cleanup(node);
+    return node;
+}
+
+inline fn getThreadNode() ?*ThreadNode {
+    return current_thread_node orelse acquireThreadNode();
+}
+
+fn releaseThread(raw: *anyopaque) callconv(.c) void {
+    const node: *ThreadNode = @ptrCast(@alignCast(raw));
+    for (&node.leases) |*lease| {
+        lease.store(0, .monotonic);
+    }
+    if (current_thread_node == node) {
+        current_thread_node = null;
+    }
+    node.in_use.store(false, .release);
+}
+
+fn hasScopeBorrowers(index: usize, generation: Generation) bool {
+    const count = thread_high_water.load(.acquire);
+    for (thread_pool[0..count]) |*node| {
+        if (!node.in_use.load(.acquire)) continue;
+        if (node.loadLeaseAcquire(index).holdsScope(generation)) return true;
+    }
+    var cursor = thread_overflow.load(.acquire);
+    while (cursor) |node| : (cursor = node.next.load(.acquire)) {
+        if (!node.in_use.load(.acquire)) continue;
+        if (node.loadLeaseAcquire(index).holdsScope(generation)) return true;
+    }
+    return false;
+}
 
 const LoaderState = enum(c_int) { stale = -1, loading = 1, live = 2, closing = 3 };
 const CloseMode = enum { synchronous, queued, executing };
@@ -158,12 +272,16 @@ const Slot = struct {
     fn name(self: *const Slot) []const u8 {
         return self.requested[0..self.requested_len];
     }
+
+    fn hasAnyBorrowers(self: *const Slot, index: usize, generation: Generation) bool {
+        return self.pins != 0 or hasScopeBorrowers(index, generation);
+    }
 };
 
 const Registry = struct {
     slots: [slot_count]Slot = @splat(.{}),
     retire_cursor: usize = 0,
-    quarantined: std.atomic.Value(bool) = .init(false),
+    quarantined: std.atomic.Value(bool) align(64) = .init(false),
 
     const Reservation = union(enum) {
         handle: Handle,
@@ -199,12 +317,17 @@ const Registry = struct {
     }
 
     fn claimReadyClose(self: *Registry) ?Handle {
+        var synchronized = false;
         for (0..slot_count) |offset| {
             const index = (self.retire_cursor + offset) % slot_count;
             const slot = &self.slots[index];
             if (slot.phase != .closing or slot.phase.closing != .queued) continue;
+            if (!synchronized) {
+                expeditedBarrier();
+                synchronized = true;
+            }
             const snapshot = slot.lifetime.snapshot();
-            if (snapshot.borrowers != 0) continue;
+            if (slot.hasAnyBorrowers(index, snapshot.generation)) continue;
 
             slot.phase = .{ .closing = .executing };
             self.retire_cursor = (index + 1) % slot_count;
@@ -214,15 +337,14 @@ const Registry = struct {
     }
 };
 
-// Only the packed lifetime and quarantine flag are shared with lock-free
+// Only the per-slot state word and quarantine flag are shared with lock-free
 // scope admission. The C adapter serializes all other Registry access.
 var registry: Registry = .{};
-threadlocal var thread_leases: [slot_count]ThreadLease = @splat(.{});
-extern fn gw_loader_scope_drained() void;
 
 fn anyScopeHeld() bool {
-    for (&thread_leases) |*lease| {
-        if (lease.scopes != 0) return true;
+    const node = current_thread_node orelse return false;
+    for (0..slot_count) |i| {
+        if (node.loadLease(i).scopes != 0) return true;
     }
     return false;
 }
@@ -232,21 +354,52 @@ fn isQuarantined() callconv(.c) c_int {
 }
 
 fn quarantine() callconv(.c) void {
-    registry.quarantined.store(true, .release);
+    registry.quarantined.store(true, .seq_cst);
+    expeditedBarrier();
 }
 
 fn scopeEnter(raw: u64) callconv(.c) c_int {
     const id = Handle.decode(raw) orelse return 0;
     const index = id.slot.index();
-    const lease = &thread_leases[index];
-    const access = lease.access(id.generation) orelse return 0;
-    const lifetime = &registry.slots[index].lifetime;
-    if (registry.quarantined.load(.acquire) or !lifetime.borrow(id.generation, access)) return 0;
+    const node = getThreadNode() orelse return 0;
+    const cur = node.loadLease(index);
+    const slot = &registry.slots[index];
 
-    lease.generation = id.generation;
-    lease.scopes += 1;
-    if (registry.quarantined.load(.acquire)) {
-        lease.leave(lifetime);
+    if (cur.scopes != 0) {
+        if (cur.generation != id.generation or cur.scopes == std.math.maxInt(u31)) return 0;
+        const st = slot.lifetime.snapshotFast();
+        if (registry.quarantined.load(.monotonic) or st.generation != id.generation or (!st.admitted and !cur.initializing)) return 0;
+        var next = cur;
+        next.scopes += 1;
+        node.storeLease(index, next, .monotonic);
+        return 1;
+    }
+
+    if (cur.initializing and cur.generation != id.generation) return 0;
+    const st = slot.lifetime.snapshotFast();
+    if (registry.quarantined.load(.monotonic) or st.generation != id.generation or (!st.admitted and !cur.initializing)) return 0;
+
+    const next = LeaseBits{
+        .generation = id.generation,
+        .scopes = 1,
+        .initializing = cur.initializing,
+    };
+    const fast = membarrierReady();
+    if (fast) {
+        node.storeLease(index, next, .monotonic);
+        compilerBarrier();
+    } else {
+        node.storeLease(index, next, .seq_cst);
+    }
+
+    const st2: SlotState = @bitCast(if (fast) slot.lifetime.word.load(.monotonic) else slot.lifetime.word.load(.seq_cst));
+    const q2 = if (fast) registry.quarantined.load(.monotonic) else registry.quarantined.load(.seq_cst);
+    if (q2 or st2.generation != id.generation or (!st2.admitted and !cur.initializing)) {
+        var restored = cur;
+        restored.scopes = 0;
+        restored.clearWhenEmpty();
+        node.storeLease(index, restored, .seq_cst);
+        if (st2.closing) gw_loader_scope_drained();
         return 0;
     }
     return 1;
@@ -255,10 +408,32 @@ fn scopeEnter(raw: u64) callconv(.c) c_int {
 fn scopeLeave(raw: u64) callconv(.c) c_int {
     const id = Handle.decode(raw) orelse return 0;
     const index = id.slot.index();
-    const lease = &thread_leases[index];
-    if (!lease.holdsScope(id.generation)) return 0;
+    const node = current_thread_node orelse return 0;
+    var cur = node.loadLease(index);
+    if (!cur.holdsScope(id.generation)) return 0;
 
-    lease.leave(&registry.slots[index].lifetime);
+    cur.scopes -= 1;
+    if (cur.scopes != 0) {
+        node.storeLease(index, cur, .monotonic);
+        return 1;
+    }
+
+    cur.clearWhenEmpty();
+    const fast = membarrierReady();
+    if (fast) {
+        compilerBarrier();
+        node.storeLease(index, cur, .monotonic);
+        compilerBarrier();
+        const st: SlotState = @bitCast(registry.slots[index].lifetime.word.load(.monotonic));
+        if (st.closing) {
+            node.storeLease(index, cur, .seq_cst);
+            gw_loader_scope_drained();
+        }
+    } else {
+        node.storeLease(index, cur, .seq_cst);
+        const st: SlotState = @bitCast(registry.slots[index].lifetime.word.load(.seq_cst));
+        if (st.closing) gw_loader_scope_drained();
+    }
     return 1;
 }
 
@@ -309,7 +484,8 @@ fn moduleState(raw: u64) callconv(.c) LoaderState {
 fn pin(raw: u64) callconv(.c) c_int {
     const id = Handle.decode(raw) orelse return 0;
     const slot = registry.get(id) orelse return 0;
-    if (!slot.lifetime.borrow(id.generation, .published)) return 0;
+    const st = slot.lifetime.snapshot();
+    if (!st.admitted or slot.pins == std.math.maxInt(u31)) return 0;
 
     slot.pins += 1;
     return 1;
@@ -321,29 +497,42 @@ fn unpin(raw: u64) callconv(.c) c_int {
     if (slot.pins == 0) return 0;
 
     slot.pins -= 1;
-    return @intFromBool(slot.lifetime.release());
+    return @intFromBool(slot.pins == 0 and slot.lifetime.snapshot().closing);
 }
 
 fn beginInitialization(raw: u64) callconv(.c) void {
     const id = Handle.decode(raw) orelse unreachable;
-    thread_leases[id.slot.index()].beginInitialization(id.generation);
+    const node = getThreadNode() orelse unreachable;
+    const index = id.slot.index();
+    const cur = node.loadLease(index);
+    std.debug.assert(cur.generation == .none);
+    node.storeLease(index, .{ .generation = id.generation, .initializing = true }, .release);
 }
 
 fn takeInitialization(raw: u64) callconv(.c) c_int {
     const id = Handle.decode(raw) orelse return 0;
-    return @intFromBool(thread_leases[id.slot.index()].takeInitialization(id.generation));
+    const node = current_thread_node orelse return 0;
+    const index = id.slot.index();
+    var cur = node.loadLease(index);
+    if (!cur.initializing or cur.generation != id.generation) return 0;
+    cur.initializing = false;
+    cur.clearWhenEmpty();
+    node.storeLease(index, cur, .release);
+    return 1;
 }
 
 fn hasBorrowers(raw: u64) callconv(.c) c_int {
     const id = Handle.decode(raw) orelse unreachable;
     const slot = registry.get(id) orelse unreachable;
-    return @intFromBool(slot.lifetime.snapshot().borrowers != 0);
+    expeditedBarrier();
+    return @intFromBool(slot.hasAnyBorrowers(id.slot.index(), id.generation));
 }
 
 fn finishLoad(raw: u64, committed: c_int) callconv(.c) void {
     const id = Handle.decode(raw) orelse unreachable;
     const slot = registry.get(id) orelse unreachable;
-    std.debug.assert(slot.phase == .loading and slot.lifetime.snapshot().borrowers == 0);
+    expeditedBarrier();
+    std.debug.assert(slot.phase == .loading and !slot.hasAnyBorrowers(id.slot.index(), id.generation));
 
     if (committed != 0) {
         slot.phase = .live;
@@ -358,8 +547,14 @@ const CloseConflict = enum(c_int) { allowed = 0, held = 1, would_wait = 2 };
 fn closeConflict(raw: u64) callconv(.c) CloseConflict {
     const id = Handle.decode(raw) orelse unreachable;
     const slot = registry.get(id) orelse unreachable;
-    if (thread_leases[id.slot.index()].holdsScope(id.generation)) return .held;
-    if (slot.lifetime.snapshot().borrowers != 0 and anyScopeHeld()) return .would_wait;
+    const index = id.slot.index();
+    if (current_thread_node) |node| {
+        if (node.loadLease(index).holdsScope(id.generation)) return .held;
+    }
+    if (anyScopeHeld()) {
+        expeditedBarrier();
+        if (slot.hasAnyBorrowers(index, id.generation)) return .would_wait;
+    }
     return .allowed;
 }
 
@@ -368,7 +563,13 @@ fn startClose(raw: u64, deferred: c_int) callconv(.c) c_int {
     const slot = registry.get(id) orelse unreachable;
     std.debug.assert(slot.phase == .live);
     const mode: CloseMode = if (deferred != 0) .queued else .synchronous;
-    if (!slot.lifetime.close(mode == .queued or !anyScopeHeld())) return 0;
+    const can_wait = mode == .queued or !anyScopeHeld();
+    _ = slot.lifetime.beginClose();
+    expeditedBarrier();
+    if (!can_wait and slot.hasAnyBorrowers(id.slot.index(), id.generation)) {
+        slot.lifetime.reopen();
+        return 0;
+    }
 
     slot.phase = .{ .closing = mode };
     return 1;
@@ -391,9 +592,11 @@ fn claimReadyClose() callconv(.c) u64 {
 fn finishClose(raw: u64, closed: c_int) callconv(.c) void {
     const id = Handle.decode(raw) orelse unreachable;
     const slot = registry.get(id) orelse unreachable;
-    std.debug.assert(slot.phase == .closing and slot.lifetime.snapshot().borrowers == 0);
+    expeditedBarrier();
+    std.debug.assert(slot.phase == .closing and !slot.hasAnyBorrowers(id.slot.index(), id.generation));
 
     if (closed != 0) {
+        slot.lifetime.clearClosing();
         slot.phase = .free;
     } else {
         slot.phase = .live;
@@ -408,6 +611,7 @@ comptime {
 
     @export(&isQuarantined, .{ .name = "gw_module_is_quarantined", .visibility = .hidden });
     @export(&quarantine, .{ .name = "gw_module_quarantine", .visibility = .hidden });
+    @export(&releaseThread, .{ .name = "gw_module_release_thread", .visibility = .hidden });
     @export(&reserve, .{ .name = "gw_module_reserve", .visibility = .hidden });
     @export(&ownsHandle, .{ .name = "gw_module_owns_handle", .visibility = .hidden });
     @export(&hasSlots, .{ .name = "gw_module_has_slots", .visibility = .hidden });

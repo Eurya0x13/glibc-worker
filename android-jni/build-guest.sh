@@ -78,7 +78,8 @@ fi
 
 "$GW_GUEST_CC" "${flags[@]}" "${includes[@]}" \
   "$project_root/src/guest/domain_service.c" "$project_root/src/guest/full_guest.c" \
-  "$project_root/src/guest/rpc.c" "$project_root/src/guest/guest_loader.c" "$GW_FFI_GUEST/lib/libffi.a" \
+  "$project_root/src/guest/rpc.c" "$project_root/src/guest/guest_loader.c" \
+  "$GW_FFI_GUEST/lib/libffi.a" \
   "$zig_out/guest_handoff.o" "${unwind_sources[@]}" \
   "$GW_CORE_INCLUDE/internal/signal-stack.S" "${guest_libraries[@]}" \
   -ldl -pthread -o "$target"

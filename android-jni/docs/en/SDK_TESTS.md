@@ -383,9 +383,12 @@ python3 android-jni/tests/same-thread/cost.py \
 | `transition` | Two production assembly transfers using two stacks and one physical thread pointer |
 | `borrowed_transition` | The ARM64 transition with the production x18 signal carrier wrapper |
 | `frame` | Reuse, publish and consume a production call frame on one stack |
+| `frame_deep` | First growth in the frame directory and reuse of a published deep slot |
 | `pack_exact`, `pack_full` | Pack identical scalar, floating-point and opaque pointer arguments into four slots or copy the full argument packet |
 | `callback`, `reentry` | Four or six stack transfers with a synchronous native callback or one reentry |
 | `futex` | Separate cross-thread request/response using bridge event words |
+| `mutex` | Uncontended pthread mutex lock and unlock around the same native work |
+| `condition` | Two-thread request/response with a mutex and condition variables |
 
 Each mode warms up for one batch and checks the result of every measured batch.
 The fixture records wall time, caller CPU time, and voluntary and involuntary
@@ -393,9 +396,41 @@ scheduler switches. Futex CPU time covers the caller. Reported percentiles
 describe batch averages, with `--iterations` operations per batch. To control
 CPU migration for paired samples, use `--cpu-mask` and record the chosen CPU.
 The outputs are `samples.csv` and `summary.json` under the selected build
-directory.
+directory. Run `--mode futex --profile-events` separately for per-thread
+wait and wake counts. Use `--timeout` to allow long cross-thread batches.
 
 These samples isolate transfer and packet work. Use the SDK suites to measure
-JNI handles, libffi dispatch, VM callbacks, and Guest TLS. The native fixture
-uses opaque pointers and a synthetic callback. Its borrowed ARM64 mode uses
-the production wrapper and runs without asynchronous signal injection.
+JNI handles, libffi dispatch, VM callbacks, and Guest TLS. The
+[borrowed SDK benchmark](../../../jvm-jni/tests/borrowed/README.md) has separate serial
+and concurrent fixtures. The native fixture uses opaque pointers and a
+synthetic callback. Its borrowed ARM64 mode uses the production wrapper
+and runs without asynchronous signal injection.
+
+## Execution boundary baseline
+
+Run `direct`, `transition` and, on Android ARM64, `borrowed_transition`
+first. A round trip contains two transfers. Record the SDK and compiler
+identity and keep native execution separate from the JVM and codec workload.
+Use repeated warm batches of 10,000, 100,000 and 1,000,000 operations.
+Record an A/A control before alternating two configurations on the same
+target. Keep checked results, CPU time and batch means with the raw samples.
+Use the Android x86_64 emulator for correctness and syscall coverage.
+Measure latency on each architecture's own baseline.
+
+Next measure frame reuse and first growth beyond the 12 inline slots. Exercise
+JNI signatures through both typed Guest dispatch and the generic libffi
+path, with identical VM local-frame and reference semantics. Add real array,
+direct-buffer, reverse JNI and late TLS cases through the installed SDK.
+Keep allocation and first admission visible as separate measurements.
+Count futex waits and wakes for GNU-created callbacks and owner work
+separately from ordinary same-thread handoffs.
+
+Before changing the switch, audit callee-saved registers and stack alignment,
+the argument and return ABI, FP state, unwind information, and each entry and
+resume target under the tested PAC/BTI or CET feature settings. On ARM64
+exercise x18 and signals inside the switch window. Run the installed SDK
+checks for nested callbacks, pending exceptions, retired reference tokens,
+close/reload and shutdown. The opt-in [native unwind fixture](#native-unwind-validation)
+covers interrupted publication and result cleanup separately from the
+default SDK. Check that outputs agree and use the observed A/A variation to
+judge any claimed latency or CPU gain before adopting a candidate.

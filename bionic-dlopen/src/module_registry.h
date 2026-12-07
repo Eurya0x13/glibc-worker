@@ -29,8 +29,13 @@ uint64_t gw_module_claim_ready_close(void);
 void gw_module_finish_close(uint64_t, int closed);
 int gw_module_is_quarantined(void); /* Atomic snapshot. */
 void gw_module_quarantine(void);
+void gw_module_release_thread(void *);
 
 /* Called by Zig only when a scope returns the final closed borrow. */
 __attribute__((visibility("hidden"))) void gw_loader_scope_drained(void);
+__attribute__((visibility("hidden"))) void gw_loader_register_thread_cleanup(
+    void *);
+__attribute__((visibility("hidden"))) void *gw_loader_alloc_thread_node(
+    size_t alignment, size_t size);
 
 #endif

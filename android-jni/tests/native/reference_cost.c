@@ -154,6 +154,6 @@ int main(int argc, char **argv) {
   fh_drop_locals(&c, 0);
   sweep_ids(&env, 1);
   assert(!weak_refs && !atomic_load(&bridge.live_global) &&
-         !atomic_load(&bridge.live_local) && !atomic_load(&bridge.errors));
+         !atomic_load(&bridge.errors));
   return 0;
 }

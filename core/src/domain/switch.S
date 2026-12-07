@@ -22,27 +22,38 @@ gw_domain_switch_begin:
     fnstcw 80(%rdi)
     mov %rdi, %r8
     mov %rsi, %r9
-    /* Baseline intentionally uses syscalls, not assumed FSGSBASE support. */
+    /* Read the live FS base without depending on FSGSBASE support. */
     mov $158, %eax
     mov $0x1003, %edi
     lea 8(%r8), %rsi
     syscall
     test %rax, %rax
     jnz .Lfatal
+    mov 8(%r9), %rsi
+    cmp 8(%r8), %rsi
+    je .Lrestore_regs
     mov $158, %eax
     mov $0x1002, %edi
-    mov 8(%r9), %rsi
     syscall
     test %rax, %rax
     jnz .Lfatal
+.Lrestore_regs:
     mov 24(%r9), %rbx
     mov 32(%r9), %rbp
     mov 40(%r9), %r12
     mov 48(%r9), %r13
     mov 56(%r9), %r14
     mov 64(%r9), %r15
+    mov 72(%r9), %eax
+    cmp 72(%r8), %eax
+    je .Lskip_mxcsr
     ldmxcsr 72(%r9)
+.Lskip_mxcsr:
+    movzwl 80(%r9), %eax
+    cmpw 80(%r8), %ax
+    je .Lskip_fcw
     fldcw 80(%r9)
+.Lskip_fcw:
     mov 0(%r9), %rsp
     xor %edx, %edx
     jmp *16(%r9)
@@ -77,11 +88,14 @@ gw_domain_switch_begin:
     stp d10, d11, [x0, #144]
     stp d12, d13, [x0, #160]
     stp d14, d15, [x0, #176]
-    mrs x9, fpcr
-    mrs x10, fpsr
-    stp x9, x10, [x0, #192]
-    ldp x9, x10, [x1]
-    msr tpidr_el0, x10
+    mrs x11, fpcr
+    mrs x12, fpsr
+    stp x11, x12, [x0, #192]
+    ldp x9, x13, [x1]
+    cmp x10, x13
+    b.eq .Lskip_tp
+    msr tpidr_el0, x13
+.Lskip_tp:
     mov sp, x9
 .global gw_domain_arm64_stack_moved
 .hidden gw_domain_arm64_stack_moved
@@ -98,8 +112,14 @@ gw_domain_arm64_stack_moved:
     ldp d12, d13, [x1, #160]
     ldp d14, d15, [x1, #176]
     ldp x9, x10, [x1, #192]
+    cmp x9, x11
+    b.eq .Lskip_fpcr
     msr fpcr, x9
+.Lskip_fpcr:
+    cmp x10, x12
+    b.eq .Lskip_fpsr
     msr fpsr, x10
+.Lskip_fpsr:
 .global gw_domain_arm64_platform_loaded
 .hidden gw_domain_arm64_platform_loaded
 gw_domain_arm64_platform_loaded:

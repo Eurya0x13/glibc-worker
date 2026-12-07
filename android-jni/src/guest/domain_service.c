@@ -408,6 +408,13 @@ static void yield_host(void) {
 static void execute_host_command(void) {
 #ifdef GW_DOMAIN_NONLOCAL
   fg_pump();
+#elif GW_DIRECT_HANDOFF
+  struct fb_call *call = current->pending_call;
+  if (!call) {
+    _exit(125);
+  }
+  current->pending_call = NULL;
+  fg_execute_direct(call);
 #else
   struct fb_call *call = current->pending_call;
   if (!call) {
@@ -421,6 +428,15 @@ static void execute_host_command(void) {
 #if GW_DIRECT_HANDOFF
 struct fb_context *gw_domain_direct_context(void) {
   return current ? current->direct_context : NULL;
+}
+
+const struct gw_host_callout_table *gw_domain_direct_callout(
+    struct jni_domain_context **out_ctx) {
+  if (!current || !session || !session->callout) {
+    return NULL;
+  }
+  *out_ctx = current;
+  return session->callout;
 }
 
 int gw_domain_direct_yield(struct fb_rpc *rpc) {
@@ -511,6 +527,10 @@ static void serve(void *argument) {
   gmodule = 0;
 #if GW_DIRECT_HANDOFF
   c->direct_context = w;
+  c->guest_env = &fg_env;
+  c->guest_depth = &gdepth;
+  c->guest_module = &gmodule;
+  c->guest_execute_direct = fg_execute_direct;
 #endif
   w->guest_tid = (int)syscall(SYS_gettid);
   atomic_store_explicit(&c->ready, 1, memory_order_release);

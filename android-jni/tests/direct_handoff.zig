@@ -47,14 +47,12 @@ test "direct crossing leaves mailbox words untouched and restores Host state" {
     frame.response = 101;
     frame.active = 0;
     const arguments = [_]u64{ 1, 8, 16, 7 };
-    var hits: u32 = 0;
     var result: u64 = 0;
 
-    const failure = guest.invoke(&frame, 23, 14, 3, &arguments, arguments.len, &hits, switch_to_host, resume_call, &result);
+    const failure = guest.invoke(&frame, 23, 14, 3, &arguments, arguments.len, switch_to_host, resume_call, &result);
 
     try std.testing.expectEqual(@as(u64, 8), result);
     try std.testing.expectEqual(@as(c_int, 7), failure);
-    try std.testing.expectEqual(@as(u32, 1), hits);
     try std.testing.expectEqual(@as(usize, 2), resumed);
     try std.testing.expectEqual(@as(c_int, 101), frame.request);
     try std.testing.expectEqual(@as(c_int, 101), frame.response);

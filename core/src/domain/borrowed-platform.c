@@ -271,12 +271,17 @@ HIDDEN int gw_borrowed_platform_stack(struct gw_borrowed_host_stack *stack) {
     stack->alternate_high = stack->alternate_low + alternate.ss_size;
   }
   stack->carrier = reserve_carrier();
-  return stack->carrier ? 0 : ENOMEM;
+  if (!stack->carrier) {
+    return ENOMEM;
+  }
+  stack->carrier->stack = *stack;
+  return 0;
 }
 
 HIDDEN void gw_borrowed_platform_release(struct gw_borrowed_host_stack *stack) {
   if (stack->carrier) {
     pthread_mutex_lock(&carrier_lock);
+    stack->carrier->host = NULL;
     stack->carrier->reserved = 0;
     pthread_mutex_unlock(&carrier_lock);
     stack->carrier = NULL;
@@ -287,14 +292,36 @@ HIDDEN void gw_borrowed_platform_swap(
     struct domain *host, struct domain *guest,
     const struct gw_borrowed_host_stack *stack) {
   struct platform_carrier *carrier = stack->carrier;
-  carrier->host = host;
-  carrier->stack = *stack;
+  if (carrier->host != host) {
+    carrier->host = host;
+  }
   atomic_store_explicit(&carrier->tp, (uintptr_t)__builtin_thread_pointer(),
                         memory_order_release);
 
   domain_swap(host, guest);
 
   atomic_store_explicit(&carrier->tp, 0, memory_order_release);
+}
+
+HIDDEN uintptr_t gw_borrowed_platform_enter(
+    struct domain *host, const struct gw_borrowed_host_stack *stack) {
+  struct platform_carrier *carrier = stack->carrier;
+  if (carrier->host != host) {
+    carrier->host = host;
+  }
+  uintptr_t previous = atomic_load_explicit(&carrier->tp, memory_order_relaxed);
+  if (!previous) {
+    atomic_store_explicit(&carrier->tp, (uintptr_t)__builtin_thread_pointer(),
+                          memory_order_release);
+  }
+  return previous;
+}
+
+HIDDEN void gw_borrowed_platform_leave(
+    const struct gw_borrowed_host_stack *stack, uintptr_t previous) {
+  if (!previous) {
+    atomic_store_explicit(&stack->carrier->tp, 0, memory_order_release);
+  }
 }
 
 HIDDEN int gw_borrowed_platform_signal_x18(uintptr_t *saved) {

@@ -366,6 +366,93 @@ void gw_domain_signal_notification(int number, siginfo_t *packet, void *frame) {
 }
 #endif
 
+#if GW_DIRECT_HANDOFF
+#if defined(__ANDROID__) && defined(__aarch64__)
+extern void gw_arm64_callin_command(struct jni_domain_context *,
+                                    void (*)(struct fb_call *),
+                                    struct fb_call *);
+
+int gw_domain_fast_enter(struct jni_domain_context **out_ctx,
+                         uintptr_t *out_platform_tp) {
+  int damaged = signal_router_error();
+  damaged |= gw_domain_borrowed_x18 && gw_borrowed_platform_error();
+  if (__builtin_expect(damaged, 0)) {
+    gw_dlopen_quarantine();
+    return GW_E_QUARANTINED;
+  }
+  struct jni_domain_context *ctx = current;
+  if (__builtin_expect(!ctx || !ctx->guest_env, 0)) {
+    return GW_E_BRIDGE;
+  }
+  if (__builtin_expect(borrowed_begin(GW_BORROWED_READ, 0, ctx->direct_context),
+                       0)) {
+    return GW_E_BUSY;
+  }
+  *out_ctx = ctx;
+  *out_platform_tp =
+      gw_domain_borrowed_x18
+          ? gw_borrowed_platform_enter(&ctx->exchange.host, &borrowed_stack)
+          : 0;
+  return 0;
+}
+
+void gw_domain_fast_leave(uintptr_t platform_tp) {
+  if (gw_domain_borrowed_x18) {
+    gw_borrowed_platform_leave(&borrowed_stack, platform_tp);
+  }
+  gw_borrowed_leave(&borrowed_admission, &borrowed_carrier, GW_BORROWED_READ);
+}
+#endif
+
+int gw_domain_command_direct(struct host_context *host, struct fb_call *call) {
+  int damaged = signal_router_error();
+#if defined(__ANDROID__) && defined(__aarch64__)
+  damaged |= gw_domain_borrowed_x18 && gw_borrowed_platform_error();
+#endif
+  if (damaged) {
+    gw_dlopen_quarantine();
+    call->error = GW_E_QUARANTINED;
+    call->result = (jvalue){0};
+    snprintf(call->diagnostic, sizeof call->diagnostic,
+             "Host signal router quarantined; discard process");
+    return 1;
+  }
+#if defined(__ANDROID__) && defined(__aarch64__)
+  if (gw_domain_borrowed() && current->guest_execute_direct) {
+    uintptr_t prev_tp = gw_domain_borrowed_x18
+                            ? gw_borrowed_platform_enter(
+                                  &current->exchange.host, &borrowed_stack)
+                            : 0;
+    gw_arm64_callin_command(current, current->guest_execute_direct, call);
+    if (gw_domain_borrowed_x18) {
+      gw_borrowed_platform_leave(&borrowed_stack, prev_tp);
+    }
+    return 1;
+  }
+#endif
+  struct exchange *e = &current->exchange;
+  REQUIRE(!current->pending_call && !current->pending_rpc);
+  current->pending_call = call;
+  for (;;) {
+    switch_to_guest(e);
+    REQUIRE(!current->pending_call);
+    struct fb_rpc *rpc = current->pending_rpc;
+    if (!rpc) {
+      break;
+    }
+
+    current->pending_rpc = NULL;
+    if (current->pending_rpc_direct) {
+      current->pending_rpc_direct = 0;
+      fh_service_direct(host, rpc);
+      continue;
+    }
+    fh_service(host, rpc);
+  }
+  return 1;
+}
+#endif
+
 int gw_domain_command(struct host_context *host, struct fb_call *call,
                       int sequence) {
   if (reject_damaged_router(call, sequence)) {
@@ -545,6 +632,11 @@ int domain_owner_start(const char *loader, const char *libraries,
                                 .jni_version = gw_host_jni_version,
                                 .required = required,
                                 .session_address = (uintptr_t)&session};
+#if GW_DIRECT_HANDOFF
+  session.callout = borrowed ? &gw_host_callout_table : NULL;
+#else
+  session.callout = NULL;
+#endif
 
   char pointer[32];
   snprintf(pointer, sizeof pointer, "%lx",
@@ -594,6 +686,7 @@ int gw_domain_context_start(struct host_context *host) {
   c->borrowed_retirement = gw_loader_on_retirement_thread();
   struct exchange *e = &c->exchange;
   e->swap = domain_swap;
+  e->host.saved[28] = (uintptr_t)host;
   e->host_tid = w->host_tid;
   e->host_tls = (uintptr_t)&host_tls;
   e->stack_low = (uintptr_t)stack_alloc(2 * 1024 * 1024);

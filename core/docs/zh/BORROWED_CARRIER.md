@@ -10,6 +10,8 @@ ART、HotSpot、GNU loader 和 Guest JNI 共用游戏 PID。
 
 借用载体保留 bionic 的硬件 TP，并拥有逻辑 GNU 线程描述符和 TLS。
 AArch64 保留 `TPIDR_EL0`，x86_64 保留 `%fs` 基址。
+x86_64 切换时通过 `ARCH_GET_FS` 读取当前基址，目标基址不同时通过
+`ARCH_SET_FS` 更新。
 借用前先准备 Guest 模组，在所属线程存活时回收载体。调用、回调和信号投递
 全部静止后才可释放可执行映像。保留原生 GNU owner 线程执行装载，以及
 依赖 GNU 固定偏移 TLS 或写入 x18 的已审阅代码。JNI 句柄遵循桥的所有权契约。

@@ -52,8 +52,8 @@ public final class Runner extends Instrumentation {
     int pid = Process.myPid();
     int tid = Process.myTid();
     String[] assets = context.getAssets().list("");
-    if (Arrays.asList(assets).contains("snappy.jar")
-        || Arrays.asList(assets).contains("zstd.jar")) {
+    if (Arrays.asList(assets).contains("snappy.jar") || Arrays.asList(assets).contains("zstd.jar")
+        || Arrays.asList(assets).contains("boundary-cost")) {
       context.startActivity(
           new Intent(context, Foreground.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
       if (!visible.await(5, TimeUnit.SECONDS)) {

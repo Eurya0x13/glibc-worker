@@ -94,6 +94,7 @@ cmd = [
     "-Wall",
     "-Wextra",
     "-Werror",
+    "-DGW_TEST_LOCAL_REF_COUNTS",
     "-fsanitize=address,undefined",
     "-fno-omit-frame-pointer",
     "-ffunction-sections",

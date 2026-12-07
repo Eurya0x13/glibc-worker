@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 public final class Payload {
   private static native long hostTp();
-  private static native int hostTid();
+  public static native int hostTid();
   private static native int reportDescriptor();
   private static native int unloaded();
   static native boolean mappedImage(String name);
@@ -27,6 +27,8 @@ public final class Payload {
   static native void pointerAuditFree(long handle, java.nio.ByteBuffer buffer);
   static native boolean retiredGuestHandle(long handle);
   static native int snappySignal(boolean start);
+  public static native void boundaryUsage(long[] result);
+  public static native boolean boundaryMetrics(String side, String operation, boolean begin);
   private static native int retireCarrier();
   private static final int EBUSY = 16;
   private static int initialized;
@@ -301,6 +303,66 @@ public final class Payload {
     carrier.join();
     if (failure[0] != null) {
       throw failure[0];
+    }
+  }
+
+  private static WeakReference<ClassLoader> measureBoundary(
+      URL jar, String image, String side, String method) throws Exception {
+    try (URLClassLoader loader =
+             new URLClassLoader(new URL[] {jar}, Payload.class.getClassLoader())) {
+      Class<?> cost = loader.loadClass("probe.borrowed.BoundaryCost");
+      cost.getMethod(method, String.class, String.class).invoke(null, image, side);
+      return new WeakReference<>(loader);
+    }
+  }
+
+  public static void runBoundaryCost(String jar, String image) throws Throwable {
+    runBoundaryOnCarrier(jar, image, "measure");
+  }
+
+  public static void runBoundaryParallel(String jar, String image) throws Throwable {
+    runBoundaryOnCarrier(jar, image, "measureParallel");
+  }
+
+  public static void runBoundarySwitch(String jar, String image) throws Throwable {
+    runBoundaryOnCarrier(jar, image, "measureSwitch");
+  }
+
+  public static void runBoundaryStages(String jar, String image) throws Throwable {
+    runBoundaryOnCarrier(jar, image, "measureStages");
+  }
+
+  private static void runBoundaryOnCarrier(String jar, String image, String method)
+      throws Throwable {
+    Throwable[] failure = {null};
+    Thread carrier = new Thread(() -> {
+      try {
+        runBoundary(jar, image, method);
+      } catch (Throwable error) {
+        failure[0] = error;
+      }
+    }, "boundary-benchmark");
+    carrier.start();
+    carrier.join();
+    if (failure[0] != null) {
+      throw failure[0];
+    }
+  }
+
+  private static void runBoundary(String jar, String image, String method) throws Exception {
+    URL url = Paths.get(jar).toUri().toURL();
+    String nativeDir = Paths.get(image).getParent().toString();
+    measureBoundary(url, nativeDir + "/libboundary_bionic.so", "bionic", method);
+    WeakReference<ClassLoader> guest =
+        measureBoundary(url, nativeDir + "/libboundary_guest.so", "guest", method);
+    retireWhenIdle();
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+    while (guest.get() != null || mappedImage("libboundary_guest.so")) {
+      if (System.nanoTime() >= deadline) {
+        throw new AssertionError("Boundary benchmark Guest image remained mapped");
+      }
+      System.gc();
+      Thread.sleep(20);
     }
   }
 

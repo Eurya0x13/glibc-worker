@@ -106,6 +106,7 @@ flags = [
     "-Werror",
     "-fstack-protector-strong",
     "-DGW_DOMAIN_TEST_SIGNALS",
+    "-DGW_TEST_JNI_COVERAGE",
     "-DGW_DOMAIN_JNI",
     "-DGW_DOMAIN_CHAIN",
     "-DGW_DOMAIN_SIGNALS",

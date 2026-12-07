@@ -23,6 +23,11 @@
 #ifdef GW_POINTER_AUDIT
 #include "pointer_audit.h"
 #endif
+#ifdef GW_TEST_BOUNDARY_COST
+#include <inttypes.h>
+#include <sys/resource.h>
+#include <time.h>
+#endif
 
 struct trial {
   JavaVM *art;
@@ -32,6 +37,80 @@ struct trial {
 };
 
 static int report = -1;
+
+#ifdef GW_TEST_BOUNDARY_COST
+static void JNICALL boundary_usage(JNIEnv *env, jclass cls, jlongArray result) {
+  (void)cls;
+  struct timespec cpu;
+  struct rusage usage;
+  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu) ||
+      getrusage(RUSAGE_THREAD, &usage)) {
+    jclass failure = (*env)->FindClass(env, "java/lang/IllegalStateException");
+    if (failure) {
+      (*env)->ThrowNew(env, failure, "Native thread counters unavailable");
+    }
+    return;
+  }
+
+  jlong values[] = {(jlong)cpu.tv_sec * 1000000000 + cpu.tv_nsec,
+                    usage.ru_nvcsw, usage.ru_nivcsw};
+  (*env)->SetLongArrayRegion(env, result, 0, 3, values);
+}
+
+static jboolean JNICALL boundary_metrics(JNIEnv *env, jclass cls, jstring side,
+                                         jstring operation, jboolean begin) {
+  (void)cls;
+  int (*snapshot)(struct gw_rpc_breakdown *, size_t) =
+      dlsym(RTLD_DEFAULT, "gw_rpc_breakdown_snapshot");
+  if (!snapshot) {
+    return JNI_FALSE;
+  }
+
+  static struct gw_rpc_breakdown before, after;
+  if (begin) {
+    return snapshot(&before, sizeof before) == 0;
+  }
+  if (snapshot(&after, sizeof after)) {
+    return JNI_FALSE;
+  }
+
+  const char *label = (*env)->GetStringUTFChars(env, side, NULL);
+  if (!label) {
+    return JNI_FALSE;
+  }
+  const char *name = (*env)->GetStringUTFChars(env, operation, NULL);
+  if (name) {
+    for (unsigned domain = 0; domain < 2; domain++) {
+      const struct gw_rpc_stage_cost *a = domain ? before.guest : before.host;
+      const struct gw_rpc_stage_cost *b = domain ? after.guest : after.host;
+      for (unsigned i = 0; i < GW_RPC_STAGE_COUNT; i++) {
+        if (b[i].calls > a[i].calls) {
+          printf("BOUNDARY_STAGE,%s,%s,%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                 ",%" PRIu64 "\n",
+                 label, name, domain, i, b[i].calls - a[i].calls,
+                 b[i].samples - a[i].samples, b[i].wall_ns - a[i].wall_ns,
+                 b[i].cpu_ns - a[i].cpu_ns);
+        }
+      }
+    }
+    for (unsigned i = 0; i < GW_RPC_API_SLOTS; i++) {
+      if (after.api[i].existing_hits > before.api[i].existing_hits) {
+        printf("BOUNDARY_API,%s,%s,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64
+               ",%" PRIu64 "\n",
+               label, name, i,
+               after.api[i].existing_hits - before.api[i].existing_hits,
+               after.api[i].executed_calls - before.api[i].executed_calls,
+               after.api[i].samples - before.api[i].samples,
+               after.api[i].cpu_ns - before.api[i].cpu_ns);
+      }
+    }
+    fflush(stdout);
+    (*env)->ReleaseStringUTFChars(env, operation, name);
+  }
+  (*env)->ReleaseStringUTFChars(env, side, label);
+  return name != NULL;
+}
+#endif
 
 static jlong JNICALL host_tp(JNIEnv *env, jclass cls) {
   (void)env;
@@ -164,6 +243,11 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
       {"retiredGuestHandle", "(J)Z", retired_guest_handle},
       {"bufferAddress", "(Ljava/nio/ByteBuffer;)J", buffer_address},
       {"pointerAuditEnabled", "()Z", pointer_audit_enabled},
+#ifdef GW_TEST_BOUNDARY_COST
+      {"boundaryUsage", "([J)V", boundary_usage},
+      {"boundaryMetrics", "(Ljava/lang/String;Ljava/lang/String;Z)Z",
+       boundary_metrics},
+#endif
 #ifdef GW_POINTER_AUDIT
       {"pointerAuditAlloc", "(I)J", gw_audit_alloc},
       {"pointerAuditBuffer", "(J)Ljava/nio/ByteBuffer;", gw_audit_buffer},
@@ -184,6 +268,14 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
       (*env)->GetStaticMethodID(env, cls,
 #ifdef GW_TEST_ZSTD_JNI_AUDIT
                                 "runZstdAudit",
+#elif defined(GW_TEST_BOUNDARY_PARALLEL)
+                                "runBoundaryParallel",
+#elif defined(GW_TEST_BOUNDARY_SWITCH)
+                                "runBoundarySwitch",
+#elif defined(GW_TEST_BOUNDARY_STAGES)
+                                "runBoundaryStages",
+#elif defined(GW_TEST_BOUNDARY_COST)
+                                "runBoundaryCost",
 #else
                                 "run",
 #endif

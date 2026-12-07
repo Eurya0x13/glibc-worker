@@ -24,7 +24,21 @@ struct handle {
 static struct gw_slot_store *handles;
 static pthread_mutex_t handles_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t field_epoch;
+static _Atomic uint64_t ref_epoch;
+static _Atomic uint64_t method_epoch;
 static uint64_t id_revision; /* Protected by handles_lock. */
+
+static inline size_t token_cache_index(jobject token, size_t slots) {
+  uintptr_t bits = (uintptr_t)token;
+  return (size_t)((bits ^ (bits >> 32) ^ (bits >> 16)) & (slots - 1));
+}
+
+static inline void bump_epoch(_Atomic uint64_t *target) {
+  uint64_t epoch = atomic_load_explicit(target, memory_order_relaxed);
+  if (epoch != UINT64_MAX) {
+    atomic_store_explicit(target, epoch + 1, memory_order_release);
+  }
+}
 
 static struct handle *get_handle(jobject token) {
   return gw_slot_get(handles, (uint64_t)(uintptr_t)token);
@@ -57,7 +71,9 @@ static void adjust_count(int kind, int delta) {
   }
 
   if (kind == H_LOCAL) {
+#ifdef GW_TEST_LOCAL_REF_COUNTS
     atomic_fetch_add(&gw_host_bridge->live_local, delta);
+#endif
   } else if (kind == H_GLOBAL) {
     atomic_fetch_add(&gw_host_bridge->live_global, delta);
   } else if (kind == H_WEAK) {
@@ -82,9 +98,11 @@ int fh_add_entry_refs(struct host_context *c, struct entry_local_frame *frame,
     return 0;
   }
 
+#ifdef GW_TEST_LOCAL_REF_COUNTS
   if (count) {
     adjust_count(H_LOCAL, count);
   }
+#endif
   return 1;
 }
 
@@ -95,9 +113,11 @@ static jobject add_frame_local(struct host_context *c, jobject value) {
   }
 
   jobject token = gw_entry_refs_add(frame, c->local_depth, value);
+#ifdef GW_TEST_LOCAL_REF_COUNTS
   if (token) {
     adjust_count(H_LOCAL, 1);
   }
+#endif
   return token;
 }
 #endif
@@ -341,6 +361,7 @@ void sweep_ids(JNIEnv *env, int all) {
   pthread_mutex_lock(&handles_lock);
 
   int fields_invalidated = 0;
+  int methods_invalidated = 0;
   size_t position = 0;
   uint64_t token;
   while ((token = gw_slot_index_at(handles, position))) {
@@ -348,12 +369,11 @@ void sweep_ids(JNIEnv *env, int all) {
     if (h && h->kind >= H_METHOD &&
         (all || (*env)->IsSameObject(env, h->clazz, NULL))) {
       if (h->kind == H_FIELD && !fields_invalidated) {
-        uint64_t epoch =
-            atomic_load_explicit(&field_epoch, memory_order_relaxed);
-        if (epoch != UINT64_MAX) {
-          atomic_store_explicit(&field_epoch, epoch + 1, memory_order_release);
-        }
+        bump_epoch(&field_epoch);
         fields_invalidated = 1;
+      } else if (h->kind == H_METHOD && !methods_invalidated) {
+        bump_epoch(&method_epoch);
+        methods_invalidated = 1;
       }
       (*env)->DeleteWeakGlobalRef(env, h->clazz);
       free(h->parameters);
@@ -382,16 +402,6 @@ jclass fh_declaring_class(struct host_context *c, jobject member) {
   return cls;
 }
 
-/* Called with handles_lock held. A local belongs to one context; global and
-   weak tokens can be used by any context. */
-static jobject resolve_ref_locked(struct host_context *c, jobject token) {
-  struct handle *h = get_handle(token);
-  if (!h || h->kind > H_WEAK || (h->kind == H_LOCAL && h->owner != c->id)) {
-    return NULL;
-  }
-  return h->value;
-}
-
 static void invalid_reference(struct host_context *c) {
   handle_error(c, FB_FAILURE_STATE, "Stale or foreign JNI reference token");
 }
@@ -413,8 +423,32 @@ jobject fh_ref(struct host_context *c, jobject token) {
   }
 #endif
 
+  struct ref_cache_entry *entry = NULL;
+  if (c) {
+    uint64_t epoch = atomic_load_explicit(&ref_epoch, memory_order_acquire);
+    if (epoch != UINT64_MAX && epoch != c->ref_cache_epoch) {
+      memset(c->ref_cache, 0, sizeof c->ref_cache);
+      c->ref_cache_epoch = epoch;
+    }
+    if (epoch != UINT64_MAX) {
+      entry = &c->ref_cache[token_cache_index(token, GW_REF_CACHE_SLOTS)];
+      if (entry->value && entry->token == token) {
+        return entry->value;
+      }
+    }
+  }
+
   pthread_mutex_lock(&handles_lock);
-  jobject value = resolve_ref_locked(c, token);
+  struct handle *h = get_handle(token);
+  jobject value = NULL;
+  if (h && h->kind <= H_WEAK && (h->kind != H_LOCAL || h->owner == c->id)) {
+    value = h->value;
+    if (entry && h->kind != H_LOCAL &&
+        c->ref_cache_epoch ==
+            atomic_load_explicit(&ref_epoch, memory_order_relaxed)) {
+      *entry = (struct ref_cache_entry){token, value};
+    }
+  }
   pthread_mutex_unlock(&handles_lock);
 
   if (!value) {
@@ -426,10 +460,11 @@ jobject fh_ref(struct host_context *c, jobject token) {
 /* Token -> interned method/field pointer, requiring the exact kind; a
    mismatched or stale token yields NULL plus an error count. */
 void *fh_id(struct host_context *c, jobject t, int kind) {
-  struct field_cache_entry *entry = NULL;
+  struct field_cache_entry *field_entry = NULL;
+  struct method_cache_entry *method_entry = NULL;
   if (c && kind == H_FIELD) {
     uint64_t epoch = atomic_load_explicit(&field_epoch, memory_order_acquire);
-    size_t index = (uintptr_t)t % GW_FIELD_CACHE_SLOTS;
+    size_t index = token_cache_index(t, GW_FIELD_CACHE_SLOTS);
 
     /* Only the calling carrier owns this cache. Never retain pointers into
        the slot store or weak references across a class sweep. */
@@ -438,9 +473,22 @@ void *fh_id(struct host_context *c, jobject t, int kind) {
       c->field_cache_epoch = epoch;
     }
     if (epoch != UINT64_MAX) {
-      entry = &c->field_cache[index];
-      if (entry->value && entry->token == t) {
-        return entry->value;
+      field_entry = &c->field_cache[index];
+      if (field_entry->value && field_entry->token == t) {
+        return field_entry->value;
+      }
+    }
+  } else if (c && kind == H_METHOD) {
+    uint64_t epoch = atomic_load_explicit(&method_epoch, memory_order_acquire);
+    size_t index = token_cache_index(t, GW_METHOD_CACHE_SLOTS);
+    if (epoch != UINT64_MAX && epoch != c->method_cache_epoch) {
+      memset(c->method_cache, 0, sizeof c->method_cache);
+      c->method_cache_epoch = epoch;
+    }
+    if (epoch != UINT64_MAX) {
+      method_entry = &c->method_cache[index];
+      if (method_entry->value && method_entry->token == t) {
+        return method_entry->value;
       }
     }
   }
@@ -448,10 +496,25 @@ void *fh_id(struct host_context *c, jobject t, int kind) {
   pthread_mutex_lock(&handles_lock);
   struct handle *h = get_handle(t);
   void *v = h && h->kind == kind ? h->value : NULL;
-  if (entry && v &&
+  if (field_entry && v &&
       c->field_cache_epoch ==
           atomic_load_explicit(&field_epoch, memory_order_relaxed)) {
-    *entry = (struct field_cache_entry){t, v};
+    *field_entry = (struct field_cache_entry){t, v};
+  } else if (method_entry && v &&
+             c->method_cache_epoch ==
+                 atomic_load_explicit(&method_epoch, memory_order_relaxed)) {
+    int count = h->parameters ? h->parameters->count : -1;
+    method_entry->token = t;
+    method_entry->value = (jmethodID)v;
+    if (count >= 0 && count <= GW_METHOD_CACHE_MAX_ARGS) {
+      method_entry->count = count;
+      if (count > 0) {
+        memcpy(method_entry->types, h->parameters->types, (size_t)count);
+      }
+    } else {
+      method_entry->count =
+          -2; /* Valid methodID, parameter list too wide/invalid. */
+    }
   }
   pthread_mutex_unlock(&handles_lock);
 
@@ -464,6 +527,9 @@ void *fh_id(struct host_context *c, jobject t, int kind) {
 /* Erasing swaps the last owner index into the removed position; no linked
    list traversal or allocation is needed to retire a local. */
 static void retire_handle(struct handle *h, uint64_t token) {
+  if (h->kind == H_GLOBAL || h->kind == H_WEAK) {
+    bump_epoch(&ref_epoch);
+  }
   adjust_count(h->kind, -1);
   gw_slot_erase(handles, token);
 }
@@ -474,12 +540,14 @@ void fh_drop_token(jobject token) {
   }
 #if GW_ENTRY_LOCAL_REFERENCES
   if (gw_entry_ref_tagged(token)) {
-    if (gw_entry_refs_remove(carrier_frame(gw_host_current), token)) {
-      adjust_count(H_LOCAL, -1);
-    } else {
+    if (!gw_entry_refs_remove(carrier_frame(gw_host_current), token)) {
       handle_error(NULL, FB_FAILURE_STATE,
                    "Stale or invalid JNI reference release");
+      return;
     }
+#ifdef GW_TEST_LOCAL_REF_COUNTS
+    adjust_count(H_LOCAL, -1);
+#endif
     return;
   }
 #endif
@@ -502,9 +570,11 @@ void fh_drop_locals(struct host_context *c, int level) {
   if (carrier_frame(c)) {
     unsigned retired;
     int needs_table = gw_entry_refs_retire(&c->entry_ref, level, &retired);
+#ifdef GW_TEST_LOCAL_REF_COUNTS
     if (retired && gw_host_bridge) {
       atomic_fetch_sub(&gw_host_bridge->live_local, retired);
     }
+#endif
     if (!needs_table) {
       return;
     }
@@ -560,35 +630,74 @@ jobject fh_add_reflected_method(struct host_context *c, jmethodID value,
    tokens and are resolved after the arguments are copied. Returns 0 when the
    handle is not a method, its descriptor cannot be marshalled, or required args
    are absent. */
-int fh_decode(struct host_context *c, jobject id, jobject raw, char variant,
-              jvalue *out) {
+static jmethodID decode_method_impl(struct host_context *c, jobject id,
+                                    jobject raw, char variant, jvalue *out) {
   char types[FB_ARGS];
-  pthread_mutex_lock(&handles_lock);
-  struct handle *h = get_handle(id);
-  int n = h && h->kind == H_METHOD && h->parameters ? h->parameters->count : -1;
-  if (n > 0) {
-    /* A class sweep may release the ID as soon as the lock is dropped. */
-    memcpy(types, h->parameters->types, n);
-  }
-  pthread_mutex_unlock(&handles_lock);
+  jmethodID mid = NULL;
+  int n = -1;
+  struct method_cache_entry *method_entry = NULL;
 
-  if (n < 0) {
+  if (c) {
+    uint64_t epoch = atomic_load_explicit(&method_epoch, memory_order_acquire);
+    if (epoch != UINT64_MAX && epoch != c->method_cache_epoch) {
+      memset(c->method_cache, 0, sizeof c->method_cache);
+      c->method_cache_epoch = epoch;
+    }
+    if (epoch != UINT64_MAX) {
+      method_entry =
+          &c->method_cache[token_cache_index(id, GW_METHOD_CACHE_SLOTS)];
+      if (method_entry->value && method_entry->token == id &&
+          method_entry->count >= 0) {
+        mid = method_entry->value;
+        n = method_entry->count;
+        if (n > 0) {
+          memcpy(types, method_entry->types, (size_t)n);
+        }
+      }
+    }
+  }
+
+  if (!mid) {
+    pthread_mutex_lock(&handles_lock);
+    struct handle *h = get_handle(id);
+    if (h && h->kind == H_METHOD && h->parameters) {
+      mid = (jmethodID)h->value;
+      n = h->parameters->count;
+      if (n > 0) {
+        /* A class sweep may release the ID as soon as the lock is dropped. */
+        memcpy(types, h->parameters->types, (size_t)n);
+      }
+      if (method_entry && n >= 0 && n <= GW_METHOD_CACHE_MAX_ARGS &&
+          c->method_cache_epoch ==
+              atomic_load_explicit(&method_epoch, memory_order_relaxed)) {
+        method_entry->token = id;
+        method_entry->value = mid;
+        method_entry->count = n;
+        if (n > 0) {
+          memcpy(method_entry->types, types, (size_t)n);
+        }
+      }
+    }
+    pthread_mutex_unlock(&handles_lock);
+  }
+
+  if (n < 0 || !mid) {
     handle_error(c, FB_FAILURE_ARGUMENT, "Invalid method token or descriptor");
-    return 0;
+    return NULL;
   }
 
   if (variant == 'A') {
     if (n && !raw) {
       handle_error(c, FB_FAILURE_ARGUMENT, "Missing JNI argument array");
-      return 0;
+      return NULL;
     }
     if (n) {
-      memcpy(out, raw, n * sizeof *out);
+      memcpy(out, raw, (size_t)n * sizeof *out);
     }
   } else {
     if (!raw) {
       handle_error(c, FB_FAILURE_ARGUMENT, "Missing JNI varargs");
-      return 0;
+      return NULL;
     }
     va_list va;
     va_copy(va, *(va_list *)raw);
@@ -640,23 +749,17 @@ int fh_decode(struct host_context *c, jobject id, jobject raw, char variant,
         gw_entry_refs_resolve_args(carrier_frame(c), out + first, types + first,
                                    n - first, shared, &invalid);
     if (count) {
-      pthread_mutex_lock(&handles_lock);
       for (int i = 0; i < count; i++) {
         jvalue *arg = &out[first + shared[i]];
-        arg->l = resolve_ref_locked(c, arg->l);
-        invalid += !arg->l;
+        arg->l = fh_ref(c, arg->l);
       }
-      pthread_mutex_unlock(&handles_lock);
     }
 #else
-    pthread_mutex_lock(&handles_lock);
     for (int i = first; i < n; i++) {
       if (types[i] == 'L' && out[i].l) {
-        out[i].l = resolve_ref_locked(c, out[i].l);
-        invalid += !out[i].l;
+        out[i].l = fh_ref(c, out[i].l);
       }
     }
-    pthread_mutex_unlock(&handles_lock);
 #endif
 
     /* Throwing may reenter the VM. Report failures after any shared access. */
@@ -664,5 +767,15 @@ int fh_decode(struct host_context *c, jobject id, jobject raw, char variant,
       invalid_reference(c);
     }
   }
-  return !c->marshal_error;
+  return c->marshal_error ? NULL : mid;
+}
+
+int fh_decode(struct host_context *c, jobject id, jobject raw, char variant,
+              jvalue *out) {
+  return decode_method_impl(c, id, raw, variant, out) != NULL;
+}
+
+jmethodID fh_decode_method(struct host_context *c, jobject id, jobject raw,
+                           char variant, jvalue *out) {
+  return decode_method_impl(c, id, raw, variant, out);
 }

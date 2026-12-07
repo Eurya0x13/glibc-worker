@@ -59,6 +59,7 @@ def build(args, executable):
             "-Werror",
             "-UNDEBUG",
             "-pthread",
+            *(["-DGW_RPC_PROFILE=1"] if args.profile_events else []),
             *("-I" + str(path) for path in includes),
             *map(str, sources),
             "-o",
@@ -117,6 +118,8 @@ def main():
     parser.add_argument("--batches", type=int, default=40)
     parser.add_argument("--iterations", type=int, default=10000)
     parser.add_argument("--mode", default="all")
+    parser.add_argument("--timeout", type=int, default=120)
+    parser.add_argument("--profile-events", action="store_true")
     parser.add_argument(
         "--out", type=Path, default=PROJECT / "build/domain-cost"
     )
@@ -144,13 +147,13 @@ def main():
             result = subprocess.check_output(
                 [*adb, "shell", shlex.join([*affinity, remote, *test_args])],
                 text=True,
-                timeout=120,
+                timeout=args.timeout,
             )
         finally:
             subprocess.run([*adb, "shell", "rm", "-f", remote], check=True)
     else:
         result = subprocess.check_output(
-            [*affinity, executable, *test_args], text=True, timeout=120
+            [*affinity, executable, *test_args], text=True, timeout=args.timeout
         )
 
     rows = list(csv.DictReader(io.StringIO(result)))

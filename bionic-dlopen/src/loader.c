@@ -8,6 +8,7 @@
 #include "module_registry.h"
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -45,6 +46,34 @@ void gw_loader_scope_drained(void) {
   pthread_mutex_lock(&lock);
   pthread_cond_broadcast(&quiescent);
   pthread_mutex_unlock(&lock);
+}
+
+static pthread_key_t scope_thread_key;
+static pthread_once_t scope_key_once = PTHREAD_ONCE_INIT;
+
+static void scope_thread_cleanup(void *node) {
+  gw_module_release_thread(node);
+}
+
+static void init_scope_thread_key(void) {
+  pthread_key_create(&scope_thread_key, scope_thread_cleanup);
+}
+
+void gw_loader_register_thread_cleanup(void *node) {
+  pthread_once(&scope_key_once, init_scope_thread_key);
+  pthread_setspecific(scope_thread_key, node);
+}
+
+void *gw_loader_alloc_thread_node(size_t alignment, size_t size) {
+  void *ptr = NULL;
+  if (alignment < sizeof(void *)) {
+    alignment = sizeof(void *);
+  }
+  if (posix_memalign(&ptr, alignment, size) != 0) {
+    return NULL;
+  }
+  memset(ptr, 0, size);
+  return ptr;
 }
 
 static int quarantine_error(struct gw_loader_error *error) {

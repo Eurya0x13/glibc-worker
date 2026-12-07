@@ -22,7 +22,7 @@ from artifact import JAR_SHA, NATIVES, ZSTD_1_5_7_4_SHA, stage_codecs
 from jre import BAMBOO_JRES, DEFAULT_JRE, profile_for
 
 
-def compile_java(java, tools, android, workspace, helpers):
+def compile_java(java, tools, android, workspace, helpers, boundary_cost):
     launcher = workspace / "launcher"
     methods = workspace / "methods"
     art = workspace / "art"
@@ -43,9 +43,12 @@ def compile_java(java, tools, android, workspace, helpers):
         java / "javac",
         "--release",
         "8",
+        "-cp",
+        launcher,
         "-d",
         methods,
         HERE / "NativeMethods.java",
+        *([HERE / "BoundaryCost.java"] if boundary_cost else []),
     )
     for name, classes in [("launcher", launcher), ("methods", methods)]:
         run(java / "jar", "cf", workspace / (name + ".jar"), "-C", classes, ".")
@@ -154,6 +157,28 @@ def stage_native(args, workspace, lib, target, profile, ndk):
         parent,
     )
     images.extend([dtor, parent])
+    if args.boundary_cost:
+        for cc, compile_flags, name in (
+            (target["guest_cc"], flags, "libboundary_guest.so"),
+            (compiler, [], "libboundary_bionic.so"),
+        ):
+            run(
+                cc,
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-fPIC",
+                *compile_flags,
+                "-I" + str(workspace),
+                "-shared",
+                "-Wl,-z,now,-z,defs",
+                "-pthread",
+                HERE / "boundary-cost.c",
+                "-o",
+                lib / name,
+            )
+        images.append(lib / "libboundary_guest.so")
     snappy = args.snappy or (
         args.codecs / "snappy.jar" if args.codecs else None
     )
@@ -231,9 +256,16 @@ def stage_native(args, workspace, lib, target, profile, ndk):
             else []
         ),
         *(["-DGW_TEST_ZSTD_JNI_AUDIT"] if args.zstd_debug_elf else []),
+        *(["-DGW_TEST_BOUNDARY_COST"] if args.boundary_cost else []),
+        *(
+            ["-DGW_TEST_BOUNDARY_" + args.boundary_cost.upper()]
+            if args.boundary_cost and args.boundary_cost != "serial"
+            else []
+        ),
         *(
             ["-DGW_TEST_BORROWED_X18"]
-            if (snappy or zstd) and args.abi == "arm64-v8a"
+            if (snappy or zstd or args.boundary_cost)
+            and args.abi == "arm64-v8a"
             else []
         ),
         *(
@@ -258,6 +290,13 @@ def main():
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--jre", type=Path, required=True)
     parser.add_argument(
+        "--boundary-cost",
+        nargs="?",
+        const="serial",
+        choices=("serial", "parallel", "switch", "stages"),
+        help="measure the current SDK against a Bionic build of the same fixture",
+    )
+    parser.add_argument(
         "--snappy", type=Path, help="pinned original Snappy JAR"
     )
     parser.add_argument("--zstd", type=Path, help="pinned original Zstd JAR")
@@ -278,6 +317,10 @@ def main():
     )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.boundary_cost and args.zstd_debug_elf:
+        parser.error(
+            "--boundary-cost and --zstd-debug-elf select different test runs"
+        )
     args.out.mkdir(exist_ok=True, parents=True)
 
     java = Path(os.environ["JAVA_HOME"]) / "bin"
@@ -320,7 +363,7 @@ def main():
         lib = work / "lib"
         lib.mkdir()
         helpers = args.sdk / "glibc-bridge-helpers.jar"
-        compile_java(java, tools, android, work, helpers)
+        compile_java(java, tools, android, work, helpers, args.boundary_cost)
         stage_native(args, work, lib, target, profile, ndk)
         assets = {
             name: work / name
@@ -329,6 +372,10 @@ def main():
         assets["helpers.jar"] = helpers
         assets["glibc-libs.tsv"] = args.sdk / "glibc-libs.tsv"
         assets["private-jvm/libjvm.so"] = args.jre / profile["libjvm"]["path"]
+        if args.boundary_cost:
+            marker = work / "boundary-cost"
+            marker.write_text("1\n")
+            assets[marker.name] = marker
         if args.codecs:
             assets.update(
                 (name, args.codecs / name)

@@ -82,7 +82,7 @@ printf '%s\n' "${abi_flags[@]}" >"$out/generated/abi-flags.txt"
 cmake_args=(-DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake"
   -DANDROID_ABI="$GW_ABI" -DANDROID_PLATFORM=android-29
   -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH
-  -DCMAKE_C_FLAGS="-O1 -g ${abi_flags[*]}" -DBUILD_TESTING=OFF
+  -DCMAKE_C_FLAGS="${GW_HOST_OPT:--O3} -g ${abi_flags[*]}" -DBUILD_TESTING=OFF
   "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--no-undefined")
 
 build_project() {

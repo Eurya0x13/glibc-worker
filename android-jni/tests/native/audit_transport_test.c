@@ -170,6 +170,16 @@ int gw_loader_on_retirement_thread(void) {
   return 0;
 }
 
+int gw_domain_host_active(void) {
+  return 0;
+}
+
+int gw_domain_command_direct(struct host_context *c, struct fb_call *call) {
+  (void)c;
+  (void)call;
+  abort();
+}
+
 int gw_domain_command(struct host_context *c, struct fb_call *call, int seq) {
   (void)c;
   (void)call;

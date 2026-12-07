@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GlibcWorkerAndroidJni VERSION 0.1 LANGUAGES C)
+project(GlibcWorkerAndroidJni VERSION 0.1 LANGUAGES C ASM)
 find_package(Threads REQUIRED)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_compile_options(-Wall -Wextra -Werror)
@@ -73,7 +73,9 @@ install(FILES third_party/zig/LICENSE
         DESTINATION share/licenses/glibc-worker/android-jni RENAME zig-LICENSE.txt)
 add_library(android_jni_objects OBJECT src/host/domain_runtime.c
   src/host/runtime_bridge.c src/host/full_host.c src/host/jni_callback.c src/host/references.c
-  src/host/bindings.c src/host/failure.c src/host/slot_allocator.c src/host/loader_transport.c src/host/command.c src/host/binding_table.c src/host/loader_backend.c src/host/image_policy.c)
+  src/host/bindings.c src/host/fast_callin_arm64.S src/host/direct_callout.S src/host/failure.c src/host/slot_allocator.c
+  src/host/loader_transport.c src/host/command.c src/host/binding_table.c src/host/loader_backend.c
+  src/host/image_policy.c)
 add_dependencies(android_jni_objects jni_tables)
 target_compile_definitions(android_jni_objects PRIVATE GW_DOMAIN_JNI)
 option(GW_NATIVE_UNWIND_INTEGRATION "Enable incomplete native nonlocal recovery validation" OFF)

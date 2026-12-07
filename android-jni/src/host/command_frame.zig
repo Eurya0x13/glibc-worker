@@ -43,7 +43,7 @@ const Reply = extern struct {
     failure: c_int,
 };
 
-fn push(call: *Call, depth: *c_int, input: *const Input) callconv(.c) c_int {
+fn fill(call: *Call, depth: *c_int, input: *const Input) void {
     depth.* += 1;
     call.module = input.module;
     call.function = input.function;
@@ -72,9 +72,16 @@ fn push(call: *Call, depth: *c_int, input: *const Input) callconv(.c) c_int {
     } else {
         @memset(arguments, 0);
     }
+}
 
+fn push(call: *Call, depth: *c_int, input: *const Input) callconv(.c) c_int {
+    fill(call, depth, input);
     // Mailbox sequences are equality tokens. Zero is an ordinary request.
     return @atomicLoad(c_int, &call.request, .seq_cst) +% 1;
+}
+
+fn pushDirect(call: *Call, depth: *c_int, input: *const Input) callconv(.c) void {
+    fill(call, depth, input);
 }
 
 fn pop(call: *const Call, depth: *c_int, index: c_int, diagnostic: *[diagnostic_capacity]u8) callconv(.c) Reply {
@@ -101,5 +108,6 @@ comptime {
         @offsetOf(Call, "result") != 2864 or @offsetOf(Call, "operation") != 2872)
         @compileError("JNI command frame layout does not match C");
     @export(&push, .{ .name = "gw_host_command_push", .visibility = .hidden });
+    @export(&pushDirect, .{ .name = "gw_host_command_push_direct", .visibility = .hidden });
     @export(&pop, .{ .name = "gw_host_command_pop", .visibility = .hidden });
 }

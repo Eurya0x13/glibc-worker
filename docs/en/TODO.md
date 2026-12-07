@@ -57,154 +57,107 @@ and verifiable output. Change only the bridge and retain artifact identities
 and paired samples. Cover exceptions, reentry, thread exit, concurrent
 unload, and cleanup failures. Order the work by correctness dependencies.
 
-## 1. Loading and retirement
+## Builds, artifacts, and adapters
 
-- [x] **1. Unify failed-load rollback.** Separate internal initialization
-  access from external execution admission. Stop new execution and check
-  outstanding borrows before revoking registrations and closing the ELF.
-- [x] **2. Unify close status.** Let `JNI_OnUnload` revoke its own
-  registrations. Propagate errors from VM unbinding, Zig trampoline
-  retirement, and ELF close. Retain resources and quarantine when safe
-  reclamation cannot be established.
-- [x] **3. Cover concurrent close and stop.** Include probes and observers
-  in the lifetime of in-flight operations. Check observer locking so
-  callers can safely release configuration context after stop returns.
-- [x] **4. Separate registration ownership from code provenance.** Record
-  the actual ELF provider's generation and lifetime guarantee. Define
-  which providers live through `DT_NEEDED` and which are managed
-  separately.
-- [x] **5. Narrow load and unload coordination.** Separate module
-  retirement, owner management, and TLS publication. Allow retirement
-  to make progress, avoid FIFO head-of-line blocking, and reduce repeated
-  enumeration and refresh across carriers. Verify that old DTVs remain
-  safe to access before narrowing reclamation.
-
-## 2. JNI handoff
-
-- [x] **6. Shorten ordinary same-carrier reverse JNI.** Distinguish
-  direct handoff, cross-thread notification, and recoverable calls.
-  Reuse the validated context and frame at the current depth. Eliminate
-  verified redundant publication and lookup. Start with field reads
-  and writes and array borrow and release from the original Zstd
-  workload, calling the real `JNIEnv` table.
-- [x] **7. Consolidate forward JNI lifetime handling.** Document the
-  owners and release conditions for trampolines, images, carriers, and
-  VM local references. Common signatures can use prebound entries.
-  Preserve JNI local frames, exceptions, and possible native reentry
-  when simplifying the ordinary return path.
-- [x] **8. Shrink shared reference and ID lock regions.** Keep
-  carrier-local tokens and the warm field-ID cache. Move reflection,
-  declaring-class lookup, and parameter metadata work to paths that
-  need it. Unify explicit and automatic unregister transactions to
-  reduce VM calls under lock and scans of historical capacity.
-- [x] **9. Make the Guest pthread contract explicit.** Document the
-  Host helper's thread identity, callback semantics, and wait costs
-  separately. Identify the ELF executor from its origin and route
-  GNU owner operations consistently.
-- [x] **10. Unify signature and protocol capacity handling.** Separate
-  symbol names from method descriptors and reuse parsed plans. Address
-  the current limits of 32 arguments, a 256-byte descriptor field, and
-  64 methods per registration. Report capacity boundaries explicitly
-  and cover valid VM signatures and nested calls.
-
-## 3. Core and runtime capabilities
-
-- [x] **11. Validate the protocol before accessing variable layouts.**
-  Use a stable startup record to check Host/Guest artifact identities,
-  capacity, and ABI. Report readiness and failure through one channel.
-- [x] **12. Separate production from fixture capabilities.** Remove
-  conformance symbol hooks from production loading and fixture state
-  from the shared layout. Document and test actual artifacts for the
-  borrowed SDK, optional recovery, and fixtures separately.
-- [x] **13. Unify GNU owner and context construction.** Put process-wide
-  owner state, startup acknowledgement, and per-architecture context
-  layout in core. Give JNI explicit entry points and remove manual
-  register-array indices across layers.
-- [x] **14. Complete TLS ownership.**
-  - [x] Validate carrier leases, hardware TP, and the exclusive transaction
-    that makes refresh safe.
-  - [x] Define which DSO pins and retires C++ `thread_local` destructors,
-    or reject images outside that capability on admission. Distinguish
-    ELF attestation from ABI, dependency, and TLS review.
-- [x] **15. Unify fault ownership.** Make real routing follow the
-  Host/Guest fault contract for `SIGTRAP`, `SIGSYS`, and switch
-  windows. Give Host integration ownership of signal registration,
-  x18 protection, and invalidation.
-- [x] **16. Repair the diagnostic path.** Verify diagnostic initialization
-  during borrowed-carrier admission. Identify instrumented and release
-  artifacts separately and exercise the applicable SDK.
-
-## Zig ownership and performance work
-
-Use profiling on the original workload to identify a material bottleneck
-before selecting another path for Zig. Measure the isolated cost and verify
-equivalent outputs. Use typed ownership, slices, error sets, and scoped
-cleanup where they express the contract. Preserve the public ABI,
-error semantics, and Host/Guest runtime boundaries.
-
-- **Core.**
-  - [x] Move GNU carrier admission and TLS snapshot ownership to Zig.
-  - [x] Validate and plan the pinned ELF interpreter's load segments in Zig.
-  - [x] Move interpreter mapping rollback and initial stack construction to Zig.
-  - [x] Move pending signals, recipient indexes, action selection, quiescence
-    state, descriptor leases, and epoll registration ownership to Zig.
-  - [x] Move Guest poll/select buffer planning and readiness projection to Zig.
-  - [x] Move Host native continuation records and transfer state to Zig.
-- **bionic-dlopen.**
-  - [x] Move ELF routing to a bounded Zig parser.
-  - [x] Consolidate module generations, scopes, and borrow counts in the
-    Zig registry.
-  - [x] Move JNI registration owner and provider scopes and deferred
-    retirement scheduling to Zig.
-  - [x] Migrate Guest image identity and dependency lookup bookkeeping.
-  - [x] Move backend lifecycle, in-flight operation admission, and last
-    committed handle tracking to Zig.
-- **android-jni.**
-  - [x] Move primitive array leases and their JNI adapters to Zig.
-  - [x] Move Host command-frame preparation and retirement to Zig.
-  - [x] Move carrier-local JNI references to Zig and avoid shared-table locks
-    for their allocation, lookup, and cleanup.
-  - [x] Move provisional load and ordered unload transactions to Zig.
-  - [x] Move the Guest JNI call plan cache and borrowed-carrier admission to
-    Zig.
-  - [x] Move Guest continuation ownership to Zig and validate the native
-    recovery path on Linux, ARM64 Android, and x86_64 Android.
-  - [x] Move Host lifecycle, stable slot publication, and shutdown ordering
-    to Zig.
-- **jvm-jni.**
-  - [x] Move reviewed profile and loader-family data to Zig.
-  - [x] Move installation, residency, and hook restoration to Zig.
-  - [x] Move per-call loading, lookup and retirement behind the VM ABI.
-Validate replaced entry points on Linux and both Android SDK targets.
-Run device regressions for changed platform paths and remove superseded C
-implementations after verification.
-
-## 4. Builds, artifacts, and adapters
-
-- [ ] **17. Unify build identity and publication.** Record Host and Guest
+- [ ] **Unify build identity and publication.** Record Host and Guest
   compiler options, provider capabilities, and matching identifiers
   per ABI and execution mode. Stage the full ELF, JAR, alias, and
   manifest set before publishing it as one artifact. Verify compiler
   gains with equivalent artifacts.
-- [ ] **18. Exercise the shipped Android SDK.** Distinguish evidence
+- [ ] **Exercise the shipped Android SDK.** Distinguish evidence
   from Linux/QEMU, Android emulators, and ARM64 devices. Extend ARM64
   release-artifact validation for borrowed calls, x18 and signals,
   unload, and reload.
-- [ ] **19. Align ELF routing, runtime libraries, and JVM adapters.**
+- [ ] **Align ELF routing, runtime libraries, and JVM adapters.**
   Unify SONAME rules, aliases, and the default runtime inventory.
   Define the routing choice for indirect GNU dependencies. Launchers
   maintain private JVM adapters and provide the bridge with explicit
   load ownership and actual method descriptors.
+
+## Source-level HotSpot JNI integration
+
+- [ ] Establish a versioned integration with BambooJDK 21 on Android ARM64.
+  Keep class-loader and path ownership in HotSpot. Select the Guest module's
+  JNI representation before `JNI_OnLoad`, and expose a Guest `JavaVM` and
+  per-thread `JNIEnv` that forward to the real VM on the same carrier. Use
+  HotSpot's references and IDs throughout initialization, calls, and unload.
+- [ ] Bind Guest targets with the actual VM method descriptor. Resolve code
+  ownership and choose the ABI entry once for symbol lookup and
+  `RegisterNatives`. Add a typed entry for common scalar and reference
+  signatures that preserves the VM's register arguments and bypasses Host
+  libffi and generic argument packing. Preserve native frames, exceptions,
+  safepoints, and interpreter and JIT entry semantics.
+- [ ] Add typed reverse entries for field access and critical array borrows
+  and releases. Restore the Host stack and `x18`, then call the current real
+  JNI table with the VM's original handles. Keep per-activation state for
+  nested Java and Guest calls, and define attachment for GNU-created threads.
+  Keep the same handle representation on the slower JNI paths.
+- [ ] Revoke VM bindings and drain calls, callbacks, and native image users
+  before `JNI_OnUnload` and `dlclose`. Roll back provisional registrations
+  on failed load. Retain resources and quarantine if retirement cannot be
+  proved safe. Allow explicit process-resident bindings to pin code providers
+  and omit per-call image lifetime counters while retaining TLS coordination.
+- [ ] Validate with unmodified SQLite and Zstd on ARM64. Cover default JAR
+  extraction and loading, registration, nested reentry, GC, pending
+  exceptions, array release modes, failed-load rollback, and unload/reload.
+  Measure forward entry, reverse JNI, and image lifetime overhead separately.
 
 ## Other work
 
 - [ ] Verify hardware `SIGFPE` on an ARM64 device with writable
   `FPCR.IOE`. [Conditional acceptance](../../core/docs/en/BORROWED_CARRIER.md#arm64-hardware-sigfpe)
 
-### Paused investigation
+### Guest and Host allocator audit
 
-- [ ] Diagnose the Scudo abort during Distant Horizons shutdown on ARM64.
-  Trace allocation, access, and release of native buffers shared across JNI,
-  including Zstd direct buffers and raw addresses. Locate the first invalid
-  access or release and verify that each candidate can save and return to
-  the title screen.
+Two ARM64 crashes on the `Reference Handler` thread reached `Unsafe_FreeMemory0`
+and bionic/Scudo. The matching JRE bytecode points to an internal Cleaner callback,
+with `DirectByteBuffer$Deallocator.run()` the leading candidate. Its constructor
+records a JVM-allocated base address. `NewDirectByteBuffer` creates a view with no
+Cleaner. The crash logs omit the Java callback frame and the allocation history.
+The allocating domain and any connection to the BambooJDK changes remain open.
+
+- [ ] Verify pointer ownership from `malloc`, `calloc`, `realloc`, or aligned
+  allocation through each JNI handoff to the actual release function. Start
+  with Guest allocations reaching Host APIs that take ownership, then check
+  Host buffers borrowed by Guest. Check loaded allocator symbol providers,
+  base versus interior addresses, and callbacks used by buffer deallocators.
+- [ ] Check Zstd's `byte[]` JNI path separately from JVM direct buffers
+  released by Cleaner. For arrays, verify pointer identity, capacity, release
+  mode, and cleanup across nesting and exit. For direct buffers, distinguish
+  `NewDirectByteBuffer` views from JVM-owned allocations and trace explicit
+  deallocators. Use the allocation record before interpreting the chunk-header
+  address reported by Scudo. The `0x10010` spacing matches an upstream Android
+  size class, and `0x02` can be Scudo's internal header tag.
+- [ ] Compare Host and Guest field offsets, widths, alignment, and calling
+  conventions using their actual toolchains. Cover `fb_call`, `fb_rpc`,
+  `jvalue`, `JNINativeMethod`, pointer and length conversions, and the
+  `va_list` path. Check raw pointer bits, `errno` and TLS isolation, and
+  signal or callback restoration. Use the recorded allocator and allocation
+  generation to establish ownership.
+
+### Deferred Zstd and JNI diagnostics
+
+- [ ] **Step 1. Reproduce the uninstrumented baseline.** Use the isolated
+  QA instance, original Distant Horizons JAR and GNU Zstd DSO. Verify the
+  APK, JRE, bridge, mod and world hashes. Restore the same clean world for
+  multiple runs of the fixed workload through save and return to title.
+  Record actions, times, PID and fresh crash logs for each run. The existing
+  run loaded Zstd and saved successfully, with deviations from the fixed
+  workload. Record the outcomes of reproduction attempts individually.
+- [ ] **Step 2. Validate early allocator tracking.** Use the draft in the
+  isolated QA workspace. Validate the bootstrap allocation lifecycle,
+  concurrency and loss reporting in unit tests. Verify bionic/Scudo and GNU
+  glibc instrumentation separately from startup and before the first Zstd JNI
+  call. Record allocator, operation, raw base pointer, size, allocation
+  generation, thread and stack. Record the old pointer and result for
+  `realloc`. Retain both original tags when grouping candidate addresses
+  and report incomplete capture separately. The draft has been compiled
+  for Linux Host glibc. Android instrumentation still needs validation.
+- [ ] **Step 3. Correlate the Cleaner callback and allocation on December 8,
+  2026.** Use the isolated QA package, original GNU Zstd DSO and the same
+  restored world snapshot. In a single `:game` process, record the Cleaner
+  callback class and Java stack, the raw pointer at `Unsafe_FreeMemory0` and
+  bionic `free`, and allocation events from both Host and Guest. Match the raw
+  pointer to its allocation base and generation, and check for `realloc` or an
+  earlier release. Establish the pointer's allocator before choosing a JVM change.
+  Leave ownership unresolved if the crash is absent or the records are incomplete.

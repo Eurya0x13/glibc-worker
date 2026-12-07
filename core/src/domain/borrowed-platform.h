@@ -21,5 +21,9 @@ int gw_borrowed_platform_signal_x18(uintptr_t *);
  * Host callbacks may reenter after the previous switch returns. */
 void gw_borrowed_platform_swap(struct domain *host, struct domain *guest,
                                const struct gw_borrowed_host_stack *);
+uintptr_t gw_borrowed_platform_enter(struct domain *host,
+                                     const struct gw_borrowed_host_stack *);
+void gw_borrowed_platform_leave(const struct gw_borrowed_host_stack *,
+                                uintptr_t previous);
 
 #endif

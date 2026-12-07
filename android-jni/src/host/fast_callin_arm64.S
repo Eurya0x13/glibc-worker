@@ -1,0 +1,192 @@
+/* Direct register-passthrough forward call-in for Android ARM64 borrowed
+ * carriers. Eliminates Host libffi closure marshalling, 2880-byte fb_call
+ * framing, and coroutine domain_swap on the common register-argument path. */
+#if defined(__ANDROID__) && defined(__aarch64__)
+.text
+
+.balign 16
+.global gw_arm64_fast_stubs
+.hidden gw_arm64_fast_stubs
+.type gw_arm64_fast_stubs, %function
+gw_arm64_fast_stubs:
+.equ fast_stub_idx, 0
+.rept 2048
+    hint #34
+    mov w17, #fast_stub_idx
+    b gw_arm64_fast_callin_idx
+    nop
+.equ fast_stub_idx, fast_stub_idx + 1
+.endr
+.size gw_arm64_fast_stubs, .-gw_arm64_fast_stubs
+
+.balign 16
+.global gw_arm64_fast_callin
+.hidden gw_arm64_fast_callin
+.type gw_arm64_fast_callin, %function
+gw_arm64_fast_callin_idx:
+    adrp x16, gw_arm64_fast_bindings
+    add x16, x16, :lo12:gw_arm64_fast_bindings
+    ldr x17, [x16, w17, uxtw #3]
+gw_arm64_fast_callin:
+    .cfi_startproc
+    sub sp, sp, #768
+    .cfi_def_cfa_offset 768
+    stp x29, x30, [sp, #0]
+    .cfi_offset x29, -768
+    .cfi_offset x30, -760
+    stp x19, x20, [sp, #16]
+    .cfi_offset x19, -752
+    .cfi_offset x20, -744
+    mov x29, sp
+    mov x19, x17
+
+    /* Save incoming JNI argument registers (x0..x7, d0..d7). */
+    stp x0, x1, [sp, #32]
+    stp x2, x3, [sp, #48]
+    stp x4, x5, [sp, #64]
+    stp x6, x7, [sp, #80]
+    stp d0, d1, [sp, #96]
+    stp d2, d3, [sp, #112]
+    stp d4, d5, [sp, #128]
+    stp d6, d7, [sp, #144]
+
+    /* void *gw_fast_callin_enter(b, env, xregs, &state) */
+    mov x0, x19
+    ldr x1, [sp, #32]
+    add x2, sp, #32
+    add x3, sp, #160
+    bl gw_fast_callin_enter
+    cbz x0, .Lfast_abort
+
+    mov x16, x0
+    ldr x20, [sp, #176]             /* state.domain_ctx */
+
+    /* Publish Host stack, x18 and FP control for signals and callouts. */
+    mov x9, sp
+    str x9, [x20, #0]               /* ctx->exchange.host.sp */
+    str x18, [x20, #120]            /* ctx->exchange.host.saved[12] */
+    mrs x10, fpcr
+    mrs x11, fpsr
+    stp x10, x11, [x20, #192]       /* ctx->exchange.host.saved[21..22] */
+
+    /* Load Guest JNIEnv* into x0 and encoded/passthrough args into x1..x7, d0..d7. */
+    ldr x0, [sp, #160]              /* state.guest_env */
+    ldr x1, [sp, #40]
+    ldp x2, x3, [sp, #48]
+    ldp x4, x5, [sp, #64]
+    ldp x6, x7, [sp, #80]
+    ldp d0, d1, [sp, #96]
+    ldp d2, d3, [sp, #112]
+    ldp d4, d5, [sp, #128]
+    ldp d6, d7, [sp, #144]
+    ldr x9, [sp, #168]              /* state.guest_sp (16-byte aligned) */
+
+    mov sp, x9
+    blr x16
+
+    /* Restore Host x18 BEFORE moving sp back onto the Host stack. */
+    ldr x18, [x20, #120]
+    ldp x10, x11, [x20, #192]
+    mrs x12, fpcr
+    cmp x10, x12
+    b.eq .Lfast_skip_fpcr
+    msr fpcr, x10
+.Lfast_skip_fpcr:
+    mrs x13, fpsr
+    cmp x11, x13
+    b.eq .Lfast_skip_fpsr
+    msr fpsr, x11
+.Lfast_skip_fpsr:
+    ldr x9, [x20, #0]
+    mov sp, x9
+
+    /* Preserve integer/pointer return (x0) and FP return (d0) across leave. */
+    str x0, [sp, #32]
+    str d0, [sp, #96]
+    mov x0, x19
+    add x1, sp, #160
+    ldr x2, [sp, #32]
+    bl gw_fast_callin_leave
+
+    ldr d0, [sp, #96]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp, #0]
+    add sp, sp, #768
+    .cfi_def_cfa_offset 0
+    ret
+
+.Lfast_abort:
+    mov x0, xzr
+    fmov d0, xzr
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp, #0]
+    add sp, sp, #768
+    .cfi_def_cfa_offset 0
+    ret
+    .cfi_endproc
+.size gw_arm64_fast_callin, .-gw_arm64_fast_callin
+
+/* Direct stack-switch command invocation for borrowed carriers (non-register
+ * native calls, FB_LOAD, FB_UNLOAD, FB_LOOKUP). Avoids coroutine PC conflicts
+ * when mixed with gw_arm64_fast_callin and gw_guest_callout.
+ *
+ * void gw_arm64_callin_command(ctx, guest_execute_direct, call) */
+.global gw_arm64_callin_command
+.hidden gw_arm64_callin_command
+.type gw_arm64_callin_command, %function
+gw_arm64_callin_command:
+    .cfi_startproc
+    sub sp, sp, #64
+    .cfi_def_cfa_offset 64
+    stp x29, x30, [sp, #0]
+    stp x19, x20, [sp, #16]
+    mov x29, sp
+    mov x19, x0                     /* ctx */
+
+    ldr x9, [x19, #0]               /* prev_host_sp */
+    ldr x10, [x19, #256]            /* prev_guest_sp */
+    stp x9, x10, [sp, #32]
+
+    mov x11, sp
+    str x11, [x19, #0]              /* ctx->exchange.host.sp */
+    str x18, [x19, #120]            /* ctx->exchange.host.saved[12] */
+    mrs x12, fpcr
+    mrs x13, fpsr
+    stp x12, x13, [x19, #192]
+
+    sub x10, x10, #16
+    and x10, x10, #-16
+    mov x16, x1
+    mov x0, x2
+    mov sp, x10
+    blr x16
+
+    ldr x18, [x19, #120]
+    ldp x12, x13, [x19, #192]
+    mrs x14, fpcr
+    cmp x12, x14
+    b.eq .Lcmd_skip_fpcr
+    msr fpcr, x12
+.Lcmd_skip_fpcr:
+    mrs x15, fpsr
+    cmp x13, x15
+    b.eq .Lcmd_skip_fpsr
+    msr fpsr, x13
+.Lcmd_skip_fpsr:
+    ldr x11, [x19, #0]
+    mov sp, x11
+
+    ldp x9, x10, [sp, #32]
+    str x9, [x19, #0]
+    str x10, [x19, #256]
+
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp, #0]
+    add sp, sp, #64
+    .cfi_def_cfa_offset 0
+    ret
+    .cfi_endproc
+.size gw_arm64_callin_command, .-gw_arm64_callin_command
+
+#endif
+.section .note.GNU-stack,"",%progbits

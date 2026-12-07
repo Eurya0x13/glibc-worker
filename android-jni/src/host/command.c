@@ -6,6 +6,7 @@
 #include "typed_native.h"
 #ifdef GW_DOMAIN_JNI
 #include "domain_runtime.h"
+#include "direct_handoff.h"
 #endif
 #ifdef GW_DOMAIN_NONLOCAL
 #include "nonlocal.h"
@@ -115,6 +116,30 @@ static jvalue run_command(struct host_context *c, int op, uintptr_t fn,
                                          .function = fn,
                                          .shape = shape,
                                          .operation = op};
+#if GW_DIRECT_HANDOFF
+  extern int gw_domain_command_direct(struct host_context *, struct fb_call *);
+  if (gw_domain_host_active()) {
+    gw_host_command_push_direct(r, &c->depth, &input);
+    gw_domain_command_direct(c, r);
+  } else {
+    const int seq = gw_host_command_push(r, &c->depth, &input);
+    atomic_store_explicit(&r->request, seq, memory_order_release);
+    struct fb_event *event = &w->host_event;
+    fb_event_notify(&w->guest_event);
+    while (atomic_load_explicit(&r->response, memory_order_acquire) != seq) {
+      uint32_t observed = fb_event_sample(event);
+      full_host_poll();
+      if (atomic_load_explicit(&r->response, memory_order_acquire) == seq) {
+        break;
+      }
+#if GW_RPC_READY_POLL
+      fb_event_wait_active_response(event, observed, &r->response, seq);
+#else
+      fb_event_wait_active(event, observed);
+#endif
+    }
+  }
+#else
   const int seq = gw_host_command_push(r, &c->depth, &input);
 #if GW_RPC_PROFILE
   unsigned handoff_depth = (unsigned)index;
@@ -188,6 +213,7 @@ static jvalue run_command(struct host_context *c, int op, uintptr_t fn,
                                                  .guest_tid = w->guest_tid,
                                                  .request = (unsigned)seq});
   }
+#endif
 #endif
 
   GW_RPC_SCOPE(finish, GW_RPC_HOST_COMMAND_FINISH, -1);

@@ -1,6 +1,47 @@
 //! Host-side admission for borrowed carriers. A reader belongs to one carrier
 //! until its outermost native call leaves. C owns pthread waits and TLS.
-const busy = @intFromEnum(@import("std").os.linux.E.BUSY);
+const std = @import("std");
+const linux = std.os.linux;
+const busy = @intFromEnum(linux.E.BUSY);
+
+const membarrier_cmd_query: usize = 0;
+const membarrier_cmd_private_expedited: usize = 1 << 3;
+const membarrier_cmd_register_private_expedited: usize = 1 << 4;
+
+const MembarrierState = enum(u8) { unknown = 0, unsupported = 1, ready = 2 };
+var membarrier_state: std.atomic.Value(u8) = .init(@intFromEnum(MembarrierState.unknown));
+
+inline fn compilerBarrier() void {
+    asm volatile ("" ::: .{ .memory = true });
+}
+
+fn initMembarrier() bool {
+    const query = linux.syscall2(.membarrier, membarrier_cmd_query, 0);
+    if (@as(isize, @bitCast(query)) >= 0 and (query & membarrier_cmd_private_expedited) != 0) {
+        const reg = linux.syscall2(.membarrier, membarrier_cmd_register_private_expedited, 0);
+        if (@as(isize, @bitCast(reg)) == 0) {
+            membarrier_state.store(@intFromEnum(MembarrierState.ready), .release);
+            return true;
+        }
+    }
+    membarrier_state.store(@intFromEnum(MembarrierState.unsupported), .release);
+    return false;
+}
+
+pub inline fn membarrierReady() bool {
+    const state: MembarrierState = @enumFromInt(membarrier_state.load(.monotonic));
+    if (state == .ready) return true;
+    if (state == .unsupported) return false;
+    return initMembarrier();
+}
+
+pub fn expeditedBarrier() void {
+    if (membarrierReady()) {
+        _ = linux.syscall2(.membarrier, membarrier_cmd_private_expedited, 0);
+    } else {
+        _ = membarrier_state.fetchOr(0, .seq_cst);
+    }
+}
 
 const Context = opaque {};
 
@@ -53,6 +94,7 @@ const Admission = extern struct {
         const node = self.reader(context);
         if (@atomicLoad(c_int, &node.registered, .monotonic) != 0) return;
 
+        _ = membarrierReady();
         node.next = self.carriers;
         self.carriers = context;
         @atomicStore(c_int, &node.registered, 1, .release);
@@ -62,7 +104,7 @@ const Admission = extern struct {
         var next = self.carriers;
         while (next) |context| {
             const node = self.reader(context);
-            if (context != owner and @atomicLoad(c_int, &node.active, .seq_cst) != 0)
+            if (context != owner and @atomicLoad(c_int, &node.active, .acquire) != 0)
                 return true;
             next = node.next;
         }
@@ -70,6 +112,18 @@ const Admission = extern struct {
     }
 
     fn unpublish(self: *Admission, node: *Reader) void {
+        if (membarrierReady()) {
+            compilerBarrier();
+            @atomicStore(c_int, &node.active, 0, .monotonic);
+            compilerBarrier();
+            if (@atomicLoad(c_uint, &self.waiters, .monotonic) != 0) {
+                @atomicStore(c_int, &node.active, 0, .seq_cst);
+                self.locks.lock();
+                self.locks.broadcast();
+                self.locks.unlock();
+            }
+            return;
+        }
         @atomicStore(c_int, &node.active, 0, .seq_cst);
         if (@atomicLoad(c_uint, &self.waiters, .seq_cst) != 0) {
             self.locks.lock();
@@ -79,7 +133,18 @@ const Admission = extern struct {
     }
 
     fn publish(self: *Admission, node: *Reader) bool {
-        if (@atomicLoad(c_int, &node.registered, .acquire) == 0) return false;
+        if (@atomicLoad(c_int, &node.registered, .monotonic) == 0) return false;
+        if (membarrierReady()) {
+            const epoch = @atomicLoad(u64, &self.epoch, .monotonic);
+            if (epoch & 1 != 0) return false;
+
+            @atomicStore(c_int, &node.active, 1, .monotonic);
+            compilerBarrier();
+            if (@atomicLoad(u64, &self.epoch, .monotonic) == epoch) return true;
+            self.unpublish(node);
+            return false;
+        }
+
         const epoch = @atomicLoad(u64, &self.epoch, .seq_cst);
         if (epoch & 1 != 0) return false;
 
@@ -98,6 +163,7 @@ const Admission = extern struct {
     fn beginWrite(self: *Admission, owner: ?*Context) bool {
         if (self.writer != 0) return false;
         self.changeEpoch();
+        expeditedBarrier();
         if (self.otherReaders(owner)) {
             // A refused or queued writer must reopen reader admission
             // before sleeping or returning to its caller.
@@ -149,6 +215,7 @@ fn enterLocked(admission: *Admission, carrier: *Carrier, mode: Mode, attempt: At
         // Register before probing so a final reader sees the waiter or its
         // departure is visible to the probe.
         _ = @atomicRmw(c_uint, &admission.waiters, .Add, 1, .seq_cst);
+        expeditedBarrier();
     }
     const entered = switch (mode) {
         .write => admission.beginWrite(carrier.reader),

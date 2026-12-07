@@ -19,6 +19,7 @@ subprocess.run(
         "-Wall",
         "-Wextra",
         "-Werror",
+        "-DGW_TEST_JNI_COVERAGE",
         "-fsanitize=address,undefined",
         "-pthread",
         "-Wl,--wrap=mmap",

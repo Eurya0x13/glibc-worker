@@ -29,6 +29,11 @@ _Static_assert(FB_DEPTH == GW_HANDOFF_DEPTH,
 #define FB_INLINE_ARGS 32
 #define FB_SYMBOL_CAPACITY 256
 #define FB_APIS 235
+#if GW_RPC_PROFILE || defined(GW_TEST_JNI_COVERAGE)
+#define FB_TRACK_JNI_HITS 1
+#else
+#define FB_TRACK_JNI_HITS 0
+#endif
 #include "module_id.h"
 
 /* POD only, shared by two separately linked libffi/libc implementations. */
@@ -79,7 +84,8 @@ struct fb_context {
   /* Host admission records remain linked across context slot reuse. */
   _Atomic int borrowed_active, borrowed_registered;
   struct fb_context *borrowed_next;
-  /* Cumulative per-slot diagnostics, including across carrier reuse. */
+  /* Cumulative per-slot diagnostics, including across carrier reuse. Keep
+     the slots in the shared layout when hit tracking is disabled. */
   _Atomic unsigned hits[FB_APIS];
 };
 
@@ -91,7 +97,10 @@ struct full_bridge {
   _Atomic int context_capacity;
   _Atomic unsigned unbound_hits[FB_APIS];
   _Atomic int loads, unloads;
-  _Atomic int max_depth, live_global, live_weak, live_local, live_closures;
+  _Atomic int max_depth, live_global, live_weak;
+  /* Counted only in tests. Keep the slot in the Host/Guest layout. */
+  _Atomic int live_local;
+  _Atomic int live_closures;
   _Atomic int active_modules, peak_modules, failed_loads, id_cache_weak;
   _Atomic int image_opens, image_closes;
 };
@@ -117,11 +126,18 @@ static inline struct fb_context *fb_context_at(struct full_bridge *b, int i) {
 
 static inline void fb_record_hit(struct full_bridge *bridge,
                                  struct fb_context *context, unsigned api) {
+#if FB_TRACK_JNI_HITS
   _Atomic unsigned *counter =
       context ? &context->hits[api] : &bridge->unbound_hits[api];
   atomic_fetch_add_explicit(counter, 1, memory_order_relaxed);
+#else
+  (void)bridge;
+  (void)context;
+  (void)api;
+#endif
 }
 
+#if FB_TRACK_JNI_HITS
 static inline unsigned fb_total_hits(struct full_bridge *bridge, unsigned api) {
   unsigned total =
       atomic_load_explicit(&bridge->unbound_hits[api], memory_order_relaxed);
@@ -132,6 +148,7 @@ static inline unsigned fb_total_hits(struct full_bridge *bridge, unsigned api) {
   }
   return total;
 }
+#endif
 
 static inline int fb_frame_capacity(struct fb_context *c) {
   int count = atomic_load_explicit(&c->frame_capacity, memory_order_acquire);

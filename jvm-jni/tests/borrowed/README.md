@@ -65,3 +65,26 @@ its test package. Set `GW_BORROWED_TEST_TIMEOUT` to allow more than the default
 The [fixed-offset TLS test](../../../core/tests/native-catalog/README.md)
 uses the matching SDK's GNU loader and libc to exercise initial-exec TLS
 in a DSO and local-exec TLS in the GNU owner executable.
+
+Add `--boundary-cost` to `build.py` to measure the public SDK with the same
+JNI fixture compiled for Guest GNU and direct Bionic. The two builds run in
+the same embedded HotSpot under separate class loaders. Measurement runs on
+a Java thread created after runtime startup. The fixture verifies that the
+Java caller and native function share the same Linux thread. It checks every
+result for scalar, mixed, reference, array, direct buffer, TLS and nested
+callback calls. A native thread also attaches and calls back into Java.
+Use `GW_BORROWED_TEST_TIMEOUT` to allow the larger benchmark batches.
+Use `--boundary-cost parallel` to alternate one and four carriers on the same
+four-level reentry workload. The runner records aggregate caller CPU time
+across the participating carriers.
+Use `--boundary-cost switch` for scalar entry, reverse JNI, a 4 KiB array
+copy and four-level reentry. Use `--boundary-cost stages` for local-frame
+and primitive field access controls. The field methods call HotSpot through
+its JNI table and verify the resulting Java values.
+
+The normal SDK run records batch wall time, caller CPU time and scheduler
+switches. A diagnostic SDK with stage counters bound to the adopted carrier
+also records sampled bridge stages and per-API dispatch counts. Counter
+snapshots place warmup in its own window so first-use symbol lookup is visible.
+Keep each SDK's measurements with its own results. The APK uses the fixture's
+foreground activity during measurement so the OS can keep its process runnable.

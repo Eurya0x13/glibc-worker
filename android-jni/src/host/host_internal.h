@@ -26,20 +26,40 @@ int full_host_shutdown(void);
 /* Internal Host-only state. Never included by the GNU Guest. */
 enum { H_LOCAL = 1, H_GLOBAL, H_WEAK, H_METHOD, H_FIELD };
 
-#define GW_FIELD_CACHE_SLOTS 8
+#define GW_FIELD_CACHE_SLOTS 32
+#define GW_REF_CACHE_SLOTS 32
+#define GW_METHOD_CACHE_SLOTS 32
+#define GW_METHOD_CACHE_MAX_ARGS 16
 
 struct field_cache_entry {
   jobject token;
   jfieldID value;
 };
 
+struct ref_cache_entry {
+  jobject token;
+  jobject value;
+};
+
+struct method_cache_entry {
+  jobject token;
+  jmethodID value;
+  int count;
+  char types[GW_METHOD_CACHE_MAX_ARGS];
+};
+
 struct host_context {
   JNIEnv *env;
   int id, depth, local_depth, critical, command_error, marshal_error, emergency;
+  int entry_local_depth, entry_vm_frame_pushed;
   uint64_t module, unloading_module;
   int unload_unbind_failed;
   uint64_t field_cache_epoch;
+  uint64_t ref_cache_epoch;
+  uint64_t method_cache_epoch;
   struct field_cache_entry field_cache[GW_FIELD_CACHE_SLOTS];
+  struct ref_cache_entry ref_cache[GW_REF_CACHE_SLOTS];
+  struct method_cache_entry method_cache[GW_METHOD_CACHE_SLOTS];
 #if GW_ENTRY_LOCAL_REFERENCES
   struct entry_local_frame *entry_ref;
 #endif
@@ -59,6 +79,11 @@ struct binding {
   uint32_t native_shape;
 #if GW_ENTRY_LOCAL_REFERENCES
   int entry_local;
+#if defined(__aarch64__)
+  uint8_t fast_ref_mask;
+  uint8_t fast_callin;
+  uint16_t fast_slot;
+#endif
 #endif
 #if defined(__ANDROID__) && defined(__aarch64__)
   /* Entry and exit write this counter on every call. Keep those writes off
@@ -99,6 +124,8 @@ jclass fh_declaring_class(struct host_context *, jobject);
 jobject fh_add_reflected_method(struct host_context *, jmethodID, jobject,
                                 jclass);
 int fh_decode(struct host_context *, jobject, jobject, char, jvalue *);
+jmethodID fh_decode_method(struct host_context *, jobject, jobject, char,
+                           jvalue *);
 void fh_service(struct host_context *, struct fb_rpc *);
 void fh_service_direct(struct host_context *, struct fb_rpc *);
 struct host_context *fh_context(JNIEnv *, struct gw_loader_error *);

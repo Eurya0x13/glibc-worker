@@ -1,0 +1,276 @@
+package probe.borrowed;
+
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.IntToLongFunction;
+
+public final class BoundaryCost {
+  private static native int threadId();
+  private static native int scalar(int value);
+  private static native int scalarLong(long value);
+  private static native double fraction(double value);
+  private static native long mixed(
+      int value, long number, float weight, double offset, long address, Object reference);
+  private static native boolean reference(Object value);
+  private static native int array(byte[] buffer, int size);
+  private static native long address(ByteBuffer buffer);
+  private static native int tls(int value);
+  private static native int version();
+  private static native int localFrame(int value);
+  private native int reenter(int depth);
+  private native long readField();
+  private native void writeField(long value);
+  private native boolean initialize();
+  private native boolean startWorker();
+  private native long[] finishWorker();
+
+  private volatile boolean workerDone;
+  private long fieldValue;
+
+  private int callback(int depth) {
+    if (depth < 0) {
+      throw new IllegalArgumentException("negative callback depth");
+    }
+    return depth == 0 ? 1 : reenter(depth);
+  }
+
+  private int workerCallback(int sequence) {
+    if (sequence == 999) {
+      workerDone = true;
+    }
+    return sequence + 1;
+  }
+
+  private static volatile long checkedResult;
+
+  private static void verifyThread(String side) {
+    int host = Payload.hostTid();
+    int guest = threadId();
+    if (host != guest) {
+      throw new AssertionError(side + " changed thread, host=" + host + ", native=" + guest);
+    }
+    System.out.printf("BOUNDARY_TID,%s,%d,%d%n", side, host, guest);
+  }
+
+  private static long run(IntToLongFunction call, IntToLongFunction expected, int count) {
+    long sum = 0;
+    for (int i = 0; i < count; i++) {
+      long value = call.applyAsLong(i);
+      if (value != expected.applyAsLong(i)) {
+        throw new AssertionError("Invalid boundary result at " + i + ", value=" + value);
+      }
+      sum += value;
+    }
+    checkedResult = sum;
+    return sum;
+  }
+
+  private static void sample(String side, String operation, IntToLongFunction call,
+      IntToLongFunction expected, boolean longBatches) {
+    sample(side, operation, call, expected, longBatches, false);
+  }
+
+  private static void sample(String side, String operation, IntToLongFunction call,
+      IntToLongFunction expected, boolean longBatches, boolean focused) {
+    boolean profiled = Payload.boundaryMetrics(side, operation, true);
+    String arch = System.getProperty("os.arch");
+    int focusedSize = arch.equals("aarch64") ? 100000 : 10000;
+    int[] sizes = focused ? new int[] {focusedSize}
+        : profiled        ? new int[] {10000}
+        : longBatches     ? new int[] {10000, 100000, 1000000}
+                          : new int[] {10000, 100000};
+    long[] before = new long[3];
+    long[] after = new long[3];
+    for (int size : sizes) {
+      run(call, expected, size);
+      if (profiled
+          && (!Payload.boundaryMetrics(side, operation + "-warmup", false)
+              || !Payload.boundaryMetrics(side, operation, true))) {
+        throw new AssertionError("Bridge diagnostic warmup snapshot failed");
+      }
+      int batches = profiled ? 3 : focused ? 7 : 11;
+      for (int batch = 1; batch <= batches; batch++) {
+        Payload.boundaryUsage(before);
+        long wall = System.nanoTime();
+        long sum = run(call, expected, size);
+        wall = System.nanoTime() - wall;
+        Payload.boundaryUsage(after);
+        System.out.printf("BOUNDARY,%s,%s,%d,%d,%d,%d,%d,%d,%d%n", side, operation, batch, size,
+            wall, after[0] - before[0], after[1] - before[1], after[2] - before[2], sum);
+      }
+    }
+    if (profiled && !Payload.boundaryMetrics(side, operation, false)) {
+      throw new AssertionError("Bridge diagnostic snapshot failed");
+    }
+  }
+
+  private static void parallelBatch(String side, int count, int trial) throws Exception {
+    int calls = 10000;
+    Thread[] threads = new Thread[count];
+    Throwable[] failures = new Throwable[count];
+    long[] cpu = new long[count];
+    CountDownLatch warm = new CountDownLatch(count);
+    CountDownLatch start = new CountDownLatch(1);
+    CountDownLatch finished = new CountDownLatch(count);
+    for (int i = 0; i < count; i++) {
+      final int slot = i;
+      threads[i] = new Thread(() -> {
+        try {
+          BoundaryCost fixture = new BoundaryCost();
+          verifyThread(side);
+          run(n -> fixture.reenter(4), n -> 5, calls);
+          warm.countDown();
+          if (!start.await(15, TimeUnit.SECONDS)) {
+            throw new AssertionError("Timed out waiting for concurrent measurement start");
+          }
+          long[] before = new long[3];
+          long[] after = new long[3];
+          Payload.boundaryUsage(before);
+          run(n -> fixture.reenter(4), n -> 5, calls);
+          Payload.boundaryUsage(after);
+          cpu[slot] = after[0] - before[0];
+        } catch (Throwable error) {
+          failures[slot] = error;
+        } finally {
+          finished.countDown();
+        }
+      }, "boundary-carrier-" + i);
+      threads[i].start();
+    }
+
+    boolean ready = warm.await(15, TimeUnit.SECONDS);
+    long time = System.nanoTime();
+    start.countDown();
+    if (!finished.await(15, TimeUnit.SECONDS)) {
+      throw new AssertionError("Concurrent JNI did not finish");
+    }
+    long wall = System.nanoTime() - time;
+    for (Thread thread : threads) {
+      thread.join();
+    }
+    for (Throwable failure : failures) {
+      if (failure != null) {
+        throw new AssertionError("Concurrent JNI failed", failure);
+      }
+    }
+    if (!ready) {
+      throw new AssertionError("Concurrent JNI warmup did not finish");
+    }
+    System.out.printf("BOUNDARY_PARALLEL,%s,%d,%d,%d,%d,%d%n", side, trial, count, count * calls,
+        wall, Arrays.stream(cpu).sum());
+  }
+
+  public static void measureParallel(String image, String side) throws Exception {
+    System.load(image);
+    if (!new BoundaryCost().initialize()) {
+      throw new AssertionError("Callback initialization failed");
+    }
+    for (int trial = 0; trial < 10; trial++) {
+      parallelBatch(side, trial % 2 == 0 ? 1 : 4, trial);
+      parallelBatch(side, trial % 2 == 0 ? 4 : 1, trial);
+    }
+  }
+
+  public static void measureSwitch(String image, String side) {
+    System.load(image);
+    verifyThread(side);
+    BoundaryCost fixture = new BoundaryCost();
+    if (!fixture.initialize()) {
+      throw new AssertionError("Callback initialization failed");
+    }
+    try {
+      fixture.reenter(-1);
+      throw new AssertionError("Expected callback exception");
+    } catch (IllegalArgumentException expected) {
+      if (!"negative callback depth".equals(expected.getMessage())) {
+        throw expected;
+      }
+    }
+
+    int jniVersion = version();
+    byte[] bytes = new byte[4096];
+    Arrays.fill(bytes, (byte) 37);
+    sample(side, "int", i -> scalar(i), i -> i + 1, false, true);
+    sample(side, "long_to_int", i -> scalarLong((long) i << 32), i -> i + 1, false, true);
+    sample(side, "reverse", i -> version(), i -> jniVersion, false, true);
+    sample(side, "array4096", i -> array(bytes, bytes.length), i -> 74, false, true);
+    sample(side, "reentry4", i -> fixture.reenter(4), i -> 5, false, true);
+  }
+
+  public static void measureStages(String image, String side) {
+    System.load(image);
+    verifyThread(side);
+    BoundaryCost fixture = new BoundaryCost();
+    if (!fixture.initialize()) {
+      throw new AssertionError("Field initialization failed");
+    }
+
+    sample(side, "int", i -> scalar(i), i -> i + 1, false, true);
+    sample(side, "local_frame", i -> localFrame(i), i -> i + 1, false, true);
+    fixture.fieldValue = 73;
+    sample(side, "get_long_field", i -> fixture.readField(), i -> 73, false, true);
+    sample(side, "set_long_field", i -> {
+      fixture.writeField(i + 1000L);
+      return fixture.fieldValue;
+    }, i -> i + 1000L, false, true);
+  }
+
+  public static void measure(String image, String side) throws Exception {
+    System.load(image);
+    long start = System.nanoTime();
+    if (scalar(3) != 4) {
+      throw new AssertionError("Cold entry failed");
+    }
+    System.out.printf("BOUNDARY_COLD,%s,%d%n", side, System.nanoTime() - start);
+    verifyThread(side);
+
+    BoundaryCost fixture = new BoundaryCost();
+    if (!fixture.initialize()) {
+      throw new AssertionError("Callback initialization failed");
+    }
+    Object token = new Object();
+    byte[] array = new byte[4096];
+    Arrays.fill(array, (byte) 37);
+    ByteBuffer direct = ByteBuffer.allocateDirect(64);
+    long pointer = address(direct);
+    if (pointer == 0) {
+      throw new AssertionError("Expected a direct buffer address");
+    }
+
+    sample(side, "int", i -> scalar(i), i -> i + 1, true);
+    sample(side, "double", i -> (long) fraction(i), i -> i + 1, true);
+    sample(side, "mixed", i -> mixed(i, 12L, 2.0f, 3.0, pointer, token), i -> i + 18, true);
+    sample(side, "reference", i -> reference(token) ? 1 : 0, i -> 1, true);
+    sample(side, "array0", i -> array(array, 0), i -> 0, true);
+    sample(side, "array64", i -> array(array, 64), i -> 74, true);
+    sample(side, "array4096", i -> array(array, 4096), i -> 74, true);
+    sample(side, "direct", i -> address(direct), i -> pointer, true);
+    sample(side, "tls", i -> tls(i), i -> i + 1, true);
+    int jniVersion = version();
+    if (jniVersion < 0x00010006) {
+      throw new AssertionError("Unexpected JNI version " + jniVersion);
+    }
+    sample(side, "reverse", i -> version(), i -> jniVersion, true);
+    sample(side, "callback", i -> fixture.reenter(1), i -> 2, false);
+    sample(side, "reentry4", i -> fixture.reenter(4), i -> 5, false);
+    sample(side, "reentry12", i -> fixture.reenter(12), i -> 13, false);
+    if (!fixture.startWorker()) {
+      throw new AssertionError("Could not start native callback thread");
+    }
+    long deadline = System.nanoTime() + 15000000000L;
+    while (!fixture.workerDone && System.nanoTime() < deadline) {
+      Thread.sleep(1);
+    }
+    if (!fixture.workerDone) {
+      throw new AssertionError("Native callback thread timed out");
+    }
+    long[] worker = fixture.finishWorker();
+    if (worker == null || worker[2] != 500500 || !fixture.workerDone) {
+      throw new AssertionError("Native callback thread did not complete");
+    }
+    System.out.printf(
+        "BOUNDARY_GNU_THREAD,%s,1000,%d,%d,%d%n", side, worker[0], worker[1], worker[2]);
+  }
+}

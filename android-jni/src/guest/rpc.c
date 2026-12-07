@@ -43,9 +43,11 @@ static jvalue exchange(int api, const jvalue *args, unsigned count, int slot) {
 
   GW_RPC_SCOPE(pack, GW_RPC_GUEST_RPC_PACK, -1);
   struct fb_context *context = fb_context_at(G, gid);
+#if FB_TRACK_JNI_HITS
   if (api >= 0) {
     fb_record_hit(G, context, api);
   }
+#endif
   struct fb_rpc *r = slot < 0 ? &context->emergency : fb_rpc_at(context, slot);
   int publish_top = slot >= 0;
 #if defined(GW_DOMAIN_JNI) && !defined(GW_DOMAIN_NONLOCAL)
@@ -159,13 +161,47 @@ jvalue fg_rpc(JNIEnv *env, int api, const jvalue *args, unsigned count) {
     struct fb_context *context = gw_domain_direct_context();
     if (context) {
       int depth = gdepth;
-      struct fb_rpc *frame =
-          depth < FB_DEPTH ? &context->rpc[depth] : fb_rpc_at(context, depth);
+      struct fb_rpc *frame = depth < FB_DEPTH ? &context->rpc[depth]
+                                              : (fb_ensure_frame(context, depth)
+                                                     ? fb_rpc_at(context, depth)
+                                                     : NULL);
       if (frame) {
+        fb_record_hit(G, context, api);
+        struct jni_domain_context *dctx = NULL;
+        const struct gw_host_callout_table *co =
+            gw_domain_direct_callout(&dctx);
+        if (co) {
+          frame->depth = depth;
+          frame->module = gmodule;
+          frame->api = api;
+          frame->error = 0;
+          frame->result = (jvalue){0};
+          switch (count) {
+            case 4:
+              frame->a[3] = args[3];
+              __attribute__((fallthrough));
+            case 3:
+              frame->a[2] = args[2];
+              __attribute__((fallthrough));
+            case 2:
+              frame->a[1] = args[1];
+              __attribute__((fallthrough));
+            case 1:
+              frame->a[0] = args[0];
+              __attribute__((fallthrough));
+            case 0:
+              break;
+            default:
+              memcpy(frame->a, args, count * sizeof *args);
+              break;
+          }
+          gw_call_host(co, dctx, (uintptr_t)frame, 0, 0, 0, co->generic_rpc);
+          return frame->error ? fg_failure_result(api) : frame->result;
+        }
         jvalue result;
-        int error = gw_guest_direct_callback(
-            frame, gmodule, api, depth, args, count, &context->hits[api],
-            gw_domain_direct_yield, gw_domain_direct_resume, &result);
+        int error = gw_guest_direct_callback(frame, gmodule, api, depth, args,
+                                             count, gw_domain_direct_yield,
+                                             gw_domain_direct_resume, &result);
         return error ? fg_failure_result(api) : result;
       }
     }
