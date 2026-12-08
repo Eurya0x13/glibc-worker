@@ -30,7 +30,7 @@ typedef int (*gw_signal_target_notify)(void *, struct gw_signal_target *);
  * signals physically blocked, including sends from a libc send hook. Callback
  * runs under both writers: nonblocking notification only, no registry calls. */
 struct gw_signal_targets {
-  atomic_flag writer;
+  _Atomic uint8_t writer;
   _Atomic uint32_t wait_sequence;
   struct gw_signal_inbox inbox;
   struct gw_signal_target_index members;

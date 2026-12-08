@@ -9,14 +9,38 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+static inline void spin_relax(void) {
+#if defined(__aarch64__)
+  __asm__ volatile("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+  __asm__ volatile("pause" ::: "memory");
+#endif
+}
+
+static void yield_cpu(void) {
+  int saved = errno;
+  (void)syscall(SYS_sched_yield);
+  errno = saved;
+}
+
 static void lock(struct gw_signal_targets *registry) {
-  while (atomic_flag_test_and_set_explicit(&registry->writer,
-                                           memory_order_acquire)) {
+  unsigned spins = 0;
+  for (;;) {
+    if (!atomic_load_explicit(&registry->writer, memory_order_relaxed) &&
+        !atomic_exchange_explicit(&registry->writer, 1, memory_order_acquire)) {
+      return;
+    }
+    if (++spins < 64) {
+      spin_relax();
+    } else {
+      spins = 0;
+      yield_cpu();
+    }
   }
 }
 
 static void unlock(struct gw_signal_targets *registry) {
-  atomic_flag_clear_explicit(&registry->writer, memory_order_release);
+  atomic_store_explicit(&registry->writer, 0, memory_order_release);
 }
 
 static void disarm(struct gw_signal_target *target) {
@@ -117,7 +141,7 @@ void gw_signal_targets_init(struct gw_signal_targets *registry,
                             uint64_t reserved, uint64_t limit,
                             gw_signal_target_notify callback, void *context) {
   memset(registry, 0, sizeof *registry);
-  atomic_flag_clear(&registry->writer);
+  atomic_init(&registry->writer, 0);
   atomic_init(&registry->wait_sequence, 0);
   gw_signal_inbox_init(&registry->inbox, reserved, limit);
   registry->notify = callback;

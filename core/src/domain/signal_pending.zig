@@ -1,6 +1,7 @@
 //! Linux pending signal selection and allocation owned by one libc domain.
 //! Callers block catchable signals before entering the existing writer lock.
-const linux = @import("std").os.linux;
+const std = @import("std");
+const linux = std.os.linux;
 
 pub const Info = linux.siginfo_t;
 
@@ -64,7 +65,21 @@ pub const Writer = extern struct {
     flag: u8 = 0,
 
     pub fn acquire(self: *Writer) void {
-        while (@atomicRmw(u8, &self.flag, .Xchg, 1, .acquire) != 0) {}
+        var spins: u32 = 0;
+        while (true) {
+            if (@atomicLoad(u8, &self.flag, .monotonic) == 0 and
+                @atomicRmw(u8, &self.flag, .Xchg, 1, .acquire) == 0)
+            {
+                return;
+            }
+            spins += 1;
+            if (spins < 64) {
+                std.atomic.spinLoopHint();
+            } else {
+                spins = 0;
+                _ = linux.syscall0(.sched_yield);
+            }
+        }
     }
 
     pub fn release(self: *Writer) void {
