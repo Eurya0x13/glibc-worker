@@ -83,6 +83,10 @@ HIDDEN int gw_borrowed_platform_error(void) {
   return atomic_load_explicit(&invalidated, memory_order_acquire);
 }
 
+HIDDEN const int *gw_borrowed_platform_error_ptr(void) {
+  return (const int *)&invalidated;
+}
+
 static struct platform_carrier *find_carrier(uintptr_t tp) {
   for (struct platform_block *block = atomic_load(&gw_borrowed_platform_blocks);
        block;
@@ -301,6 +305,16 @@ HIDDEN void gw_borrowed_platform_swap(
   domain_swap(host, guest);
 
   atomic_store_explicit(&carrier->tp, 0, memory_order_release);
+}
+
+HIDDEN uintptr_t *gw_borrowed_platform_tp_slot(
+    struct domain *host, const struct gw_borrowed_host_stack *stack) {
+  struct platform_carrier *carrier = stack->carrier;
+  if (!carrier) {
+    return NULL;
+  }
+  carrier->host = host;
+  return (uintptr_t *)&carrier->tp;
 }
 
 HIDDEN uintptr_t gw_borrowed_platform_enter(

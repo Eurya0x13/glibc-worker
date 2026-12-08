@@ -346,28 +346,43 @@ static void co_ExceptionClear(void *opaque) {
   (*c->env)->ExceptionClear(c->env);
 }
 
-static inline jobject co_ref(struct host_context *c, jobject ref) {
+static inline int co_ref_try_fast(struct host_context *c, jobject ref,
+                                  jobject *out) {
   if (!ref) {
-    return NULL;
+    *out = NULL;
+    return 1;
   }
 #if GW_ENTRY_LOCAL_REFERENCES
   if (__builtin_expect(gw_entry_ref_tagged(ref), 1)) {
     jobject resolved = gw_entry_ref_fast_resolve(c->entry_ref, ref);
     if (__builtin_expect(resolved != NULL, 1)) {
-      return resolved;
+      *out = resolved;
+      return 1;
     }
   }
 #endif
+  return 0;
+}
+
+static inline jobject co_ref(struct host_context *c, jobject ref) {
+  jobject resolved;
+  if (__builtin_expect(co_ref_try_fast(c, ref, &resolved), 1)) {
+    return resolved;
+  }
   return fh_ref(c, ref);
 }
 
-static inline jfieldID co_field_id(struct host_context *c, jfieldID fid) {
+static inline int co_field_id_try_fast(struct host_context *c, jfieldID fid,
+                                       jfieldID *out) {
   jobject tok = (jobject)fid;
   if (!tok) {
-    return NULL;
+    *out = NULL;
+    return 1;
   }
+  /* c->field_cache is owned exclusively by this thread; relaxed load pairs with
+     slow-path fh_id() locking whenever epoch changes. */
   uint64_t epoch =
-      atomic_load_explicit(&gw_host_field_epoch, memory_order_acquire);
+      atomic_load_explicit(&gw_host_field_epoch, memory_order_relaxed);
   if (__builtin_expect(epoch == c->field_cache_epoch && epoch != UINT64_MAX,
                        1)) {
     uintptr_t bits = (uintptr_t)tok;
@@ -375,10 +390,19 @@ static inline jfieldID co_field_id(struct host_context *c, jfieldID fid) {
                           (GW_FIELD_CACHE_SLOTS - 1));
     struct field_cache_entry *e = &c->field_cache[idx];
     if (__builtin_expect(e->token == tok && e->value != NULL, 1)) {
-      return (jfieldID)e->value;
+      *out = (jfieldID)e->value;
+      return 1;
     }
   }
-  return (jfieldID)fh_id(c, tok, H_FIELD);
+  return 0;
+}
+
+static inline jfieldID co_field_id(struct host_context *c, jfieldID fid) {
+  jfieldID resolved;
+  if (__builtin_expect(co_field_id_try_fast(c, fid, &resolved), 1)) {
+    return resolved;
+  }
+  return (jfieldID)fh_id(c, (jobject)fid, H_FIELD);
 }
 
 static jboolean co_IsSameObject(void *opaque, jobject a, jobject b) {
@@ -438,13 +462,12 @@ static jlong co_GetDirectBufferCapacity(void *opaque, jobject buf) {
   return res;
 }
 
-static void *co_GetPrimitiveArrayCritical(void *opaque, jarray array,
-                                          jboolean *isCopy) {
-  struct host_context *c = opaque;
+static __attribute__((noinline, cold)) void *co_GetPrimitiveArrayCritical_slow(
+    struct host_context *c, jarray array, jboolean *isCopy) {
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jarray ra = (jarray)co_ref(c, array);
-  if (__builtin_expect(c->marshal_error, 0)) {
+  jarray ra = (jarray)fh_ref(c, array);
+  if (c->marshal_error) {
     c->marshal_error = prev;
     return NULL;
   }
@@ -456,13 +479,27 @@ static void *co_GetPrimitiveArrayCritical(void *opaque, jarray array,
   return res;
 }
 
-static void co_ReleasePrimitiveArrayCritical(void *opaque, jarray array,
-                                             void *carray, jint mode) {
+static void *co_GetPrimitiveArrayCritical(void *opaque, jarray array,
+                                          jboolean *isCopy) {
   struct host_context *c = opaque;
+  jobject ra;
+  if (__builtin_expect(!co_ref_try_fast(c, array, &ra), 0)) {
+    return co_GetPrimitiveArrayCritical_slow(c, array, isCopy);
+  }
+  void *res = (*c->env)->GetPrimitiveArrayCritical(c->env, (jarray)ra, isCopy);
+  if (res) {
+    c->critical++;
+  }
+  return res;
+}
+
+static __attribute__((noinline, cold)) void
+co_ReleasePrimitiveArrayCritical_slow(struct host_context *c, jarray array,
+                                      void *carray, jint mode) {
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jarray ra = (jarray)co_ref(c, array);
-  if (__builtin_expect(c->marshal_error, 0)) {
+  jarray ra = (jarray)fh_ref(c, array);
+  if (c->marshal_error) {
     c->marshal_error = prev;
     return;
   }
@@ -471,6 +508,20 @@ static void co_ReleasePrimitiveArrayCritical(void *opaque, jarray array,
     c->critical--;
   }
   c->marshal_error = prev;
+}
+
+static void co_ReleasePrimitiveArrayCritical(void *opaque, jarray array,
+                                             void *carray, jint mode) {
+  struct host_context *c = opaque;
+  jobject ra;
+  if (__builtin_expect(!co_ref_try_fast(c, array, &ra), 0)) {
+    co_ReleasePrimitiveArrayCritical_slow(c, array, carray, mode);
+    return;
+  }
+  if (c->critical) {
+    c->critical--;
+  }
+  (*c->env)->ReleasePrimitiveArrayCritical(c->env, (jarray)ra, carray, mode);
 }
 
 static void co_GetByteArrayRegion(void *opaque, jbyteArray array, jsize start,
@@ -532,35 +583,58 @@ static void co_ReleaseByteArrayElements(void *opaque, jbyteArray array,
 
 // clang-format off
 #define CO_GET_FIELD(Name, Type)                                              \
-  static Type co_Get##Name##Field(void *opaque, jobject obj, jfieldID fid) {  \
-    struct host_context *c = opaque;                                          \
+  static __attribute__((noinline, cold)) Type co_Get##Name##Field_slow(       \
+      struct host_context *c, jobject obj, jfieldID fid) {                    \
     int prev = c->marshal_error;                                              \
     c->marshal_error = 0;                                                     \
     jobject ro = co_ref(c, obj);                                              \
     jfieldID rf = co_field_id(c, fid);                                        \
-    if (__builtin_expect(c->marshal_error, 0)) {                              \
+    if (c->marshal_error) {                                                   \
       c->marshal_error = prev;                                                \
       return (Type)0;                                                         \
     }                                                                         \
     Type res = (*c->env)->Get##Name##Field(c->env, ro, rf);                   \
     c->marshal_error = prev;                                                  \
     return res;                                                               \
+  }                                                                           \
+  static Type co_Get##Name##Field(void *opaque, jobject obj, jfieldID fid) {  \
+    struct host_context *c = opaque;                                          \
+    jobject ro;                                                               \
+    jfieldID rf;                                                              \
+    if (__builtin_expect(co_ref_try_fast(c, obj, &ro) &&                      \
+                             co_field_id_try_fast(c, fid, &rf),               \
+                         1)) {                                                \
+      return (*c->env)->Get##Name##Field(c->env, ro, rf);                     \
+    }                                                                         \
+    return co_Get##Name##Field_slow(c, obj, fid);                             \
   }
 
 #define CO_SET_FIELD(Name, Type)                                              \
-  static void co_Set##Name##Field(void *opaque, jobject obj, jfieldID fid,    \
-                                  Type val) {                                 \
-    struct host_context *c = opaque;                                          \
+  static __attribute__((noinline, cold)) void co_Set##Name##Field_slow(       \
+      struct host_context *c, jobject obj, jfieldID fid, Type val) {          \
     int prev = c->marshal_error;                                              \
     c->marshal_error = 0;                                                     \
     jobject ro = co_ref(c, obj);                                              \
     jfieldID rf = co_field_id(c, fid);                                        \
-    if (__builtin_expect(c->marshal_error, 0)) {                              \
+    if (c->marshal_error) {                                                   \
       c->marshal_error = prev;                                                \
       return;                                                                 \
     }                                                                         \
     (*c->env)->Set##Name##Field(c->env, ro, rf, val);                         \
     c->marshal_error = prev;                                                  \
+  }                                                                           \
+  static void co_Set##Name##Field(void *opaque, jobject obj, jfieldID fid,    \
+                                  Type val) {                                 \
+    struct host_context *c = opaque;                                          \
+    jobject ro;                                                               \
+    jfieldID rf;                                                              \
+    if (__builtin_expect(co_ref_try_fast(c, obj, &ro) &&                      \
+                             co_field_id_try_fast(c, fid, &rf),               \
+                         1)) {                                                \
+      (*c->env)->Set##Name##Field(c->env, ro, rf, val);                       \
+      return;                                                                 \
+    }                                                                         \
+    co_Set##Name##Field_slow(c, obj, fid, val);                               \
   }
 // clang-format on
 

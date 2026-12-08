@@ -353,6 +353,11 @@ fn isQuarantined() callconv(.c) c_int {
     return @intFromBool(registry.quarantined.load(.acquire));
 }
 
+fn quarantinedPtr() callconv(.c) *const u8 {
+    comptime if (@sizeOf(std.atomic.Value(bool)) != 1) @compileError("expected 1-byte atomic bool");
+    return @ptrCast(&registry.quarantined.raw);
+}
+
 fn quarantine() callconv(.c) void {
     registry.quarantined.store(true, .seq_cst);
     expeditedBarrier();
@@ -637,6 +642,7 @@ comptime {
     @export(&scopeEnterCached, .{ .name = "gw_dlopen_scope_enter_cached" });
     @export(&scopeLeaveCached, .{ .name = "gw_dlopen_scope_leave_cached" });
     @export(&isQuarantined, .{ .name = "gw_dlopen_is_quarantined" });
+    @export(&quarantinedPtr, .{ .name = "gw_dlopen_quarantined_ptr" });
 
     @export(&isQuarantined, .{ .name = "gw_module_is_quarantined", .visibility = .hidden });
     @export(&quarantine, .{ .name = "gw_module_quarantine", .visibility = .hidden });

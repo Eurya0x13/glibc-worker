@@ -151,6 +151,10 @@ int signal_router_error(void) {
   return atomic_load_explicit(&damaged, memory_order_acquire) ? EIO : 0;
 }
 
+const int *signal_router_error_ptr(void) {
+  return (const int *)&damaged;
+}
+
 int signal_router_token_restart(void *token) {
   struct disposition *record = token;
   return record->action.sa_handler == SIG_IGN ||

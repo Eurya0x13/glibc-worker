@@ -380,38 +380,22 @@ extern void gw_arm64_callin_command(struct jni_domain_context *,
                                     void (*)(struct fb_call *),
                                     struct fb_call *);
 
-int gw_domain_fast_enter_tls(struct gw_carrier_fast_tls *tls,
-                             uintptr_t *out_platform_tp) {
-  int damaged = signal_router_error();
-  damaged |= gw_domain_borrowed_x18 && gw_borrowed_platform_error();
-  if (__builtin_expect(damaged, 0)) {
-    gw_dlopen_quarantine();
-    return GW_E_QUARANTINED;
+__attribute__((noinline, cold)) int gw_domain_fast_enter_slow(
+    struct gw_carrier_fast_tls *tls, enum gw_borrowed_plan plan,
+    struct fb_context *reader) {
+  enum gw_borrowed_attempt attempt = plan == GW_BORROWED_WAIT_LOCKED
+                                         ? GW_BORROWED_BEGIN_WAIT
+                                         : GW_BORROWED_NO_WAIT;
+  borrowed_lock();
+  int result;
+  while ((result = gw_borrowed_enter_locked(
+              &borrowed_admission, tls->borrowed_carrier, GW_BORROWED_READ,
+              attempt, reader)) == GW_BORROWED_RETRY) {
+    pthread_cond_wait(&borrowed_changed, &borrowed_gate);
+    attempt = GW_BORROWED_RESUME_WAIT;
   }
-  struct jni_domain_context *ctx = tls->domain;
-  if (__builtin_expect(!ctx || !ctx->guest_env, 0)) {
-    return GW_E_BRIDGE;
-  }
-  if (__builtin_expect(
-          borrowed_begin_with(tls->borrowed_carrier, GW_BORROWED_READ, 0,
-                              ctx->direct_context),
-          0)) {
-    return GW_E_BUSY;
-  }
-  *out_platform_tp =
-      gw_domain_borrowed_x18
-          ? gw_borrowed_platform_enter(&ctx->exchange.host, tls->borrowed_stack)
-          : 0;
-  return 0;
-}
-
-void gw_domain_fast_leave_tls(struct gw_carrier_fast_tls *tls,
-                              uintptr_t platform_tp) {
-  if (gw_domain_borrowed_x18) {
-    gw_borrowed_platform_leave(tls->borrowed_stack, platform_tp);
-  }
-  gw_borrowed_leave(&borrowed_admission, tls->borrowed_carrier,
-                    GW_BORROWED_READ);
+  borrowed_unlock();
+  return result ? GW_E_BUSY : 0;
 }
 #endif
 
@@ -778,10 +762,27 @@ int gw_domain_context_start(struct host_context *host) {
   }
   REQUIRE(ready > 0);
 #if defined(__ANDROID__) && defined(__aarch64__)
+  _Static_assert(sizeof(_Atomic uint8_t) == sizeof(uint8_t) &&
+                     sizeof(_Atomic int) == sizeof(int) &&
+                     sizeof(_Atomic uintptr_t) == sizeof(uintptr_t),
+                 "atomic flag pointer ABI");
   gw_carrier_tls.host = host;
   gw_carrier_tls.domain = c;
   gw_carrier_tls.borrowed_stack = &borrowed_stack;
   gw_carrier_tls.borrowed_carrier = &borrowed_carrier;
+  gw_carrier_tls.quarantined =
+      (const _Atomic uint8_t *)gw_dlopen_quarantined_ptr();
+  gw_carrier_tls.router_error = (const _Atomic int *)signal_router_error_ptr();
+  gw_carrier_tls.platform_error =
+      gw_domain_borrowed_x18
+          ? (const _Atomic int *)gw_borrowed_platform_error_ptr()
+          : NULL;
+  gw_carrier_tls.platform_tp_slot =
+      gw_domain_borrowed_x18
+          ? (_Atomic uintptr_t *)gw_borrowed_platform_tp_slot(&c->exchange.host,
+                                                              &borrowed_stack)
+          : NULL;
+  gw_carrier_tls.admission = gw_domain_borrowed() ? &borrowed_admission : NULL;
 #endif
   atomic_fetch_add(&domains_created, 1);
   return JNI_OK;
@@ -876,6 +877,7 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
 #if defined(__ANDROID__) && defined(__aarch64__)
   gw_carrier_tls.host = NULL;
   gw_carrier_tls.domain = NULL;
+  gw_carrier_tls.platform_tp_slot = NULL;
 #endif
   atomic_fetch_add(&domains_finished, 1);
   return 0;

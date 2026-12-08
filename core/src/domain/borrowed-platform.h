@@ -12,6 +12,9 @@ struct gw_borrowed_host_stack {
 int gw_borrowed_platform_install(void);
 int gw_borrowed_platform_verify(void);
 int gw_borrowed_platform_error(void);
+const int *gw_borrowed_platform_error_ptr(void);
+uintptr_t *gw_borrowed_platform_tp_slot(struct domain *host,
+                                        const struct gw_borrowed_host_stack *);
 int gw_borrowed_platform_restore(void);
 int gw_borrowed_platform_stack(struct gw_borrowed_host_stack *);
 void gw_borrowed_platform_release(struct gw_borrowed_host_stack *);

@@ -11,6 +11,7 @@ int signal_router_enabled(void);
 /* EIO pins a failed partial lifecycle until the owner disposes of the process.
  * Do not reclaim entries, retry admission, or automatically terminate Host. */
 int signal_router_error(void);
+const int *signal_router_error_ptr(void);
 int signal_router_quarantine(void);
 typedef int (*signal_router_backend)(int, const struct sigaction *,
                                      struct sigaction *);

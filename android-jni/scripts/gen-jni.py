@@ -105,19 +105,56 @@ callout_apis = {
     "GetObjectClass",
 }
 
+def emit_rpc_body(out, idx, ret_type, arg_types):
+    assert len(arg_types) <= 8
+    if arg_types:
+        out.append(f" jvalue a[{len(arg_types)}];")
+    for k, t in enumerate(arg_types):
+        if t == "...":
+            out.append(
+                f" va_list va; va_start(va,a{k}); a[{k}]=(jvalue){{.l=(jobject)&va}};"
+            )
+        elif t == "va_list":
+            out.append(
+                f" va_list va; va_copy(va,a{k + 1}); a[{k}]=(jvalue){{.l=(jobject)&va}};"
+            )
+        else:
+            out.append(
+                f" a[{k}]=(jvalue){{.{field(t)}=({'jobject' if field(t) == 'l' else t})a{k + 1}}};"
+            )
+    out.append(
+        f" jvalue result=fg_rpc(env,{idx},{'a' if arg_types else 'NULL'},{len(arg_types)});"
+    )
+    if any(t in ("...", "va_list") for t in arg_types):
+        out.append(" va_end(va);")
+    if ret_type != "void":
+        out.append(f" return ({ret_type})result.{field(ret_type)};")
+    else:
+        out.append(" (void)result;")
+
+
 for i, (ret, name, ts) in enumerate(api):
     params = ["JNIEnv *env"] + [
         f"{t} a{k + 1}" if t != "..." else "..." for k, t in enumerate(ts)
     ]
-    g.append(f"static {ret} fg_{name}(" + ",".join(params) + ") {")
     if name == "GetJavaVM":
+        g.append(f"static {ret} fg_{name}(" + ",".join(params) + ") {")
         g.append(
             f" if(a1){{*a1=NULL;}} if (!fg_valid(env)) {{ return JNI_ERR; }} fb_record_hit(G,fb_context_at(G,gid),{i}); if (!a1) {{ return JNI_ERR; }} *a1=&fg_vm; return JNI_OK; }}"
         )
         h.append(f"case {i}: r->error=1; break;")
         continue
     if name in callout_apis:
+        arg_names = ["env"] + [f"a{k + 1}" for k in range(len(ts))]
         g.append("#if GW_DIRECT_HANDOFF && !FB_TRACK_JNI_HITS")
+        g.append(
+            f"static __attribute__((noinline, cold)) {ret} fg_{name}_slow("
+            + ",".join(params)
+            + ") {"
+        )
+        emit_rpc_body(g, i, ret, ts)
+        g.append("}")
+        g.append(f"static {ret} fg_{name}(" + ",".join(params) + ") {")
         g.append(" if (__builtin_expect(env != NULL && *env == &fg_table.base, 1)) {")
         g.append("  const struct gw_guest_env_box *ge = (const struct gw_guest_env_box *)env;")
         g.append("  const struct gw_host_callout_table *co = ge->callout;")
@@ -146,33 +183,20 @@ for i, (ret, name, ts) in enumerate(api):
             g.append(f"   return ({ret})gw_call_host({call_args});")
         g.append("  }")
         g.append(" }")
-        g.append("#endif")
-    assert len(ts) <= 8
-    if ts:
-        g.append(f" jvalue a[{len(ts)}];")
-    for k, t in enumerate(ts):
-        if t == "...":
-            g.append(
-                f" va_list va; va_start(va,a{k}); a[{k}]=(jvalue){{.l=(jobject)&va}};"
-            )
-        elif t == "va_list":
-            g.append(
-                f" va_list va; va_copy(va,a{k + 1}); a[{k}]=(jvalue){{.l=(jobject)&va}};"
-            )
+        if ret != "void":
+            g.append(f" return fg_{name}_slow(" + ",".join(arg_names) + ");")
         else:
-            g.append(
-                f" a[{k}]=(jvalue){{.{field(t)}=({'jobject' if field(t) == 'l' else t})a{k + 1}}};"
-            )
-    g.append(
-        f" jvalue result=fg_rpc(env,{i},{'a' if ts else 'NULL'},{len(ts)});"
-    )
-    if any(t in ("...", "va_list") for t in ts):
-        g.append(" va_end(va);")
-    if ret != "void":
-        g.append(f" return ({ret})result.{field(ret)};")
+            g.append(f" fg_{name}_slow(" + ",".join(arg_names) + ");")
+        g.append("}")
+        g.append("#else")
+        g.append(f"static {ret} fg_{name}(" + ",".join(params) + ") {")
+        emit_rpc_body(g, i, ret, ts)
+        g.append("}")
+        g.append("#endif")
     else:
-        g.append(" (void)result;")
-    g.append("}")
+        g.append(f"static {ret} fg_{name}(" + ",".join(params) + ") {")
+        emit_rpc_body(g, i, ret, ts)
+        g.append("}")
     h.append(f"case {i}: {{ /* {name} */")
     if name == "GetVersion":
         h.append(" r->result.i=gw_host_jni_version; break; }")

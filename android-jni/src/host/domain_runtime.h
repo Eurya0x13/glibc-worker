@@ -35,8 +35,10 @@ extern DOMAIN_INTERNAL struct gw_jni_bootstrap gw_jni_startup;
 extern DOMAIN_INTERNAL _Atomic int domains_created, domains_finished;
 extern DOMAIN_INTERNAL _Atomic int fail_next_context, expected_errors;
 #if defined(__ANDROID__) && defined(__aarch64__)
+#include "borrowed_admission.h"
+#include "dlopen_backend.h"
+
 struct gw_borrowed_host_stack;
-struct gw_borrowed_carrier_state;
 
 struct gw_carrier_fast_tls {
   struct host_context *host;
@@ -47,14 +49,72 @@ struct gw_carrier_fast_tls {
   void *module_thread;
   uint64_t epoch_next;
   uint64_t epoch_end;
+  const _Atomic uint8_t *quarantined;
+  const _Atomic int *router_error;
+  const _Atomic int *platform_error;
+  _Atomic uintptr_t *platform_tp_slot;
+  struct gw_borrowed_admission *admission;
 };
 
 extern DOMAIN_INTERNAL int gw_domain_borrowed_x18;
 extern DOMAIN_INTERNAL __thread struct gw_carrier_fast_tls gw_carrier_tls;
-DOMAIN_INTERNAL int gw_domain_fast_enter_tls(struct gw_carrier_fast_tls *tls,
-                                             uintptr_t *out_platform_tp);
-DOMAIN_INTERNAL void gw_domain_fast_leave_tls(struct gw_carrier_fast_tls *tls,
-                                              uintptr_t platform_tp);
+DOMAIN_INTERNAL int gw_domain_fast_enter_slow(struct gw_carrier_fast_tls *tls,
+                                              enum gw_borrowed_plan plan,
+                                              struct fb_context *reader);
+
+static inline int gw_domain_fast_enter_tls(struct gw_carrier_fast_tls *tls,
+                                           uintptr_t *out_platform_tp) {
+  int damaged =
+      __builtin_expect(tls->router_error != NULL, 1)
+          ? atomic_load_explicit(tls->router_error, memory_order_relaxed)
+          : signal_router_error();
+  if (__builtin_expect(tls->platform_error != NULL, 1)) {
+    damaged |= atomic_load_explicit(tls->platform_error, memory_order_relaxed);
+  }
+  if (__builtin_expect(damaged, 0)) {
+    gw_dlopen_quarantine();
+    return GW_E_QUARANTINED;
+  }
+  struct jni_domain_context *ctx = tls->domain;
+  if (__builtin_expect(!ctx || !ctx->guest_env, 0)) {
+    return GW_E_BRIDGE;
+  }
+  struct gw_borrowed_admission *adm = tls->admission;
+  if (__builtin_expect(adm != NULL, 1)) {
+    enum gw_borrowed_plan plan = gw_borrowed_fast_enter(
+        adm, tls->borrowed_carrier, GW_BORROWED_READ, 0, ctx->direct_context);
+    if (__builtin_expect(plan != GW_BORROWED_ENTERED, 0)) {
+      int err = gw_domain_fast_enter_slow(tls, plan, ctx->direct_context);
+      if (err) {
+        return err;
+      }
+    }
+  }
+  _Atomic uintptr_t *slot = tls->platform_tp_slot;
+  if (__builtin_expect(slot != NULL, 1)) {
+    uintptr_t prev = atomic_load_explicit(slot, memory_order_relaxed);
+    if (__builtin_expect(!prev, 1)) {
+      atomic_store_explicit(slot, (uintptr_t)__builtin_thread_pointer(),
+                            memory_order_release);
+    }
+    *out_platform_tp = prev;
+  } else {
+    *out_platform_tp = 0;
+  }
+  return 0;
+}
+
+static inline void gw_domain_fast_leave_tls(struct gw_carrier_fast_tls *tls,
+                                            uintptr_t platform_tp) {
+  _Atomic uintptr_t *slot = tls->platform_tp_slot;
+  if (__builtin_expect(slot != NULL && !platform_tp, 1)) {
+    atomic_store_explicit(slot, 0, memory_order_release);
+  }
+  struct gw_borrowed_admission *adm = tls->admission;
+  if (__builtin_expect(adm != NULL, 1)) {
+    gw_borrowed_leave(adm, tls->borrowed_carrier, GW_BORROWED_READ);
+  }
+}
 #endif
 DOMAIN_INTERNAL int gw_domain_host_active(void);
 DOMAIN_INTERNAL int gw_domain_borrowed(void);

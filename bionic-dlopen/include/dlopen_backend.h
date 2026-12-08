@@ -101,6 +101,7 @@ int gw_dlopen_wait_close(void *, struct gw_loader_error *);
    process or attempt to repair an unknown VM/Guest state. */
 void gw_dlopen_quarantine(void);
 int gw_dlopen_is_quarantined(void);
+const uint8_t *gw_dlopen_quarantined_ptr(void);
 /* Closes initialization admission for the calling load callback before
    destructive rollback. Outstanding borrows quarantine the loader; retain
    the image and exposed entries in that case. GW_OK permits teardown; the
