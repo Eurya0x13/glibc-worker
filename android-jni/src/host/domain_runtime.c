@@ -201,15 +201,16 @@ static _Thread_local struct gw_borrowed_carrier_state borrowed_carrier;
 /* ELF mutations need idle foreign carriers until the owner refreshes TLS.
    Only retirement and thread exit may wait. Keep pthread_cond_wait on the C
    stack so libc still owns cancellation at that boundary. */
-static int borrowed_begin(enum gw_borrowed_mode mode, int wait,
-                          struct fb_context *reader) {
+static int borrowed_begin_with(struct gw_borrowed_carrier_state *carrier,
+                               enum gw_borrowed_mode mode, int wait,
+                               struct fb_context *reader) {
   if (!gw_domain_borrowed()) {
     return 0;
   }
 
-  enum gw_borrowed_plan plan = gw_borrowed_fast_enter(
-      &borrowed_admission, &borrowed_carrier, mode, wait, reader);
-  if (plan == GW_BORROWED_ENTERED) {
+  enum gw_borrowed_plan plan =
+      gw_borrowed_fast_enter(&borrowed_admission, carrier, mode, wait, reader);
+  if (__builtin_expect(plan == GW_BORROWED_ENTERED, 1)) {
     return 0;
   }
 
@@ -218,14 +219,19 @@ static int borrowed_begin(enum gw_borrowed_mode mode, int wait,
                                          : GW_BORROWED_NO_WAIT;
   borrowed_lock();
   int result;
-  while ((result = gw_borrowed_enter_locked(
-              &borrowed_admission, &borrowed_carrier, mode, attempt, reader)) ==
+  while ((result = gw_borrowed_enter_locked(&borrowed_admission, carrier, mode,
+                                            attempt, reader)) ==
          GW_BORROWED_RETRY) {
     pthread_cond_wait(&borrowed_changed, &borrowed_gate);
     attempt = GW_BORROWED_RESUME_WAIT;
   }
   borrowed_unlock();
   return result;
+}
+
+static int borrowed_begin(enum gw_borrowed_mode mode, int wait,
+                          struct fb_context *reader) {
+  return borrowed_begin_with(&borrowed_carrier, mode, wait, reader);
 }
 
 static void borrowed_end(enum gw_borrowed_mode mode) {
@@ -368,39 +374,44 @@ void gw_domain_signal_notification(int number, siginfo_t *packet, void *frame) {
 
 #if GW_DIRECT_HANDOFF
 #if defined(__ANDROID__) && defined(__aarch64__)
+__thread struct gw_carrier_fast_tls gw_carrier_tls;
+
 extern void gw_arm64_callin_command(struct jni_domain_context *,
                                     void (*)(struct fb_call *),
                                     struct fb_call *);
 
-int gw_domain_fast_enter(struct jni_domain_context **out_ctx,
-                         uintptr_t *out_platform_tp) {
+int gw_domain_fast_enter_tls(struct gw_carrier_fast_tls *tls,
+                             uintptr_t *out_platform_tp) {
   int damaged = signal_router_error();
   damaged |= gw_domain_borrowed_x18 && gw_borrowed_platform_error();
   if (__builtin_expect(damaged, 0)) {
     gw_dlopen_quarantine();
     return GW_E_QUARANTINED;
   }
-  struct jni_domain_context *ctx = current;
+  struct jni_domain_context *ctx = tls->domain;
   if (__builtin_expect(!ctx || !ctx->guest_env, 0)) {
     return GW_E_BRIDGE;
   }
-  if (__builtin_expect(borrowed_begin(GW_BORROWED_READ, 0, ctx->direct_context),
-                       0)) {
+  if (__builtin_expect(
+          borrowed_begin_with(tls->borrowed_carrier, GW_BORROWED_READ, 0,
+                              ctx->direct_context),
+          0)) {
     return GW_E_BUSY;
   }
-  *out_ctx = ctx;
   *out_platform_tp =
       gw_domain_borrowed_x18
-          ? gw_borrowed_platform_enter(&ctx->exchange.host, &borrowed_stack)
+          ? gw_borrowed_platform_enter(&ctx->exchange.host, tls->borrowed_stack)
           : 0;
   return 0;
 }
 
-void gw_domain_fast_leave(uintptr_t platform_tp) {
+void gw_domain_fast_leave_tls(struct gw_carrier_fast_tls *tls,
+                              uintptr_t platform_tp) {
   if (gw_domain_borrowed_x18) {
-    gw_borrowed_platform_leave(&borrowed_stack, platform_tp);
+    gw_borrowed_platform_leave(tls->borrowed_stack, platform_tp);
   }
-  gw_borrowed_leave(&borrowed_admission, &borrowed_carrier, GW_BORROWED_READ);
+  gw_borrowed_leave(&borrowed_admission, tls->borrowed_carrier,
+                    GW_BORROWED_READ);
 }
 #endif
 
@@ -766,6 +777,12 @@ int gw_domain_context_start(struct host_context *host) {
     return JNI_ERR;
   }
   REQUIRE(ready > 0);
+#if defined(__ANDROID__) && defined(__aarch64__)
+  gw_carrier_tls.host = host;
+  gw_carrier_tls.domain = c;
+  gw_carrier_tls.borrowed_stack = &borrowed_stack;
+  gw_carrier_tls.borrowed_carrier = &borrowed_carrier;
+#endif
   atomic_fetch_add(&domains_created, 1);
   return JNI_OK;
 fail:
@@ -856,6 +873,10 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
                   2 * 1024 * 1024 + 2 * page));
   free(c);
   current = NULL;
+#if defined(__ANDROID__) && defined(__aarch64__)
+  gw_carrier_tls.host = NULL;
+  gw_carrier_tls.domain = NULL;
+#endif
   atomic_fetch_add(&domains_finished, 1);
   return 0;
 }

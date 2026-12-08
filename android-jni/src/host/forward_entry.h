@@ -33,6 +33,8 @@ int gw_host_forward_entry(_Atomic int *, uint64_t, uint64_t, JNIEnv *, void *,
 int gw_host_binding_in_use(const void *);
 void gw_host_binding_guard_enter(const void *, _Atomic int *,
                                  struct gw_binding_guard *);
+void gw_host_binding_guard_enter_cached(const void *, _Atomic int *,
+                                        struct gw_binding_guard *, void **);
 void gw_host_binding_guard_leave(const struct gw_binding_guard *,
                                  _Atomic int *);
 #pragma GCC visibility pop

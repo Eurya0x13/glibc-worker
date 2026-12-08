@@ -531,6 +531,9 @@ static void serve(void *argument) {
   c->guest_depth = &gdepth;
   c->guest_module = &gmodule;
   c->guest_execute_direct = fg_execute_direct;
+  fg_env_box.dctx = c;
+  fg_env_box.callout = session ? session->callout : NULL;
+  fg_env_box.owner_tp = gw_guest_tp();
 #endif
   w->guest_tid = (int)syscall(SYS_gettid);
   atomic_store_explicit(&c->ready, 1, memory_order_release);
@@ -548,6 +551,11 @@ static void serve(void *argument) {
 #endif
 #if GW_RPC_PROFILE
   fg_profile_leave();
+#endif
+#if GW_DIRECT_HANDOFF
+  fg_env_box.callout = NULL;
+  fg_env_box.dctx = NULL;
+  fg_env_box.owner_tp = 0;
 #endif
   gid = -1;
   current = NULL;

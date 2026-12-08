@@ -27,6 +27,94 @@ gw_arm64_fast_callin_idx:
     adrp x16, gw_arm64_fast_bindings
     add x16, x16, :lo12:gw_arm64_fast_bindings
     ldr x17, [x16, w17, uxtw #3]
+    tbnz x17, #0, .Lfast_fp_entry
+
+/* Integer/reference-only fast call-in (no FP args/return; skips d0..d7). */
+gw_arm64_fast_callin_int:
+    .cfi_startproc
+    sub sp, sp, #704
+    .cfi_def_cfa_offset 704
+    stp x29, x30, [sp, #0]
+    .cfi_offset x29, -704
+    .cfi_offset x30, -696
+    stp x19, x20, [sp, #16]
+    .cfi_offset x19, -688
+    .cfi_offset x20, -680
+    mov x29, sp
+    mov x19, x17
+
+    stp x0, x1, [sp, #32]
+    stp x2, x3, [sp, #48]
+    stp x4, x5, [sp, #64]
+    stp x6, x7, [sp, #80]
+
+    /* void *gw_fast_callin_enter(b, env, xregs, &state) */
+    mov x0, x19
+    ldr x1, [sp, #32]
+    add x2, sp, #32
+    add x3, sp, #96
+    bl gw_fast_callin_enter
+    cbz x0, .Lfast_int_abort
+
+    mov x16, x0
+    ldr x20, [sp, #112]             /* state.domain_ctx */
+
+    mov x9, sp
+    str x9, [x20, #0]               /* ctx->exchange.host.sp */
+    str x18, [x20, #120]            /* ctx->exchange.host.saved[12] */
+    mrs x10, fpcr
+    mrs x11, fpsr
+    stp x10, x11, [x20, #192]       /* ctx->exchange.host.saved[21..22] */
+
+    ldr x0, [sp, #96]               /* state.guest_env */
+    ldr x1, [sp, #40]
+    ldp x2, x3, [sp, #48]
+    ldp x4, x5, [sp, #64]
+    ldp x6, x7, [sp, #80]
+    ldr x9, [sp, #104]              /* state.guest_sp (16-byte aligned) */
+
+    mov sp, x9
+    blr x16
+
+    /* Restore Host x18 BEFORE moving sp back onto the Host stack. */
+    ldr x18, [x20, #120]
+    ldp x10, x11, [x20, #192]
+    mrs x12, fpcr
+    cmp x10, x12
+    b.eq .Lfast_int_skip_fpcr
+    msr fpcr, x10
+.Lfast_int_skip_fpcr:
+    mrs x13, fpsr
+    cmp x11, x13
+    b.eq .Lfast_int_skip_fpsr
+    msr fpsr, x11
+.Lfast_int_skip_fpsr:
+    ldr x9, [x20, #0]
+    mov sp, x9
+
+    mov x2, x0
+    mov x0, x19
+    add x1, sp, #96
+    bl gw_fast_callin_leave
+
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp, #0]
+    add sp, sp, #704
+    .cfi_def_cfa_offset 0
+    ret
+
+.Lfast_int_abort:
+    mov x0, xzr
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp, #0]
+    add sp, sp, #704
+    .cfi_def_cfa_offset 0
+    ret
+    .cfi_endproc
+
+.balign 16
+.Lfast_fp_entry:
+    bic x17, x17, #1
 gw_arm64_fast_callin:
     .cfi_startproc
     sub sp, sp, #768

@@ -124,6 +124,8 @@ void gw_dlopen_leave(uint64_t);
    another thread's scope or a transferable pin. */
 int gw_dlopen_scope_enter(uint64_t);
 int gw_dlopen_scope_leave(uint64_t);
+int gw_dlopen_scope_enter_cached(uint64_t, void **node_cache);
+int gw_dlopen_scope_leave_cached(uint64_t, void *node);
 /* Id of the most recently committed open, 0 if none. A snapshot for
    diagnostics only: it pins nothing and proves nothing about state. */
 uint64_t gw_dlopen_last_handle(void);

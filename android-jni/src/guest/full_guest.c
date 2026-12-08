@@ -16,7 +16,7 @@
 #include "jni_capabilities.h"
 
 struct full_bridge *G;
-__thread int gid = -1, gdepth;
+__thread int gid = -1;
 JavaVM fg_vm;
 static jint guest_jni_version;
 
@@ -26,7 +26,7 @@ struct fg_extended_table {
 };
 
 static const struct fg_extended_table fg_table;
-__thread JNIEnv fg_env = &fg_table.base;
+__thread struct gw_guest_env_box fg_env_box = {.env = &fg_table.base};
 
 __thread uint64_t gmodule;
 #if GW_RPC_PROFILE

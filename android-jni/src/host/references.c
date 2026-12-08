@@ -23,7 +23,8 @@ struct handle {
 };
 static struct gw_slot_store *handles;
 static pthread_mutex_t handles_lock = PTHREAD_MUTEX_INITIALIZER;
-static _Atomic uint64_t field_epoch;
+_Atomic uint64_t gw_host_field_epoch;
+#define field_epoch gw_host_field_epoch
 static _Atomic uint64_t ref_epoch;
 static _Atomic uint64_t method_epoch;
 static uint64_t id_revision; /* Protected by handles_lock. */
@@ -413,7 +414,12 @@ jobject fh_ref(struct host_context *c, jobject token) {
 
 #if GW_ENTRY_LOCAL_REFERENCES
   if (gw_entry_ref_tagged(token)) {
-    jobject value = gw_entry_refs_get(carrier_frame(c), token);
+    struct entry_local_frame *frame = carrier_frame(c);
+    jobject value = gw_entry_ref_fast_resolve(frame, token);
+    if (__builtin_expect(value != NULL, 1)) {
+      return value;
+    }
+    value = gw_entry_refs_get(frame, token);
     if (value) {
       return value;
     }

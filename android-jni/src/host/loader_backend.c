@@ -189,6 +189,14 @@ int gw_loader_scope_leave(uint64_t id) {
   return gw_dlopen_scope_leave(id);
 }
 
+int gw_loader_scope_enter_cached(uint64_t id, void **node_cache) {
+  return gw_dlopen_scope_enter_cached(id, node_cache);
+}
+
+int gw_loader_scope_leave_cached(uint64_t id, void *node) {
+  return gw_dlopen_scope_leave_cached(id, node);
+}
+
 uint64_t gw_loader_last_handle(void) {
   return gw_dlopen_last_handle();
 }

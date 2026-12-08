@@ -118,10 +118,11 @@ for i, (ret, name, ts) in enumerate(api):
         continue
     if name in callout_apis:
         g.append("#if GW_DIRECT_HANDOFF && !FB_TRACK_JNI_HITS")
-        g.append(" if (env == &fg_env && gdepth >= 0) {")
-        g.append("  struct jni_domain_context *dctx = NULL;")
-        g.append("  const struct gw_host_callout_table *co = gw_domain_direct_callout(&dctx);")
-        g.append("  if (co) {")
+        g.append(" if (__builtin_expect(env != NULL && *env == &fg_table.base, 1)) {")
+        g.append("  const struct gw_guest_env_box *ge = (const struct gw_guest_env_box *)env;")
+        g.append("  const struct gw_host_callout_table *co = ge->callout;")
+        g.append("  if (__builtin_expect(co != NULL && ge->depth >= 0 && ge->owner_tp == gw_guest_tp(), 1)) {")
+        g.append("   struct jni_domain_context *dctx = ge->dctx;")
         fp_arg = None
         int_args = []
         for k, t in enumerate(ts):

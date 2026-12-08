@@ -80,8 +80,7 @@ const Guard = struct {
     index: u32,
     fallback: ?*c_int,
 
-    fn enter(binding: *const anyopaque, active: *c_int) Guard {
-        const node = current_binding_thread orelse acquireBindingThread();
+    fn enterWithNode(binding: *const anyopaque, active: *c_int, node: ?*BindingThread) Guard {
         if (node) |slot| {
             const d = slot.depth.load(.monotonic);
             if (d < max_nested_bindings) {
@@ -98,6 +97,10 @@ const Guard = struct {
         }
         _ = @atomicRmw(c_int, active, .Add, 1, .acq_rel);
         return .{ .node = null, .index = 0, .fallback = active };
+    }
+
+    fn enter(binding: *const anyopaque, active: *c_int) Guard {
+        return enterWithNode(binding, active, current_binding_thread orelse acquireBindingThread());
     }
 
     fn leave(self: Guard) void {
@@ -215,6 +218,22 @@ fn guardEnter(binding: *const anyopaque, active: *c_int, out: *GuardHandle) call
     };
 }
 
+fn guardEnterCached(binding: *const anyopaque, active: *c_int, out: *GuardHandle, node_cache: *?*anyopaque) callconv(.c) void {
+    const node: ?*BindingThread = if (node_cache.*) |ptr|
+        @ptrCast(@alignCast(ptr))
+    else blk: {
+        const fresh = current_binding_thread orelse acquireBindingThread();
+        node_cache.* = fresh;
+        break :blk fresh;
+    };
+    const g = Guard.enterWithNode(binding, active, node);
+    out.* = .{
+        .node = g.node,
+        .index = g.index,
+        .used_fallback = @intFromBool(g.fallback != null),
+    };
+}
+
 fn guardLeave(handle: *const GuardHandle, active: *c_int) callconv(.c) void {
     const g = Guard{
         .node = if (handle.node) |ptr| @ptrCast(@alignCast(ptr)) else null,
@@ -228,5 +247,6 @@ comptime {
     @export(&enter, .{ .name = "gw_host_forward_entry", .visibility = .hidden });
     @export(&bindingInUse, .{ .name = "gw_host_binding_in_use", .visibility = .hidden });
     @export(&guardEnter, .{ .name = "gw_host_binding_guard_enter", .visibility = .hidden });
+    @export(&guardEnterCached, .{ .name = "gw_host_binding_guard_enter_cached", .visibility = .hidden });
     @export(&guardLeave, .{ .name = "gw_host_binding_guard_leave", .visibility = .hidden });
 }

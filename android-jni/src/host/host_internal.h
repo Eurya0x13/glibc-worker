@@ -81,7 +81,8 @@ struct binding {
   int entry_local;
 #if defined(__aarch64__)
   uint8_t fast_ref_mask;
-  uint8_t fast_callin;
+  uint8_t
+      fast_callin; /* 1 = full (with FP), 2 = int-only (no FP save/restore) */
   uint16_t fast_slot;
 #endif
 #endif
@@ -97,6 +98,7 @@ extern struct full_bridge *gw_host_bridge;
 extern JavaVM *gw_host_vm;
 extern jint gw_host_jni_version;
 extern __thread struct host_context *gw_host_current;
+extern _Atomic uint64_t gw_host_field_epoch;
 extern jclass gw_host_helper_class;
 extern jmethodID gw_host_describe_method, gw_host_declaring_method;
 jobject fh_add_ref(struct host_context *, jobject, int);

@@ -35,10 +35,26 @@ extern DOMAIN_INTERNAL struct gw_jni_bootstrap gw_jni_startup;
 extern DOMAIN_INTERNAL _Atomic int domains_created, domains_finished;
 extern DOMAIN_INTERNAL _Atomic int fail_next_context, expected_errors;
 #if defined(__ANDROID__) && defined(__aarch64__)
+struct gw_borrowed_host_stack;
+struct gw_borrowed_carrier_state;
+
+struct gw_carrier_fast_tls {
+  struct host_context *host;
+  struct jni_domain_context *domain;
+  struct gw_borrowed_host_stack *borrowed_stack;
+  struct gw_borrowed_carrier_state *borrowed_carrier;
+  void *binding_thread;
+  void *module_thread;
+  uint64_t epoch_next;
+  uint64_t epoch_end;
+};
+
 extern DOMAIN_INTERNAL int gw_domain_borrowed_x18;
-DOMAIN_INTERNAL int gw_domain_fast_enter(struct jni_domain_context **out_ctx,
-                                         uintptr_t *out_platform_tp);
-DOMAIN_INTERNAL void gw_domain_fast_leave(uintptr_t platform_tp);
+extern DOMAIN_INTERNAL __thread struct gw_carrier_fast_tls gw_carrier_tls;
+DOMAIN_INTERNAL int gw_domain_fast_enter_tls(struct gw_carrier_fast_tls *tls,
+                                             uintptr_t *out_platform_tp);
+DOMAIN_INTERNAL void gw_domain_fast_leave_tls(struct gw_carrier_fast_tls *tls,
+                                              uintptr_t platform_tp);
 #endif
 DOMAIN_INTERNAL int gw_domain_host_active(void);
 DOMAIN_INTERNAL int gw_domain_borrowed(void);

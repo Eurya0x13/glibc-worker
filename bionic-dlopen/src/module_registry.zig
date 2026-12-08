@@ -358,10 +358,9 @@ fn quarantine() callconv(.c) void {
     expeditedBarrier();
 }
 
-fn scopeEnter(raw: u64) callconv(.c) c_int {
+fn scopeEnterWithNode(raw: u64, node: *ThreadNode) c_int {
     const id = Handle.decode(raw) orelse return 0;
     const index = id.slot.index();
-    const node = getThreadNode() orelse return 0;
     const cur = node.loadLease(index);
     const slot = &registry.slots[index];
 
@@ -405,10 +404,25 @@ fn scopeEnter(raw: u64) callconv(.c) c_int {
     return 1;
 }
 
-fn scopeLeave(raw: u64) callconv(.c) c_int {
+fn scopeEnter(raw: u64) callconv(.c) c_int {
+    const node = getThreadNode() orelse return 0;
+    return scopeEnterWithNode(raw, node);
+}
+
+fn scopeEnterCached(raw: u64, node_cache: *?*anyopaque) callconv(.c) c_int {
+    const node: *ThreadNode = if (node_cache.*) |ptr|
+        @ptrCast(@alignCast(ptr))
+    else blk: {
+        const fresh = getThreadNode() orelse return 0;
+        node_cache.* = fresh;
+        break :blk fresh;
+    };
+    return scopeEnterWithNode(raw, node);
+}
+
+fn scopeLeaveWithNode(raw: u64, node: *ThreadNode) c_int {
     const id = Handle.decode(raw) orelse return 0;
     const index = id.slot.index();
-    const node = current_thread_node orelse return 0;
     var cur = node.loadLease(index);
     if (!cur.holdsScope(id.generation)) return 0;
 
@@ -435,6 +449,19 @@ fn scopeLeave(raw: u64) callconv(.c) c_int {
         if (st.closing) gw_loader_scope_drained();
     }
     return 1;
+}
+
+fn scopeLeave(raw: u64) callconv(.c) c_int {
+    const node = current_thread_node orelse return 0;
+    return scopeLeaveWithNode(raw, node);
+}
+
+fn scopeLeaveCached(raw: u64, cached: ?*anyopaque) callconv(.c) c_int {
+    const node: *ThreadNode = if (cached) |ptr|
+        @ptrCast(@alignCast(ptr))
+    else
+        current_thread_node orelse return 0;
+    return scopeLeaveWithNode(raw, node);
 }
 
 const Diagnostic = extern struct { code: c_int, message: [512]u8 };
@@ -607,6 +634,8 @@ fn finishClose(raw: u64, closed: c_int) callconv(.c) void {
 comptime {
     @export(&scopeEnter, .{ .name = "gw_dlopen_scope_enter" });
     @export(&scopeLeave, .{ .name = "gw_dlopen_scope_leave" });
+    @export(&scopeEnterCached, .{ .name = "gw_dlopen_scope_enter_cached" });
+    @export(&scopeLeaveCached, .{ .name = "gw_dlopen_scope_leave_cached" });
     @export(&isQuarantined, .{ .name = "gw_dlopen_is_quarantined" });
 
     @export(&isQuarantined, .{ .name = "gw_module_is_quarantined", .visibility = .hidden });

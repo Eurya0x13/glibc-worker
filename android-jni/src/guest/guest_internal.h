@@ -5,11 +5,34 @@
 #include "direct_handoff.h"
 #include "direct_callout.h"
 #pragma GCC visibility push(hidden)
+
+struct gw_guest_env_box {
+  JNIEnv env; /* Must stay at offset 0 so &fg_env == (JNIEnv *)&fg_env_box. */
+  struct jni_domain_context *dctx;
+  const struct gw_host_callout_table *callout;
+  uintptr_t owner_tp;
+  int depth;
+};
+
+static inline uintptr_t gw_guest_tp(void) {
+#if defined(__aarch64__)
+  return (uintptr_t)__builtin_thread_pointer();
+#elif defined(__x86_64__)
+  uintptr_t tp;
+  __asm__("mov %%fs:0, %0" : "=r"(tp));
+  return tp;
+#else
+  return 0;
+#endif
+}
+
 /* GNU thread-local state, resolved by the selected GNU TLS provider. */
 extern struct full_bridge *G;
-extern __thread int gid, gdepth;
+extern __thread int gid;
 extern __thread uint64_t gmodule;
-extern __thread JNIEnv fg_env;
+extern __thread struct gw_guest_env_box fg_env_box;
+#define fg_env (fg_env_box.env)
+#define gdepth (fg_env_box.depth)
 extern JavaVM fg_vm;
 void fg_execute(struct fb_call *);
 void fg_execute_direct(struct fb_call *);

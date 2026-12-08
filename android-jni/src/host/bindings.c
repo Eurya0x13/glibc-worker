@@ -330,7 +330,7 @@ __attribute__((visibility(
     "hidden"))) struct binding *gw_arm64_fast_bindings[GW_ARM64_FAST_SLOTS];
 static _Atomic uint64_t fast_slot_bits[GW_ARM64_FAST_SLOTS / 64];
 
-static int alloc_fast_slot(struct binding *b) {
+static int alloc_fast_slot(struct binding *b, int has_fp) {
   for (int w = 0; w < GW_ARM64_FAST_SLOTS / 64; w++) {
     uint64_t cur =
         atomic_load_explicit(&fast_slot_bits[w], memory_order_relaxed);
@@ -341,7 +341,8 @@ static int alloc_fast_slot(struct binding *b) {
                                                 memory_order_acq_rel,
                                                 memory_order_relaxed)) {
         int slot = w * 64 + bit;
-        gw_arm64_fast_bindings[slot] = b;
+        gw_arm64_fast_bindings[slot] =
+            (struct binding *)((uintptr_t)b | (uintptr_t)(has_fp ? 1U : 0U));
         return slot;
       }
     }
@@ -361,6 +362,7 @@ struct gw_fast_callin_state {
   uintptr_t guest_sp;
   struct jni_domain_context *domain_ctx;
   struct host_context *host_ctx;
+  struct gw_carrier_fast_tls *tls;
   struct gw_binding_guard guard;
   uint64_t provider;
   uint64_t saved_module;
@@ -379,13 +381,14 @@ _Static_assert(offsetof(struct gw_fast_callin_state, guest_env) == 0 &&
                    offsetof(struct gw_fast_callin_state, guest_sp) == 8 &&
                    offsetof(struct gw_fast_callin_state, domain_ctx) == 16 &&
                    sizeof(struct gw_fast_callin_state) <= 608 &&
-                   sizeof(jvalue) == sizeof(uint64_t),
+                   sizeof(jvalue) == sizeof(uint64_t) &&
+                   _Alignof(struct binding) >= 2,
                "ARM64 fast call-in frame ABI");
 
 __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
     struct binding *b, JNIEnv *env, uint64_t *xregs,
     struct gw_fast_callin_state *state) {
-  if (gw_dlopen_is_quarantined()) {
+  if (__builtin_expect(gw_dlopen_is_quarantined(), 0)) {
     if (!(*env)->ExceptionCheck(env)) {
       jclass error = (*env)->FindClass(env, "java/lang/UnsatisfiedLinkError");
       if (error) {
@@ -397,42 +400,46 @@ __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
     return NULL;
   }
 
+  struct gw_carrier_fast_tls *tls = &gw_carrier_tls;
   uint64_t provider =
       b->origin.retention == FB_CODE_INDEPENDENT ? b->origin.module : 0;
-  gw_host_binding_guard_enter(b, &b->active, &state->guard);
-  if (!gw_loader_scope_enter(b->module)) {
+  gw_host_binding_guard_enter_cached(b, &b->active, &state->guard,
+                                     &tls->binding_thread);
+  if (__builtin_expect(
+          !gw_loader_scope_enter_cached(b->module, &tls->module_thread), 0)) {
     gw_host_binding_guard_leave(&state->guard, &b->active);
     fh_throw(env, FB_FAILURE_STATE, "Guest binding or its provider is retired");
     return NULL;
   }
-  if (provider && !gw_loader_scope_enter(provider)) {
-    gw_loader_scope_leave(b->module);
+  if (__builtin_expect(provider && !gw_loader_scope_enter_cached(
+                                       provider, &tls->module_thread),
+                       0)) {
+    gw_loader_scope_leave_cached(b->module, tls->module_thread);
     gw_host_binding_guard_leave(&state->guard, &b->active);
     fh_throw(env, FB_FAILURE_STATE, "Guest binding or its provider is retired");
     return NULL;
   }
 
-  struct host_context *c = gw_host_current;
+  struct host_context *c = tls->host;
   if (__builtin_expect(!c || c->env != env, 0)) {
     c = fh_context(env, NULL);
     if (!c) {
       if (provider) {
-        gw_loader_scope_leave(provider);
+        gw_loader_scope_leave_cached(provider, tls->module_thread);
       }
-      gw_loader_scope_leave(b->module);
+      gw_loader_scope_leave_cached(b->module, tls->module_thread);
       gw_host_binding_guard_leave(&state->guard, &b->active);
       return NULL;
     }
   }
 
-  struct jni_domain_context *ctx = NULL;
   uintptr_t platform_tp = 0;
-  int domain_err = gw_domain_fast_enter(&ctx, &platform_tp);
+  int domain_err = gw_domain_fast_enter_tls(tls, &platform_tp);
   if (__builtin_expect(domain_err, 0)) {
     if (provider) {
-      gw_loader_scope_leave(provider);
+      gw_loader_scope_leave_cached(provider, tls->module_thread);
     }
-    gw_loader_scope_leave(b->module);
+    gw_loader_scope_leave_cached(b->module, tls->module_thread);
     gw_host_binding_guard_leave(&state->guard, &b->active);
     fh_throw(env, FB_FAILURE_STATE,
              domain_err == GW_E_QUARANTINED
@@ -442,13 +449,14 @@ __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
     return NULL;
   }
 
+  struct jni_domain_context *ctx = tls->domain;
   if (__builtin_expect(c->depth + 1 >= FB_DEPTH, 0) &&
       !fb_ensure_frame(ctx->direct_context, c->depth + 1)) {
-    gw_domain_fast_leave(platform_tp);
+    gw_domain_fast_leave_tls(tls, platform_tp);
     if (provider) {
-      gw_loader_scope_leave(provider);
+      gw_loader_scope_leave_cached(provider, tls->module_thread);
     }
-    gw_loader_scope_leave(b->module);
+    gw_loader_scope_leave_cached(b->module, tls->module_thread);
     gw_host_binding_guard_leave(&state->guard, &b->active);
     fh_throw(env, FB_FAILURE_MEMORY, "Cannot grow Host bridge frames");
     atomic_fetch_add(&gw_host_bridge->errors, 1);
@@ -459,6 +467,7 @@ __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
   state->guest_sp = (ctx->exchange.guest.sp - 16) & ~(uintptr_t)15;
   state->domain_ctx = ctx;
   state->host_ctx = c;
+  state->tls = tls;
   state->provider = provider;
   state->saved_host_sp = ctx->exchange.host.sp;
   state->saved_guest_sp = ctx->exchange.guest.sp;
@@ -471,8 +480,9 @@ __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
   state->saved_guest_module = *ctx->guest_module;
 
   c->module = b->module;
-  c->local_depth++;
-  c->entry_local_depth = c->local_depth;
+  int next_depth = c->local_depth + 1;
+  c->local_depth = next_depth;
+  c->entry_local_depth = next_depth;
   c->entry_vm_frame_pushed = 0;
   c->marshal_error = 0;
   c->depth++;
@@ -491,7 +501,33 @@ __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
       slots[count++] = reg;
     }
   }
-  if (!fh_add_entry_refs(c, &state->entry_ref, (jvalue *)xregs, slots, count)) {
+  int pushed_inline = 0;
+#ifndef GW_TEST_LOCAL_REF_COUNTS
+  if (count == 0 || tls->epoch_end - tls->epoch_next >= (uint64_t)count ||
+      gw_entry_refs_lease(&tls->epoch_next, &tls->epoch_end)) {
+    uint64_t first = tls->epoch_next;
+    tls->epoch_next = first + (uint64_t)count;
+    struct entry_local_frame *ef = &state->entry_ref;
+    ef->previous = c->entry_ref;
+    ef->first_epoch = first;
+    ef->argc = (unsigned)count;
+    ef->live = (unsigned)count;
+    ef->level = next_depth;
+    ef->has_table_refs = 0;
+    ef->callback_live = 0;
+    ef->overflow = NULL;
+    for (int i = 0; i < count; i++) {
+      int reg = slots[i];
+      ef->references[i] = (jobject)(uintptr_t)xregs[reg];
+      xregs[reg] =
+          (uint64_t)(uintptr_t)gw_entry_ref_encode(first + (uint64_t)i);
+    }
+    c->entry_ref = ef;
+    pushed_inline = 1;
+  }
+#endif
+  if (__builtin_expect(!pushed_inline, 0) &&
+      !fh_add_entry_refs(c, &state->entry_ref, (jvalue *)xregs, slots, count)) {
     if (count == 1) {
       jvalue *arg = &((jvalue *)xregs)[slots[0]];
       arg->l = fh_add_ref(c, arg->l, H_LOCAL);
@@ -499,8 +535,8 @@ __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
       fh_add_local_args(c, (jvalue *)xregs, slots, count);
     }
   }
-  if (c->marshal_error) {
-    fh_drop_locals(c, state->saved_local_depth + 1);
+  if (__builtin_expect(c->marshal_error, 0)) {
+    fh_drop_locals(c, next_depth);
     *ctx->guest_module = state->saved_guest_module;
     (*ctx->guest_depth)--;
     c->depth--;
@@ -509,11 +545,11 @@ __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
     c->entry_local_depth = state->saved_entry_depth;
     c->local_depth = state->saved_local_depth;
     c->module = state->saved_module;
-    gw_domain_fast_leave(platform_tp);
+    gw_domain_fast_leave_tls(tls, platform_tp);
     if (provider) {
-      gw_loader_scope_leave(provider);
+      gw_loader_scope_leave_cached(provider, tls->module_thread);
     }
-    gw_loader_scope_leave(b->module);
+    gw_loader_scope_leave_cached(b->module, tls->module_thread);
     gw_host_binding_guard_leave(&state->guard, &b->active);
     return NULL;
   }
@@ -525,6 +561,7 @@ __attribute__((visibility("hidden"))) uint64_t gw_fast_callin_leave(
     struct binding *b, struct gw_fast_callin_state *state, uint64_t raw_ret) {
   struct host_context *c = state->host_ctx;
   struct jni_domain_context *ctx = state->domain_ctx;
+  struct gw_carrier_fast_tls *tls = state->tls;
   JNIEnv *env = c->env;
 
   ctx->exchange.host.sp = state->saved_host_sp;
@@ -534,12 +571,31 @@ __attribute__((visibility("hidden"))) uint64_t gw_fast_callin_leave(
   c->depth--;
 
   uint64_t out = raw_ret;
-  jobject ref =
-      b->plan.result == 'L' ? fh_ref(c, (jobject)(uintptr_t)raw_ret) : NULL;
-  if (c->entry_vm_frame_pushed) {
+  jobject ref = NULL;
+  if (__builtin_expect(b->plan.result == 'L', 0) && raw_ret) {
+    jobject tok = (jobject)(uintptr_t)raw_ret;
+    if (gw_entry_ref_tagged(tok)) {
+      ref = gw_entry_ref_fast_resolve(c->entry_ref, tok);
+    }
+    if (!ref) {
+      ref = fh_ref(c, tok);
+    }
+  }
+  if (__builtin_expect(c->entry_vm_frame_pushed, 0)) {
     ref = (*env)->PopLocalFrame(env, ref);
   }
+#ifndef GW_TEST_LOCAL_REF_COUNTS
+  if (__builtin_expect(c->entry_ref == &state->entry_ref &&
+                           !state->entry_ref.has_table_refs &&
+                           !state->entry_ref.overflow,
+                       1)) {
+    c->entry_ref = state->entry_ref.previous;
+  } else {
+    fh_drop_locals(c, state->saved_local_depth + 1);
+  }
+#else
   fh_drop_locals(c, state->saved_local_depth + 1);
+#endif
   if (b->plan.result == 'L') {
     out = (uint64_t)(uintptr_t)ref;
   }
@@ -550,11 +606,11 @@ __attribute__((visibility("hidden"))) uint64_t gw_fast_callin_leave(
   c->local_depth = state->saved_local_depth;
   c->module = state->saved_module;
 
-  gw_domain_fast_leave(state->platform_tp);
-  if (state->provider) {
-    gw_loader_scope_leave(state->provider);
+  gw_domain_fast_leave_tls(tls, state->platform_tp);
+  if (__builtin_expect(state->provider != 0, 0)) {
+    gw_loader_scope_leave_cached(state->provider, tls->module_thread);
   }
-  gw_loader_scope_leave(b->module);
+  gw_loader_scope_leave_cached(b->module, tls->module_thread);
   gw_host_binding_guard_leave(&state->guard, &b->active);
   return out;
 }
@@ -608,10 +664,12 @@ int fh_binding_prepare(struct binding *b, uint64_t module, uintptr_t guest,
       }
     }
     if (int_regs <= 6 && fp_regs <= 8) {
-      int slot = alloc_fast_slot(b);
+      int has_fp =
+          fp_regs > 0 || b->plan.result == 'F' || b->plan.result == 'D';
+      int slot = alloc_fast_slot(b, has_fp);
       if (slot >= 0) {
         b->fast_ref_mask = ref_mask;
-        b->fast_callin = 1;
+        b->fast_callin = has_fp ? 1 : 2;
         b->fast_slot = (uint16_t)slot;
         b->closure = NULL;
         b->code = (void *)(gw_arm64_fast_stubs +

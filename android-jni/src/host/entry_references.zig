@@ -318,11 +318,33 @@ fn resolveArgs(top: ?*Frame, args: [*]Value, types: [*]const u8, count: c_int, s
     return @intCast(shared_count);
 }
 
+fn reserveLease(out_start: *u64, out_end: *u64) callconv(.c) c_int {
+    var first = @atomicLoad(u64, &next_lease, .monotonic);
+    while (first < epoch_limit) {
+        first = @cmpxchgWeak(u64, &next_lease, first, first + lease_size, .monotonic, .monotonic) orelse {
+            out_start.* = first;
+            out_end.* = first + lease_size;
+            return 1;
+        };
+    }
+    return 0;
+}
+
 comptime {
     std.debug.assert(epoch_limit % lease_size == 0);
     std.debug.assert(@sizeOf(Value) == 8 and @alignOf(Value) == 8);
     std.debug.assert(@sizeOf(Frame) == 392 and @alignOf(Frame) == 8);
+    std.debug.assert(@offsetOf(Frame, "previous") == 0 and
+        @offsetOf(Frame, "first_epoch") == 8 and
+        @offsetOf(Frame, "argc") == 16 and
+        @offsetOf(Frame, "live") == 20 and
+        @offsetOf(Frame, "level") == 24 and
+        @offsetOf(Frame, "has_table_refs") == 28 and
+        @offsetOf(Frame, "callback_live") == 32 and
+        @offsetOf(Frame, "references") == 88 and
+        @offsetOf(Frame, "overflow") == 384);
     @export(&begin, .{ .name = "gw_entry_refs_begin", .visibility = .hidden });
+    @export(&reserveLease, .{ .name = "gw_entry_refs_lease", .visibility = .hidden });
     @export(&add, .{ .name = "gw_entry_refs_add", .visibility = .hidden });
     @export(&markShared, .{ .name = "gw_entry_refs_mark_shared", .visibility = .hidden });
     @export(&get, .{ .name = "gw_entry_refs_get", .visibility = .hidden });

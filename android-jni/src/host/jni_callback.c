@@ -346,13 +346,48 @@ static void co_ExceptionClear(void *opaque) {
   (*c->env)->ExceptionClear(c->env);
 }
 
+static inline jobject co_ref(struct host_context *c, jobject ref) {
+  if (!ref) {
+    return NULL;
+  }
+#if GW_ENTRY_LOCAL_REFERENCES
+  if (__builtin_expect(gw_entry_ref_tagged(ref), 1)) {
+    jobject resolved = gw_entry_ref_fast_resolve(c->entry_ref, ref);
+    if (__builtin_expect(resolved != NULL, 1)) {
+      return resolved;
+    }
+  }
+#endif
+  return fh_ref(c, ref);
+}
+
+static inline jfieldID co_field_id(struct host_context *c, jfieldID fid) {
+  jobject tok = (jobject)fid;
+  if (!tok) {
+    return NULL;
+  }
+  uint64_t epoch =
+      atomic_load_explicit(&gw_host_field_epoch, memory_order_acquire);
+  if (__builtin_expect(epoch == c->field_cache_epoch && epoch != UINT64_MAX,
+                       1)) {
+    uintptr_t bits = (uintptr_t)tok;
+    size_t idx = (size_t)((bits ^ (bits >> 32) ^ (bits >> 16)) &
+                          (GW_FIELD_CACHE_SLOTS - 1));
+    struct field_cache_entry *e = &c->field_cache[idx];
+    if (__builtin_expect(e->token == tok && e->value != NULL, 1)) {
+      return (jfieldID)e->value;
+    }
+  }
+  return (jfieldID)fh_id(c, tok, H_FIELD);
+}
+
 static jboolean co_IsSameObject(void *opaque, jobject a, jobject b) {
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jobject ra = fh_ref(c, a);
-  jobject rb = fh_ref(c, b);
-  if (c->marshal_error) {
+  jobject ra = co_ref(c, a);
+  jobject rb = co_ref(c, b);
+  if (__builtin_expect(c->marshal_error, 0)) {
     c->marshal_error = prev;
     return JNI_FALSE;
   }
@@ -365,8 +400,8 @@ static jsize co_GetArrayLength(void *opaque, jarray array) {
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jarray ra = (jarray)fh_ref(c, array);
-  if (c->marshal_error) {
+  jarray ra = (jarray)co_ref(c, array);
+  if (__builtin_expect(c->marshal_error, 0)) {
     c->marshal_error = prev;
     return 0;
   }
@@ -379,8 +414,8 @@ static void *co_GetDirectBufferAddress(void *opaque, jobject buf) {
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jobject rb = fh_ref(c, buf);
-  if (c->marshal_error) {
+  jobject rb = co_ref(c, buf);
+  if (__builtin_expect(c->marshal_error, 0)) {
     c->marshal_error = prev;
     return NULL;
   }
@@ -393,8 +428,8 @@ static jlong co_GetDirectBufferCapacity(void *opaque, jobject buf) {
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jobject rb = fh_ref(c, buf);
-  if (c->marshal_error) {
+  jobject rb = co_ref(c, buf);
+  if (__builtin_expect(c->marshal_error, 0)) {
     c->marshal_error = prev;
     return -1;
   }
@@ -408,8 +443,8 @@ static void *co_GetPrimitiveArrayCritical(void *opaque, jarray array,
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jarray ra = (jarray)fh_ref(c, array);
-  if (c->marshal_error) {
+  jarray ra = (jarray)co_ref(c, array);
+  if (__builtin_expect(c->marshal_error, 0)) {
     c->marshal_error = prev;
     return NULL;
   }
@@ -426,8 +461,8 @@ static void co_ReleasePrimitiveArrayCritical(void *opaque, jarray array,
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jarray ra = (jarray)fh_ref(c, array);
-  if (c->marshal_error) {
+  jarray ra = (jarray)co_ref(c, array);
+  if (__builtin_expect(c->marshal_error, 0)) {
     c->marshal_error = prev;
     return;
   }
@@ -443,8 +478,8 @@ static void co_GetByteArrayRegion(void *opaque, jbyteArray array, jsize start,
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jbyteArray ra = (jbyteArray)fh_ref(c, array);
-  if (c->marshal_error) {
+  jbyteArray ra = (jbyteArray)co_ref(c, array);
+  if (__builtin_expect(c->marshal_error, 0)) {
     c->marshal_error = prev;
     return;
   }
@@ -457,8 +492,8 @@ static void co_SetByteArrayRegion(void *opaque, jbyteArray array, jsize start,
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jbyteArray ra = (jbyteArray)fh_ref(c, array);
-  if (c->marshal_error) {
+  jbyteArray ra = (jbyteArray)co_ref(c, array);
+  if (__builtin_expect(c->marshal_error, 0)) {
     c->marshal_error = prev;
     return;
   }
@@ -471,8 +506,8 @@ static jbyte *co_GetByteArrayElements(void *opaque, jbyteArray array,
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jbyteArray ra = (jbyteArray)fh_ref(c, array);
-  if (c->marshal_error) {
+  jbyteArray ra = (jbyteArray)co_ref(c, array);
+  if (__builtin_expect(c->marshal_error, 0)) {
     c->marshal_error = prev;
     return NULL;
   }
@@ -486,8 +521,8 @@ static void co_ReleaseByteArrayElements(void *opaque, jbyteArray array,
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jbyteArray ra = (jbyteArray)fh_ref(c, array);
-  if (c->marshal_error) {
+  jbyteArray ra = (jbyteArray)co_ref(c, array);
+  if (__builtin_expect(c->marshal_error, 0)) {
     c->marshal_error = prev;
     return;
   }
@@ -501,9 +536,9 @@ static void co_ReleaseByteArrayElements(void *opaque, jbyteArray array,
     struct host_context *c = opaque;                                          \
     int prev = c->marshal_error;                                              \
     c->marshal_error = 0;                                                     \
-    jobject ro = fh_ref(c, obj);                                              \
-    jfieldID rf = (jfieldID)fh_id(c, (jobject)fid, H_FIELD);                  \
-    if (c->marshal_error) {                                                   \
+    jobject ro = co_ref(c, obj);                                              \
+    jfieldID rf = co_field_id(c, fid);                                        \
+    if (__builtin_expect(c->marshal_error, 0)) {                              \
       c->marshal_error = prev;                                                \
       return (Type)0;                                                         \
     }                                                                         \
@@ -518,9 +553,9 @@ static void co_ReleaseByteArrayElements(void *opaque, jbyteArray array,
     struct host_context *c = opaque;                                          \
     int prev = c->marshal_error;                                              \
     c->marshal_error = 0;                                                     \
-    jobject ro = fh_ref(c, obj);                                              \
-    jfieldID rf = (jfieldID)fh_id(c, (jobject)fid, H_FIELD);                  \
-    if (c->marshal_error) {                                                   \
+    jobject ro = co_ref(c, obj);                                              \
+    jfieldID rf = co_field_id(c, fid);                                        \
+    if (__builtin_expect(c->marshal_error, 0)) {                              \
       c->marshal_error = prev;                                                \
       return;                                                                 \
     }                                                                         \
@@ -553,8 +588,8 @@ static jobject co_GetObjectField(void *opaque, jobject obj, jfieldID fid) {
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jobject ro = fh_ref(c, obj);
-  jfieldID rf = (jfieldID)fh_id(c, (jobject)fid, H_FIELD);
+  jobject ro = co_ref(c, obj);
+  jfieldID rf = co_field_id(c, fid);
   if (c->marshal_error || !ensure_vm_local_frame(c)) {
     c->marshal_error = prev;
     return NULL;
@@ -576,9 +611,9 @@ static void co_SetObjectField(void *opaque, jobject obj, jfieldID fid,
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jobject ro = fh_ref(c, obj);
-  jfieldID rf = (jfieldID)fh_id(c, (jobject)fid, H_FIELD);
-  jobject rv = fh_ref(c, val);
+  jobject ro = co_ref(c, obj);
+  jfieldID rf = co_field_id(c, fid);
+  jobject rv = co_ref(c, val);
   if (c->marshal_error) {
     c->marshal_error = prev;
     return;
@@ -591,7 +626,7 @@ static void co_DeleteLocalRef(void *opaque, jobject ref) {
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jobject rr = fh_ref(c, ref);
+  jobject rr = co_ref(c, ref);
   if (c->marshal_error) {
     c->marshal_error = prev;
     return;
@@ -605,7 +640,7 @@ static jobject co_NewLocalRef(void *opaque, jobject ref) {
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jobject rr = fh_ref(c, ref);
+  jobject rr = co_ref(c, ref);
   if (c->marshal_error || !ensure_vm_local_frame(c)) {
     c->marshal_error = prev;
     return NULL;
@@ -635,7 +670,7 @@ static jobject co_PopLocalFrame(void *opaque, jobject result) {
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jobject rr = fh_ref(c, result);
+  jobject rr = co_ref(c, result);
   if (c->marshal_error) {
     c->marshal_error = prev;
     return NULL;
@@ -658,7 +693,7 @@ static jclass co_GetObjectClass(void *opaque, jobject obj) {
   struct host_context *c = opaque;
   int prev = c->marshal_error;
   c->marshal_error = 0;
-  jobject ro = fh_ref(c, obj);
+  jobject ro = co_ref(c, obj);
   if (c->marshal_error || !ensure_vm_local_frame(c)) {
     c->marshal_error = prev;
     return NULL;
