@@ -144,11 +144,11 @@ def emit_rpc_body(out, idx, ret_type, arg_types, dispatch="fg_rpc"):
         out.append(" (void)result;")
 
 
-def emit_slot_method(ret, name, ts):
+def emit_slot_adapter(ret, name, ts, elements=None):
     # On AAPCS64 the final va_list is an indirect aggregate. It occupies
     # exactly one integer register, just like the A form's jvalue pointer.
     # The caller's argument storage stays live across this synchronous call.
-    assert len(ts) <= 4 and ts[-1] in ("const jvalue*", "va_list")
+    assert 1 <= len(ts) <= 4 and "..." not in ts
     args = [f"a{k + 1}" for k in range(len(ts))]
     params = ["struct host_context *c"] + [f"{t} {a}" for t, a in zip(ts, args)]
     methods.append(f"static {ret} slot_{name}(" + ", ".join(params) + ") {")
@@ -158,8 +158,18 @@ def emit_slot_method(ret, name, ts):
     if ts[-1] == "va_list":
         methods.append(f" va_list va; va_copy(va, {args[-1]});")
         args[-1] = "va"
+    callee = f"host_jni(c)->{name}"
+    if elements:
+        # Keep the same copy cache, release modes and successful isCopy
+        # publication as the ordinary VM-handle dispatcher below.
+        callee = f"fh_{elements[1].lower()}_{elements[2].lower()}_elements"
+        if elements[1] == "Get":
+            methods.append(" jboolean copy = JNI_FALSE;")
+            args[1] = "a2 ? &copy : NULL"
     assign = "" if ret == "void" else f"{ret} value = "
-    methods.append(f" {assign}host_jni(c)->{name}(c->env, " + ", ".join(args) + ");")
+    methods.append(f" {assign}{callee}(c->env, " + ", ".join(args) + ");")
+    if elements and elements[1] == "Get":
+        methods.append(" if (value && a2) *a2 = copy;")
     if ts[-1] == "va_list":
         methods.append(" va_end(va);")
     if ret == "void":
@@ -170,12 +180,25 @@ def emit_slot_method(ret, name, ts):
     slots.append(f" GW_ROUTE_METHOD({name}),")
 
 
+primitive = "(Boolean|Byte|Char|Short|Int|Long|Float|Double)"
+
 for i, (ret, name, ts) in enumerate(api):
     invocation = name.startswith(("Call", "NewObject")) and "jmethodID" in ts
+    array_elements = re.fullmatch(rf"(Get|Release){primitive}ArrayElements", name)
     # Ellipsis calls can consume x5 and stack arguments. Keep their original
     # Guest va_start and V dispatch, even when the VM offers slot routing.
     if invocation and name.endswith(("A", "V")):
-        emit_slot_method(ret, name, ts)
+        assert ts[-1] in ("const jvalue*", "va_list")
+        emit_slot_adapter(ret, name, ts)
+    elif name not in callout_apis:
+        if array_elements or name in {"GetObjectArrayElement", "GetStaticObjectField"}:
+            emit_slot_adapter(ret, name, ts, array_elements)
+        elif (name in {
+            "GetStringLength", "GetStringUTFLength", "GetStringRegion", "GetStringUTFRegion",
+            "SetObjectArrayElement", "SetStaticObjectField",
+        } or re.fullmatch(rf"(Get|Set)(Static{primitive}Field|{primitive}ArrayRegion)", name)):
+            assert len(ts) <= 4 and ret not in refs
+            slots.append(f" GW_ROUTE_LEAF({name}),")
     params = ["JNIEnv *env"] + [
         f"{t} a{k + 1}" if t != "..." else "..." for k, t in enumerate(ts)
     ]
@@ -228,7 +251,7 @@ for i, (ret, name, ts) in enumerate(api):
         leaf = name in {
             "ExceptionCheck", "ExceptionClear", "IsSameObject", "GetArrayLength",
             "GetDirectBufferAddress", "GetDirectBufferCapacity",
-        } or re.fullmatch(r"(Get|Set)(Boolean|Byte|Char|Short|Int|Long|Float|Double)Field", name)
+        } or re.fullmatch(rf"(Get|Set){primitive}Field", name)
         # GetVersion is local. Methods use the typed adapters above.
         if name != "GetVersion" and not invocation:
             assert len(ts) <= 4 and not {"...", "va_list"}.intersection(ts)
@@ -359,10 +382,6 @@ for i, (ret, name, ts) in enumerate(api):
         decoded_method = method
         vals[-1] = "values"
         callname = name[:-1] + "A" if name.endswith(("A", "V")) else name + "A"
-    array_elements = re.fullmatch(
-        r"(Get|Release)(Boolean|Byte|Char|Short|Int|Long|Float|Double)ArrayElements",
-        callname,
-    )
     callee = (
         f"fh_{array_elements[1].lower()}_{array_elements[2].lower()}_elements"
         if array_elements
