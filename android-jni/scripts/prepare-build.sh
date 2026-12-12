@@ -17,6 +17,13 @@ for file in "build/glibc-runtime/$GW_ABI/$GW_LOADER" \
     exit 2
   }
 done
-mkdir -p "$project/build/jni-include"
-cp "$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/jni.h" \
-  "$project/build/jni-include/"
+include="$project/build/jni-include"
+header="$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/jni.h"
+mkdir -p "$include"
+# Host tests and other ABI builds may be reading this shared header.
+if ! cmp -s "$header" "$include/jni.h"; then
+  staged=$(mktemp "$include/jni.h.XXXXXXXX")
+  trap 'rm -f "$staged"' EXIT
+  install -m 644 "$header" "$staged"
+  mv -f "$staged" "$include/jni.h"
+fi

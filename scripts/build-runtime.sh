@@ -129,6 +129,12 @@ if ((level >= 3)); then
     -DGW_JRE_ADAPTER_HEADER="${GW_JRE_ADAPTER_HEADER:-}")
   build_project jvm-jni "${adapter_args[@]}"
   jvm-jni/scripts/package-runtime.sh "$out" "$ccndk"
+elif ((level == 2)); then
+  android-jni/scripts/package-bridge.sh "$out" "$ccndk"
+  # An incremental switch from the legacy package must drop its private API.
+  if [[ -f "$out/include/jvm_adapter.h" ]]; then
+    unlink "$out/include/jvm_adapter.h"
+  fi
 fi
 
 printf '%s\n' "abi=$GW_ABI" "projects=$module" "contexts=$contexts" \

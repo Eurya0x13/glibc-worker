@@ -167,7 +167,7 @@ def build_tests(output, jdk):
     ]
     java += [
         ROOT / "android-jni/src/java/dev/glibc/worker" / (name + ".java")
-        for name in ("BridgeTypes", "GuestImages")
+        for name in ("BridgeTypes", "GuestImages", "GuestLibraries")
     ]
     run([jdk / "bin/javac", "--release", "8", "-d", classes, *java])
     run(

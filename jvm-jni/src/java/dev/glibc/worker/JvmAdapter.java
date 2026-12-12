@@ -1,10 +1,8 @@
 package dev.glibc.worker;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
-import java.net.InetAddress;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** Shared helpers for reviewed JVM loader profiles. */
@@ -23,12 +21,7 @@ public final class JvmAdapter {
    * ARM64 borrowed carrier that uses x18. Supply any readable regular file from startup.
    */
   public static void prepareSignalRegistrations(String readableFile) throws IOException {
-    // Loading libnet and first using a FileChannel can each set SIGRTMAX - 2.
-    // https://github.com/openjdk/jdk17u/blob/master/src/java.base/unix/native/libnio/ch/NativeThread.c
-    InetAddress.getLoopbackAddress();
-    try (FileInputStream input = new FileInputStream(readableFile)) {
-      input.getChannel().size();
-    }
+    GuestLibraries.prepareSignalRegistrations(readableFile);
   }
 
   /**

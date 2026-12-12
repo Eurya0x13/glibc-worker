@@ -2,9 +2,11 @@ package dev.glibc.worker;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
@@ -18,6 +20,19 @@ import java.util.Map;
 /** Prepares GNU loader search entries for the Guest libraries installed with the app. */
 public final class GuestLibraries {
   private GuestLibraries() {}
+
+  /**
+   * Completes HotSpot's lazy networking and NIO signal registrations before starting an
+   * ARM64 borrowed carrier that uses x18. Supply any readable regular file from startup.
+   */
+  public static void prepareSignalRegistrations(String readableFile) throws IOException {
+    // Loading libnet and first using a FileChannel can each set SIGRTMAX - 2.
+    // https://github.com/openjdk/jdk17u/blob/master/src/java.base/unix/native/libnio/ch/NativeThread.c
+    InetAddress.getLoopbackAddress();
+    try (FileInputStream input = new FileInputStream(readableFile)) {
+      input.getChannel().size();
+    }
+  }
 
   /**
    * Verifies bundled Guest libraries against the matching glibc-libs.tsv asset and closes the
