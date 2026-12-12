@@ -30,28 +30,36 @@ GNU 侧由本项目 `build-guest.sh` 单独构建，通过环境变量显式指�
 
 `include/jni_vm_adapter.h` 定义安装/恢复钩子表，必须在 bridge 初始化前注册。未请求 `GW_HOST_VM_ADAPTER` 时不调用它；没有注册却请求该 flag 会失败。只使用 `GW_HOST_VM_ADAPTER`，已删除 JRE17 旧名称别名。私有实现与固定 profile 属于 jvm-jni。
 
-当前协议、导出名和公开 JNI loader ABI 保留。`host_bridge.h` v2 中的历史 `jre_library_path` 字段仅传给可选适配层；不会被本项目用于推断 JRE 私有布局。
+使用 `GW_HOST_BRIDGE_CONFIG_V2` 时，桥接库仅将 `jre_library_path` 传给可选适配层，不据此推断 JRE 私有布局。
 
-ARM64 虚拟机可以通过同一头文件查询桩表。先查 V5，缺少导出符号时依次尝试 V3、V2 和 V1。
-若已导出的查询函数返回空指针，则禁用 Guest 包装器生成。只要生成的代码还可能调用桥接库，
-就需要保留映射。V3 记录载体线程的 TLS 和嵌套调用的 Guest 栈状态。
-虚拟机管理本地引用帧，桥接库检查模块生命周期并处理回调。默认使用独立的 Guest 环境和引用令牌。
+ARM64 虚拟机按下表的顺序查询 `include/jni_vm_adapter.h` 中的可选桩表。
+
+| 导出函数 | 载体状态 |
+| --- | --- |
+| `gw_jni_get_guest_stubs_v5` | HotSpot 发布和恢复 Guest 栈与域。 |
+| `gw_jni_get_guest_stubs_v3` | SDK 发布和恢复 Guest 栈与域。 |
+| `gw_jni_get_guest_stubs_v2` | 虚拟机在载体上缓存原生 TLS 地址。 |
+| `gw_jni_get_guest_stubs_v1` | 包装器调用 SDK，不使用 TLS 缓存。 |
+
+只有缺少导出符号时才尝试下一项。若查询函数返回空指针，则使用普通 JNI 包装器。
+只要生成的代码还可能调用桥接库，就需要保留映射。虚拟机管理本地引用帧，
+桥接库检查模块生命周期并处理回调。默认使用独立的 Guest 环境和引用令牌。
 
 ### BambooJDK 21 的可选 JNI 路由
 
 在 Android ARM64 上使用配套的 Host 和 Guest 库以及声明 `guest_env_router=1` 的虚拟机。
 启动前设置 `gw_host_bridge_config.flags`，同一次运行中所有模块共用一种引用表示。
 
-- V16 设置 `GW_HOST_VM_ENV`。借用的 JavaThread 向 Guest 暴露本线程的真实 `JNIEnv*`，由 HotSpot 根据当前栈路由调用。保留引用令牌。
-- V17 设置 `GW_HOST_VM_ENV | GW_HOST_VM_HANDLES`。直接传递 VM 的 JNI 句柄、方法 ID 和字段 ID。局部引用受原 JNI 线程和帧作用域约束，跨线程保存对象需创建全局引用。过期句柄不能再依赖令牌检查拦截。
+- **共享环境**。设置 `GW_HOST_VM_ENV`。借用的 JavaThread 向 Guest 暴露本线程的真实 `JNIEnv*`，由 HotSpot 根据当前栈路由调用。保留引用令牌。
+- **共享环境和虚拟机句柄**。设置 `GW_HOST_VM_ENV | GW_HOST_VM_HANDLES`。直接传递 VM 的 JNI 句柄、方法 ID 和字段 ID。局部引用受原 JNI 线程和帧作用域约束，跨线程保存对象需创建全局引用。过期句柄不能再依赖令牌检查拦截。
 
-V17 下，虚拟机可以在启动时提供可选的 `gw_jni_set_slot_router_v1` 接口。在借用的 ARM64 线程上，HotSpot 核对环境、线程及栈范围后，直接调用 SDK 为对应签名注册的入口。SDK 读取虚拟机当前的 JNI 函数表，保留局部帧、数组副本和临界区的原有处理。载体在 GNU TLS 析构前清空活动上下文。未注册的槽、旧虚拟机和记录 JNI 命中次数的构建仍走原有路径。
+使用虚拟机句柄时，虚拟机可以在启动时提供可选的 `gw_jni_set_slot_router_v1` 接口。在借用的 ARM64 线程上，HotSpot 核对环境、线程及栈范围后，直接调用 SDK 为对应签名注册的入口。SDK 读取虚拟机当前的 JNI 函数表，保留局部帧、数组副本和临界区的原有处理。载体在 GNU TLS 析构前清空活动上下文。未注册的槽、旧虚拟机和记录 JNI 命中次数的构建仍走原有路径。
 
-V17 还支持可选的 `gw_jni_set_array_router_v1`。当虚拟机提供副本缓存时，16 个基本类型数组 Elements 槽都通过当前 JNI 函数表调用原始取出和释放接口。此时 SDK 在整个运行时关闭自己的缓存，包括附加线程的辅助路径。旧虚拟机仍走原有策略。选择条件和诊断见[数组副本缓存](ARRAY_COPY_CACHE.md)。
+虚拟机句柄模式还支持可选的 `gw_jni_set_array_router_v1`。当虚拟机提供副本缓存时，16 个基本类型数组 Elements 槽都通过当前 JNI 函数表调用原始取出和释放接口。此时 SDK 在整个运行时关闭自己的缓存，包括附加线程的辅助路径。旧虚拟机仍走原有策略。选择条件和诊断见[数组副本缓存](ARRAY_COPY_CACHE.md)。
 
 独立 GNU 线程通过 JavaVM 代理附加。启用路由且 VM 提供 `guest_peer_router=1` 时，辅助线程向 HotSpot 注册 GNU 线程的栈范围和线程指针。GNU 线程拿到辅助线程的真实 `JNIEnv*`，调用仍由辅助线程执行。辅助线程先撤销路由，再释放本地帧并分离。原生句柄模式允许附加时用全局引用指定 Java 线程组。旧版 VM 继续使用私有环境。借用线程保留内部回调状态。单独请求句柄模式或缺少相应 VM 路由时启动失败。
 
-双方都支持 V5 桩表（`guest_inline_v5=1`）时，HotSpot 负责编译和解释执行两条内联路径的 Guest 栈与域状态发布及恢复。V3 仍由 SDK 管理这两个字段。桩表版本与引用模式独立选择。提供 `guest_process_init=1` 的 VM 在桥接库记录进程信号处理状态前初始化 ProcessImpl。
+清单中的 `guest_inline_v5=1` 表示 HotSpot 支持在编译和解释执行两条内联路径上发布和恢复 Guest 栈与域。桩表与引用模式独立选择。提供 `guest_process_init=1` 的 VM 在桥接库记录进程信号处理状态前初始化 ProcessImpl。
 
 ## 测试与验证边界
 

@@ -30,15 +30,23 @@ Android also needs NDK toolchain options. The JDK builds Java 8 helper JARs only
 
 `include/jni_vm_adapter.h` defines install/restore hooks registered before bridge initialization. They are invoked only for `GW_HOST_VM_ADAPTER`; requesting it without registration fails. The old JRE17 naming alias was removed. Private implementation and pinned profiles belong to jvm-jni.
 
-Existing protocols, exports and public JNI loader ABI are retained. The historical `jre_library_path` field in host configuration v2 is forwarded only to the optional adapter; this project does not infer private JRE layouts from it.
+With `GW_HOST_BRIDGE_CONFIG_V2`, the bridge forwards `jre_library_path`
+to the optional adapter. The bridge does not infer a private JRE layout.
 
-On ARM64 a VM can query the optional stub tables in the same header. Query
-V5 first, then V3, V2 and V1 in order when a symbol is absent. If the
-selected getter returns null, use ordinary JNI wrappers. The VM must keep the
-bridge mapped while generated code may call it. V3 exposes per-carrier
-TLS and nested Guest stack state. The VM owns the frame. The bridge checks
-module lifetime and routes callbacks. Private Guest environments and
-reference tokens remain the default.
+On ARM64 the VM queries the optional stub tables in `include/jni_vm_adapter.h`
+in this order.
+
+| Export | Carrier state |
+| --- | --- |
+| `gw_jni_get_guest_stubs_v5` | HotSpot publishes and restores the Guest stack and domain. |
+| `gw_jni_get_guest_stubs_v3` | The SDK publishes and restores the pair. |
+| `gw_jni_get_guest_stubs_v2` | The VM caches the native TLS address on the carrier. |
+| `gw_jni_get_guest_stubs_v1` | The wrapper calls the SDK without a TLS cache. |
+
+Try the next export only if the symbol is absent. If a getter returns null,
+use ordinary JNI wrappers. Keep the bridge mapped while generated code can
+call it. The VM owns the frame. The bridge checks module lifetime and routes
+callbacks. Private Guest environments and reference tokens remain the default.
 
 ### Optional BambooJDK 21 JNI routing
 
@@ -46,15 +54,15 @@ Use matched Host and Guest libraries on Android ARM64 with a VM advertising
 `guest_env_router=1`. Set `gw_host_bridge_config.flags` before startup.
 All modules in one runtime must use the same reference representation.
 
-- V16 uses `GW_HOST_VM_ENV`. A borrowed JavaThread exposes its own
-  `JNIEnv*` to Guest code. HotSpot routes calls by stack. Reference tokens
-  stay enabled.
-- V17 uses `GW_HOST_VM_ENV | GW_HOST_VM_HANDLES`. JNI handles, method IDs
-  and field IDs pass through unchanged. Local references obey the original
-  JNI thread and frame rules. Use global references across threads. Token
-  checks cannot catch expired handles in this mode.
+- **Shared environment.** Set `GW_HOST_VM_ENV` to expose the borrowed
+  JavaThread's own `JNIEnv*` to Guest code. HotSpot routes calls by stack.
+  The SDK still translates reference tokens.
+- **Shared environment and VM handles.** Set `GW_HOST_VM_ENV | GW_HOST_VM_HANDLES`
+  to pass JNI handles, method IDs and field IDs through unchanged. Local
+  references obey JNI thread and frame rules. Use global references across
+  threads. Token checks cannot catch expired handles in this mode.
 
-For V17 the VM can offer the optional `gw_jni_set_slot_router_v1`
+With VM handles, HotSpot can offer the optional `gw_jni_set_slot_router_v1`
 extension at startup. On a borrowed ARM64 thread HotSpot checks the
 environment, owning thread and stack before calling an SDK entry directly.
 The SDK selects eligible signatures and reads the live VM function table.
@@ -62,8 +70,8 @@ Local frames, array copies and critical access retain their normal handling.
 Before GNU TLS teardown the carrier clears its active context. Empty slots,
 older VMs and builds that count JNI hits keep their usual dispatch path.
 
-An optional `gw_jni_set_array_router_v1` offer lets V17 pass all 16
-primitive Elements slots to a VM with its own copy cache. The VM sees the
+With VM handles, `gw_jni_set_array_router_v1` lets a VM with its own
+copy cache service all 16 primitive array Elements slots. The VM sees the
 original get and release calls through the live JNI table. The SDK then
 disables its own pools for the whole runtime, including attached helpers.
 Without the offer, the SDK keeps its existing array policy. See
@@ -78,9 +86,8 @@ an attach can supply a global reference to a Java thread group. Older VMs
 keep the private environment. Borrowed threads retain internal callback
 state. Requesting handles alone or routing without VM support fails startup.
 
-When both sides support stub table V5 (`guest_inline_v5=1`), HotSpot owns
-publication and restoration of the active Guest stack and domain in both
-compiled and interpreted inline entries. V3 keeps the SDK-managed pair.
+The manifest flag `guest_inline_v5=1` advertises VM management of the
+Guest stack and domain for compiled and interpreted inline entries.
 Stub selection is independent of the reference mode. With
 `guest_process_init=1`, the VM initializes ProcessImpl before the bridge
 records the process signal dispositions.

@@ -90,24 +90,27 @@ arms the one-shot stop request and checks that a second request returns
 `FULL_HOST_SHUTDOWN`, followed by `BAMBOO_GUEST_EXIT destroy=0 stopped=1`.
 The default run still checks explicit Stop and retry.
 
-With `guest_inline_v5=1` and a V5 SDK, expect `BAMBOO_GUEST_DISPATCH version=5`.
+With `guest_inline_v5=1` and the `gw_jni_get_guest_stubs_v5` export,
+expect `BAMBOO_GUEST_DISPATCH version=5` for VM-managed carrier state.
 Use `-e guestInline v3` to select SDK-managed carrier state in the same APK.
-With only `guest_inline=1` or a V3 SDK, expect version 3.
-The functional build wraps the V3 or V5 callbacks to verify actual entries,
+When only SDK-managed inline dispatch is available, expect
+`BAMBOO_GUEST_DISPATCH version=3`.
+The functional build wraps the inline callbacks to verify actual entries,
 matching exits and restoration of the enclosing carrier. It fills all
 integer registers, reenters Java, checks exception identity and forces GC
 inside a nested call. `BAMBOO_INLINE_WRAPPERS` counts generated wrappers.
 `BAMBOO_INLINE_CALLS` counts executed calls. The timing build always uses
-the original SDK callbacks. Use `-e guestInline off` for V2 or `-e guestTls off`
-for V1, one option per fresh process.
+the original SDK callbacks. Use `-e guestInline off` for cached TLS without
+inline calls or `-e guestTls off` for uncached wrappers. Start a fresh
+process for each option.
 
-For `guest_interpreter=1` and a V3 or V5 SDK, pass `-e guestInterpreter on` to
-the functional build. This starts HotSpot with `-Xint -Xcheck:jni`.
+For `guest_interpreter=1` and an SDK with inline dispatch, pass
+`-e guestInterpreter on` to the functional build. This starts HotSpot with `-Xint -Xcheck:jni`.
 Expect no compiled Guest wrappers and positive nested inline call counts.
 
-For a manifest with `guest_tls=1` and an SDK with the V2 dispatch table,
+For a manifest with `guest_tls=1` and the `gw_jni_get_guest_stubs_v2` export,
 `BAMBOO_GUEST_DISPATCH version=2` confirms selection. Pass `-e guestTls off`
-to run the V1 wrapper with the same APK. Use a fresh process for each arm.
+to run uncached wrappers in the same APK. Use a fresh process for each arm.
 The VM-owned cache holds the native TLS address for that carrier. Releasing
 and adopting a Guest context still clears and reinitializes the TLS contents.
 
@@ -245,11 +248,15 @@ The run must finish with `Zstd benchmark image retired`. Compare matching
 chunk sizes and payloads across builds. This synthetic input measures the
 original codec and JNI together.
 
-With the ARM64 BambooJDK 21 profile advertising `guest_env_router=1`,
-pass `-e guestJni compat`, `-e guestJni env` or `-e guestJni handles`
-to `am instrument` for the default, V16 or V17 mode. Verify
-`BAMBOO_JNI_MODE version=0`, `16` or `17` respectively. A mode change
-requires a fresh process. Use the same APK for all three modes.
+When the ARM64 BambooJDK 21 profile advertises `guest_env_router=1`, run
+`am instrument` with one of these options. Use the same APK and a fresh
+process for each mode. Check `BAMBOO_JNI_MODE` in the native log.
+
+| Option | Guest environment | References | Expected log field |
+| --- | --- | --- | --- |
+| `-e guestJni compat` | Private | SDK tokens | `version=0` |
+| `-e guestJni env` | HotSpot | SDK tokens | `version=16` |
+| `-e guestJni handles` | HotSpot | VM handles | `version=17` |
 
 Use `--boundary-cost handles` for a CheckJNI identity probe. It compares the
 entry JNIEnv with GetEnv, both forms of repeated AttachCurrentThread and a
@@ -292,10 +299,10 @@ argument array, `va_list` and ellipsis. Add `--jvmti-header /path/to/jvmti.h`
 from the matching JDK to replace, chain and restore `GetLongField`,
 `CallStaticLongMethodA`, `CallStaticLongMethodV`, `GetIntArrayElements`
 and `ReleaseIntArrayElements` on the live VM.
-Expect `BOUNDARY_JVMTI calls=1 restored=1` on each side. Bionic and V17
-report `static_a=1 static_v=1`. The Guest token path decodes both calls
-into argument arrays and reports `static_a=2 static_v=0`. Each side must
-also report `get=1 release=1` for the small integer array.
+Expect `BOUNDARY_JVMTI calls=1 restored=1` on each side. Bionic and Guest
+with VM handles report `static_a=1 static_v=1`. The Guest token path
+decodes both calls into argument arrays and reports `static_a=2 static_v=0`.
+Each side must also report `get=1 release=1` for the small integer array.
 The same GNU pthread attaches in daemon and regular mode in successive
 cycles. Each cycle checks repeated attachment, thread name, daemon state,
 environment identity and detached GetEnv. With `guest_peer_router=1` on both

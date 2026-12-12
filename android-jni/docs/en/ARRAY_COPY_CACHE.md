@@ -7,7 +7,7 @@ Only one pool implementation is active for a runtime.
 
 ## VM-owned copies
 
-On borrowed ARM64 with V17 handles, a VM can offer
+On borrowed ARM64 threads using VM handles, a VM can offer
 `gw_jni_set_array_router_v1` alongside `gw_jni_set_slot_router_v1`.
 The SDK accepts this route when the selected JNI provider is `libjvm.so`,
 slot routing is active and the cache is enabled. The 16 Elements entries
