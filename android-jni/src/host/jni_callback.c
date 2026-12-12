@@ -550,6 +550,15 @@ static jlong co_GetDirectBufferCapacity(void *opaque, jobject buf) {
   return res;
 }
 
+/* VM slots receive real handles. Both dispatchers must still keep the carrier
+ * alive while a successful critical access is outstanding. */
+static void *slot_GetPrimitiveArrayCritical(struct host_context *c, jarray array,
+                                           jboolean *isCopy) {
+  void *res = host_jni(c)->GetPrimitiveArrayCritical(c->env, array, isCopy);
+  if (res) c->critical++;
+  return res;
+}
+
 static __attribute__((noinline, cold)) void *co_GetPrimitiveArrayCritical_slow(
     struct host_context *c, jarray array, jboolean *isCopy) {
   int prev = c->marshal_error;
@@ -559,10 +568,7 @@ static __attribute__((noinline, cold)) void *co_GetPrimitiveArrayCritical_slow(
     c->marshal_error = prev;
     return NULL;
   }
-  void *res = host_jni(c)->GetPrimitiveArrayCritical(c->env, ra, isCopy);
-  if (res) {
-    c->critical++;
-  }
+  void *res = slot_GetPrimitiveArrayCritical(c, ra, isCopy);
   c->marshal_error = prev;
   return res;
 }
@@ -574,11 +580,13 @@ static void *co_GetPrimitiveArrayCritical(void *opaque, jarray array,
   if (__builtin_expect(!co_ref_try_fast(c, array, &ra), 0)) {
     return co_GetPrimitiveArrayCritical_slow(c, array, isCopy);
   }
-  void *res = host_jni(c)->GetPrimitiveArrayCritical(c->env, (jarray)ra, isCopy);
-  if (res) {
-    c->critical++;
-  }
-  return res;
+  return slot_GetPrimitiveArrayCritical(c, (jarray)ra, isCopy);
+}
+
+static void slot_ReleasePrimitiveArrayCritical(struct host_context *c, jarray array,
+                                               void *carray, jint mode) {
+  if (c->critical) c->critical--;
+  host_jni(c)->ReleasePrimitiveArrayCritical(c->env, array, carray, mode);
 }
 
 static __attribute__((noinline, cold)) void
@@ -606,10 +614,7 @@ static void co_ReleasePrimitiveArrayCritical(void *opaque, jarray array,
     co_ReleasePrimitiveArrayCritical_slow(c, array, carray, mode);
     return;
   }
-  if (c->critical) {
-    c->critical--;
-  }
-  host_jni(c)->ReleasePrimitiveArrayCritical(c->env, (jarray)ra, carray, mode);
+  slot_ReleasePrimitiveArrayCritical(c, (jarray)ra, carray, mode);
 }
 
 static void co_GetByteArrayRegion(void *opaque, jbyteArray array, jsize start,
@@ -874,6 +879,12 @@ static jclass co_GetObjectClass(void *opaque, jobject obj) {
 
 #if defined(__ANDROID__) && defined(__aarch64__)
 #include "generated/host-methods.inc"
+
+static jobject slot_PopLocalFrame(struct host_context *c, jobject result) {
+  jobject promoted = host_jni(c)->PopLocalFrame(c->env, result);
+  c->local_depth--;
+  return promoted;
+}
 
 /* The VM only supplies the validated carrier and the registered fifth
    argument. The leaf trampoline loads a live VM table entry. Typed calls

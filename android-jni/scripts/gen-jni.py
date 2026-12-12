@@ -275,11 +275,19 @@ for i, (ret, name, ts) in enumerate(api):
         leaf = name in {
             "ExceptionCheck", "ExceptionClear", "IsSameObject", "GetArrayLength",
             "GetDirectBufferAddress", "GetDirectBufferCapacity",
+            "DeleteLocalRef", "SetObjectField", "GetByteArrayRegion", "SetByteArrayRegion",
         } or re.fullmatch(rf"(Get|Set){primitive}Field", name)
         # GetVersion is local. Methods use the typed adapters above.
         if name != "GetVersion" and not invocation:
             assert len(ts) <= 4 and not {"...", "va_list"}.intersection(ts)
-            slots.append(f" GW_ROUTE_{'LEAF' if leaf else 'TYPED'}({name}),")
+            if name in ("GetObjectField", "GetObjectClass", "NewLocalRef"):
+                # SDK-owned wrappers still need the lazy VM local frame.
+                emit_slot_adapter(ret, name, ts)
+            elif name in ("GetPrimitiveArrayCritical", "ReleasePrimitiveArrayCritical",
+                          "PopLocalFrame"):
+                slots.append(f" GW_ROUTE_METHOD({name}),")
+            else:
+                slots.append(f" GW_ROUTE_{'LEAF' if leaf else 'TYPED'}({name}),")
         if leaf:
             g.append("#if defined(__aarch64__)")
             g.append("   if (dctx->vm_callout) {")
