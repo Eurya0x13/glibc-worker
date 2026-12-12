@@ -1,6 +1,7 @@
 /* Production loader, plain C transport. No VM or second libc is simulated. */
 #define _GNU_SOURCE
 #include "dlopen_backend.h"
+#include "internal/dlopen_scope_plan.h"
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -14,6 +15,8 @@ static unsigned checks;
 static _Atomic unsigned closes;
 static uint64_t enter_during_probe;
 static int reject_close;
+static const _Atomic uint8_t *quarantined;
+static unsigned planned;
 
 #define CHECK(expression)                                         \
   do {                                                            \
@@ -38,10 +41,17 @@ static int resolve(void *ctx, const char *path, char image[GW_LOADER_PATH],
 static int load(void *ctx, uint64_t id, const char *image, int32_t *metadata,
                 struct gw_loader_error *error) {
   (void)ctx;
-  (void)id;
   (void)image;
   (void)error;
 
+  /* Before publication the loader grants entry only to the initializer.
+     A prepared plan must leave that decision to the general path. */
+  struct gw_dlopen_scope_plan plan;
+  gw_dlopen_prepare_scope(id, &plan);
+  void *cache = NULL;
+  CHECK(gw_dlopen_scope_enter_cached(id, &cache));
+  CHECK(!gw_dlopen_try_scope(&plan, cache, quarantined));
+  CHECK(gw_dlopen_scope_leave_cached(id, cache));
   *metadata = 71;
   return GW_OK;
 }
@@ -141,9 +151,47 @@ static void *closer(void *opaque) {
   return NULL;
 }
 
-static void cross_thread(uint64_t id, void **cache) {
+static void planned_scopes(uint64_t id, void *cache) {
+  struct gw_dlopen_scope_plan plan;
+  gw_dlopen_prepare_scope(0, &plan);
+  CHECK(!plan.lifetime && !gw_dlopen_try_scope(&plan, cache, quarantined));
+  gw_dlopen_prepare_scope(id, &plan);
+  CHECK(!gw_dlopen_try_scope(&plan, NULL, quarantined));
+  CHECK(!gw_dlopen_try_scope(&plan, cache, NULL));
+  if (!plan.lifetime) return; /* Kernel has no expedited writer barrier. */
+
+  planned++;
+  _Atomic uint8_t blocked = 1;
+  CHECK(!gw_dlopen_try_scope(&plan, cache, &blocked));
+  _Atomic uint64_t *outer = gw_dlopen_try_scope(&plan, cache, quarantined);
+  CHECK(outer && !gw_dlopen_try_scope(&plan, cache, &blocked));
+  CHECK(gw_dlopen_scope_enter_cached(id, &cache));
+  _Atomic uint64_t *inner = gw_dlopen_try_scope(&plan, cache, quarantined);
+  CHECK(outer == inner);
+  gw_dlopen_end_scope(&plan, inner);
+  CHECK(gw_dlopen_scope_leave(id));
+  busy(id, 0);
+  gw_dlopen_end_scope(&plan, outer);
+  CHECK(!gw_dlopen_scope_leave_cached(id, cache));
+
+  CHECK(gw_dlopen_scope_enter(id));
+  inner = gw_dlopen_try_scope(&plan, cache, quarantined);
+  CHECK(inner == outer);
+  gw_dlopen_end_scope(&plan, inner);
+  busy(id, 0);
+  CHECK(gw_dlopen_scope_leave(id));
+}
+
+static void cross_thread(uint64_t id, void **cache,
+                         const struct gw_dlopen_scope_plan *plan) {
   unsigned before = closes;
-  CHECK(gw_dlopen_scope_enter_cached(id, cache));
+  _Atomic uint64_t *lease = NULL;
+  if (plan && plan->lifetime) {
+    lease = gw_dlopen_try_scope(plan, *cache, quarantined);
+    CHECK(lease);
+  } else {
+    CHECK(gw_dlopen_scope_enter_cached(id, cache));
+  }
   CHECK(gw_dlopen_enter(id));
   struct closing test = {.id = id, .foreign_leave = -1};
   pthread_t thread;
@@ -156,6 +204,7 @@ static void cross_thread(uint64_t id, void **cache) {
   CHECK(!atomic_load(&test.foreign_leave) && !atomic_load(&test.done));
   CHECK(!gw_dlopen_scope_enter(id) && !gw_dlopen_enter(id));
   CHECK(!gw_dlopen_scope_enter_cached(id, cache));
+  if (plan) CHECK(!gw_dlopen_try_scope(plan, *cache, quarantined));
   struct gw_loader_error error;
   void *entry = (void *)(uintptr_t)1;
   CHECK(api->find(NULL, id, "scope", NULL, &entry, &error) == GW_ERROR &&
@@ -166,7 +215,11 @@ static void cross_thread(uint64_t id, void **cache) {
   CHECK(api->module_state(id) == GW_MODULE_CLOSING && closes == before &&
         !atomic_load(&test.done));
 
-  CHECK(gw_dlopen_scope_leave_cached(id, *cache));
+  if (lease) {
+    gw_dlopen_end_scope(plan, lease);
+  } else {
+    CHECK(gw_dlopen_scope_leave_cached(id, *cache));
+  }
   CHECK(!pthread_join(thread, NULL));
   CHECK(test.result == GW_OK && atomic_load(&test.done) &&
         closes == before + 1);
@@ -207,6 +260,8 @@ int main(void) {
   struct gw_loader_error error;
   CHECK(gw_dlopen_configure(&config, &error) == GW_OK);
   CHECK(gw_dlopen_activate(&error) == GW_OK);
+  quarantined = (const _Atomic uint8_t *)gw_dlopen_quarantined_ptr();
+  CHECK(quarantined);
 
   const char *temp = getenv("TMPDIR");
   char directory[256];
@@ -261,16 +316,29 @@ int main(void) {
   CHECK(gw_dlopen_scope_leave_cached(a, cache));
   CHECK(!gw_dlopen_scope_leave_cached(a, cache));
 
-  cross_thread(a, &cache);
+  for (unsigned i = 0; i < FB_MODULES; i++) {
+    planned_scopes(modules[i].handle, cache);
+  }
+  CHECK(planned == 0 || planned == FB_MODULES);
+  cross_thread(modules[2].handle, &cache, NULL);
+  CHECK(api->open(NULL, paths[2], GW_OPEN_GUEST, &modules[2], &error) == GW_OK);
+
+  struct gw_dlopen_scope_plan stale;
+  gw_dlopen_prepare_scope(a, &stale);
+  cross_thread(a, &cache, &stale);
+  CHECK(!gw_dlopen_try_scope(&stale, cache, quarantined));
 
   CHECK(api->open(NULL, paths[0], GW_OPEN_GUEST, &modules[0], &error) == GW_OK);
   uint64_t reused = modules[0].handle;
   CHECK(reused != a && fb_module_index(reused) == fb_module_index(a));
   CHECK(api->module_state(a) == GW_MODULE_STALE);
+  CHECK(!gw_dlopen_try_scope(&stale, cache, quarantined));
+  planned_scopes(reused, cache);
   CHECK(!gw_dlopen_scope_enter(a) && !gw_dlopen_enter(a));
   CHECK(!gw_dlopen_scope_enter_cached(a, &cache));
   CHECK(gw_dlopen_scope_enter_cached(reused, &cache) &&
         gw_dlopen_enter(reused));
+  CHECK(!gw_dlopen_try_scope(&stale, cache, quarantined));
   CHECK(!gw_dlopen_scope_enter_cached(a, &cache));
   CHECK(!gw_dlopen_scope_leave_cached(a, cache));
 
@@ -298,6 +366,7 @@ int main(void) {
       "{\"result\":\"PASS\",\"checks\":%u,\"ancestor_close\":true,"
       "\"recursive_scopes\":true,\"thread_affinity\":true,"
       "\"transferable_pins\":true,\"mixed_borrows\":true,"
-      "\"generation_reuse\":true,\"cross_thread_close\":true}\n",
-      checks);
+      "\"generation_reuse\":true,\"cross_thread_close\":true,"
+      "\"prepared_scopes\":%u}\n",
+      checks, planned);
 }

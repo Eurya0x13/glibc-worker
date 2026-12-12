@@ -372,6 +372,41 @@ fn quarantine() callconv(.c) void {
     expeditedBarrier();
 }
 
+// See dlopen_scope_plan.h. A single live scope has the same bits as
+// the admitted lifetime for its generation. No thread node is cached here.
+const ScopePlan = extern struct {
+    lifetime: ?*const u64 = null,
+    live: u64 = 0,
+    lease_offset: usize = 0,
+};
+
+comptime {
+    if (@bitOffsetOf(SlotState, "generation") != 0 or
+        @bitOffsetOf(SlotState, "admitted") != 32 or
+        @bitOffsetOf(SlotState, "closing") != 33 or
+        @bitOffsetOf(LeaseBits, "generation") != 0 or
+        @bitOffsetOf(LeaseBits, "scopes") != 32 or
+        @bitOffsetOf(LeaseBits, "initializing") != 63 or
+        @sizeOf(std.atomic.Value(u64)) != 8 or @sizeOf(ScopePlan) != 24)
+        @compileError("inline execution scope ABI");
+}
+
+fn prepareScope(raw: u64, plan: *ScopePlan) callconv(.c) void {
+    plan.* = .{};
+    const id = Handle.decode(raw) orelse return;
+    if (!membarrierReady()) return;
+    const index = id.slot.index();
+    plan.* = .{
+        .lifetime = &registry.slots[index].lifetime.word.raw,
+        .live = @bitCast(SlotState{ .generation = id.generation, .admitted = true }),
+        .lease_offset = @offsetOf(ThreadNode, "leases") + index * @sizeOf(std.atomic.Value(u64)),
+    };
+}
+
+fn scopeNotifyClose() callconv(.c) void {
+    gw_loader_scope_drained();
+}
+
 inline fn scopeEnterWithNode(raw: u64, node: *ThreadNode) c_int {
     const id = Handle.decode(raw) orelse return 0;
     const index = id.slot.index();
@@ -646,6 +681,8 @@ fn finishClose(raw: u64, closed: c_int) callconv(.c) void {
 }
 
 comptime {
+    @export(&prepareScope, .{ .name = "gw_dlopen_prepare_scope" });
+    @export(&scopeNotifyClose, .{ .name = "gw_dlopen_scope_notify_close" });
     @export(&scopeEnter, .{ .name = "gw_dlopen_scope_enter" });
     @export(&scopeLeave, .{ .name = "gw_dlopen_scope_leave" });
     @export(&scopeEnterCached, .{ .name = "gw_dlopen_scope_enter_cached" });
