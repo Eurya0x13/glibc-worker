@@ -204,6 +204,13 @@ batches check every result. The handles probe also runs these operations
 with CheckJNI, including a null object element and recovery from an
 out-of-bounds region write.
 
+Use `--boundary-cost elements` to measure byte and integer array copies
+below, at and above the 1 KiB threshold, plus sizes up to 4 MiB. Abort
+and copy-back run separately. The write case checks HotSpot's nonempty
+array copy flag and verifies the changed and unchanged elements. Each batch
+processes at most 128 MiB of input. Use the recorded call count for each
+size when computing time per operation.
+
 Use `--boundary-cost signatures` to separate native dispatch from Java
 callbacks. The first four cases return a double, mix argument types, fill
 the ARM64 argument registers or return the last reference. The remaining

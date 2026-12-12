@@ -47,6 +47,7 @@ public final class BoundaryCost {
   private static native int readRegion(int[] src);
   private static native void writeRegion(int[] dst, int value);
   private static native int intElements(int[] src);
+  private static native boolean editInts(int[] dst, int last, int value);
   private static native Object readObject(Object[] src);
   private static native void writeObject(Object[] dst, Object value);
   private static native int textLength(String text);
@@ -135,9 +136,14 @@ public final class BoundaryCost {
 
   private static void sample(String side, String operation, IntToLongFunction call,
       IntToLongFunction expected, boolean longBatches, boolean focused) {
+    sample(side, operation, call, expected, longBatches, focused, Integer.MAX_VALUE);
+  }
+
+  private static void sample(String side, String operation, IntToLongFunction call,
+      IntToLongFunction expected, boolean longBatches, boolean focused, int limit) {
     boolean profiled = Payload.boundaryMetrics(side, operation, true);
     String arch = System.getProperty("os.arch");
-    int focusedSize = arch.equals("aarch64") ? 100000 : 10000;
+    int focusedSize = Math.min(limit, arch.equals("aarch64") ? 100000 : 10000);
     int[] sizes = focused ? new int[] {focusedSize}
         : profiled        ? new int[] {10000}
         : longBatches     ? new int[] {10000, 100000, 1000000}
@@ -570,6 +576,29 @@ public final class BoundaryCost {
     sample(side, "find_class", i -> stringClass() == String.class ? 1 : 0, i -> 1, false, true);
     sample(side, "instance_of", i -> isString(text, String.class) ? 1 : 0, i -> 1, false, true);
     sample(side, "new_bytes", i -> makeBytes(i & 31).length, i -> i & 31, false, true);
+  }
+
+  public static void measureElements(String image, String side) {
+    System.load(image);
+    verifyThread(side);
+    sample(side, "int", i -> scalar(i), i -> i + 1, false, true);
+    for (int bytes : new int[] {128, 1024, 1025, 4096, 1 << 20, 4 << 20}) {
+      byte[] array = new byte[bytes];
+      Arrays.fill(array, (byte) 37);
+      sample(side, "byte_abort_" + bytes, i -> elements(array), i -> 74, false, true,
+          (128 << 20) / bytes);
+    }
+    for (int bytes : new int[] {8, 1024, 1028, 1 << 20}) {
+      int[] array = new int[bytes / Integer.BYTES];
+      int last = array.length - 1;
+      array[0] = 37;
+      int limit = (128 << 20) / bytes;
+      sample(side, "int_abort_" + bytes, i -> intElements(array), i -> 37, false, true, limit);
+      sample(side, "int_write_" + bytes, i -> {
+        if (!editInts(array, last, i) || array[0] != 37) throw new AssertionError("Array write");
+        return array[last];
+      }, i -> i, false, true, limit);
+    }
   }
 
   public static void measureStages(String image, String side) {

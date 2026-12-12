@@ -406,6 +406,18 @@ JNIEXPORT jint JNICALL BENCH(intElements)(JNIEnv *env, jclass cls, jintArray src
   return value;
 }
 
+JNIEXPORT jboolean JNICALL BENCH(editInts)(JNIEnv *env, jclass cls, jintArray dst,
+                                           jint last, jint value) {
+  (void)cls;
+  jboolean copy = JNI_FALSE;
+  jint *values = (*env)->GetIntArrayElements(env, dst, &copy);
+  if (!values) return JNI_FALSE;
+  values[last] = value;
+  (*env)->ReleaseIntArrayElements(env, dst, values, 0);
+  /* The target HotSpot always copies nonempty arrays. */
+  return copy;
+}
+
 JNIEXPORT jobject JNICALL BENCH(readObject)(JNIEnv *env, jclass cls,
                                             jobjectArray src) {
   (void)cls;

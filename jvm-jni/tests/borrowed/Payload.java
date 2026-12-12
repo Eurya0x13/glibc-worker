@@ -361,6 +361,10 @@ public final class Payload {
     runBoundaryOnCarrier(jar, image, "measureData");
   }
 
+  public static void runBoundaryElements(String jar, String image) throws Throwable {
+    runBoundaryOnCarrier(jar, image, "measureElements");
+  }
+
   public static void runBoundarySignatures(String jar, String image) throws Throwable {
     runBoundaryOnCarrier(jar, image, "measureSignatures");
   }
