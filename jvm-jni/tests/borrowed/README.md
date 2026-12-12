@@ -242,9 +242,11 @@ also includes allocations made while executing the methods.
 
 Use `--boundary-cost signatures` to separate native dispatch from Java
 callbacks. The first four cases return a double, mix argument types, fill
-the ARM64 argument registers or return the last reference. The remaining
-cases call a static Java method with a jvalue array, a virtual method with
-varargs and a nonvirtual method returning an object. Method lookup runs
+the ARM64 argument registers or return the last reference. Three more
+cases pass a seventh integer argument, a ninth double or eleven mixed
+stack arguments. The callback cases call a static Java method with a
+`jvalue` array and a `va_list`, a virtual method with varargs and a
+nonvirtual method returning an object. Method lookup runs
 before timing. Both Bionic and Guest run seven checked batches per case
 after warmup. Repeat with `--boundary-cost handles` for CheckJNI coverage
 of the same signatures, including a null nonvirtual result.
@@ -311,6 +313,12 @@ array types, including commit and abort. `BOUNDARY_ARGUMENTS` exercises all six
 explicit ARM64 integer registers and eight floating-point registers, null
 and non-null reference returns, and a 17-parameter Java callback using an
 argument array, `va_list` and ellipsis.
+`BOUNDARY_STACK_ARGS` checks integer and floating-point register overflow,
+signed narrow values, nulls, a throwable and nested callbacks that request
+GC while references remain live on the native argument stack. A synchronized
+native method checks monitor ownership in the callback, then checks release
+after both normal and exceptional returns. A generated static method checks
+255 parameters, ending with a null and the reference returned to Java.
 
 `BOUNDARY_SERVICES` exercises recursive monitor entry, release with an
 exception pending and throwable identity. It registers a method on a

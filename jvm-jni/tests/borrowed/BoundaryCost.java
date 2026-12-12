@@ -25,6 +25,15 @@ public final class BoundaryCost {
       byte[] bytes, Object last);
   private native double registerMix(int i, float a, double b, Object value, float c, long wide,
       double d, float e, double f, int j, float g, double h, Object absent, Object last);
+  private static native long stackWord(int a, int b, int c, int d, int e, int f, long last);
+  private static synchronized native Object stackLocked(int a, int b, int c, int d, int e,
+      int f, Object last, Throwable pending);
+  private static native double stackDouble(double a, double b, double c, double d, double e,
+      double f, double g, double h, double last);
+  private static native Object stackMix(int a, int b, int c, int d, int e, int f,
+      float g, double h, float i, double j, float k, double l, float m, double n,
+      int depth, float fraction, Object absent, long wide, char ch, double exact, boolean flag,
+      byte small, short signed, Object value, Throwable failure);
   private static native boolean initializeCalls();
   private static native long staticCall(int value);
   private static native long staticCallV(int value);
@@ -487,6 +496,65 @@ public final class BoundaryCost {
         "BOUNDARY_SERVICES,%s,module=%b,registrations=2,monitor=true%n", side, routed);
   }
 
+  private static Object stacked(int depth, Object value, Throwable failure) {
+    return stackMix(1, 2, 3, 4, 5, 6, 1f, 2, 3f, 4, 5f, 6, 7f, 8, depth, -1.25f, null,
+        0x123456789abcdefL, '\uffef', 0x1.0000000000001p0, true, (byte) -5, (short) -270,
+        value, failure);
+  }
+
+  private static void stackCallback(int depth) {
+    if (depth == 0) {
+      System.gc();
+    } else {
+      Object marker = new Object();
+      if (stacked(depth, marker, null) != marker) {
+        throw new AssertionError("Stack reference lost in nested callback");
+      }
+    }
+  }
+
+  private static void lockedCallback() {
+    if (!Thread.holdsLock(BoundaryCost.class)) throw new AssertionError("Missing JNI monitor");
+    stackCallback(1);
+  }
+
+  private static void checkStackArguments(String side) throws ReflectiveOperationException {
+    Object marker = new Object();
+    if (stacked(4, marker, null) != marker || stacked(0, null, null) != null) {
+      throw new AssertionError("Wrong stacked reference");
+    }
+    RuntimeException pending = new RuntimeException();
+    if (stackLocked(1, 2, 3, 4, 5, 6, marker, null) != marker
+        || Thread.holdsLock(BoundaryCost.class)) {
+      throw new AssertionError("Synchronized entry did not release its monitor");
+    }
+    try {
+      stackLocked(1, 2, 3, 4, 5, 6, marker, pending);
+      throw new AssertionError("Lost synchronized exception");
+    } catch (RuntimeException caught) {
+      if (caught != pending || Thread.holdsLock(BoundaryCost.class)) throw caught;
+    }
+    try {
+      stacked(1, marker, pending);
+      throw new AssertionError("Lost stacked exception");
+    } catch (RuntimeException caught) {
+      if (caught != pending) throw caught;
+    }
+    for (int i = 0; i < 2048; ++i) {
+      long wide = 0x1234567800000000L + i;
+      double exact = i == 0 ? -0.0 : -0.25 * i;
+      if (stackWord(1, 2, 3, 4, 5, 6, wide) != wide
+          || Double.doubleToRawLongBits(stackDouble(1, 2, 3, 4, 5, 6, 7, 8, exact))
+              != Double.doubleToRawLongBits(exact)
+          || stacked(0, marker, null) != marker) {
+        throw new AssertionError("Wrong stacked argument at " + i);
+      }
+    }
+    Class.forName("probe.borrowed.StackArguments").getMethod("verify").invoke(null);
+    System.out.printf(
+        "BOUNDARY_STACK_ARGS,%s,mixed=2048,nested=4,exception=true,max=255,locked=true%n", side);
+  }
+
   public static void measureHandles(String image, String side) throws Exception {
     System.load(image);
     verifyThread(side);
@@ -531,6 +599,7 @@ public final class BoundaryCost {
       }
     }
     System.out.printf("BOUNDARY_ARGUMENTS,%s,registers=2048,overflow=true%n", side);
+    checkStackArguments(side);
     if (!initializeCalls() || staticCall(7) != 0x100000007L
         || receivers[0].varargCall(13) != 14
         || receivers[0].nonvirtualCall(BoundaryCost.class, receivers[1]) != receivers[1]
@@ -665,7 +734,14 @@ public final class BoundaryCost {
         -8.875, null, value)), i -> 0x3ff0000000000001L, false, true);
     sample(side, "echo_tail", i -> echoTail(fixture, 0x123456789abcdefL, null, -7, bytes, value)
         == value ? 1 : 0, i -> 1, false, true);
+    sample(side, "stack_word", i -> stackWord(1, 2, 3, 4, 5, 6, 0x100000000L + i),
+        i -> 0x100000000L + i, false, true);
+    sample(side, "stack_double", i -> (long) stackDouble(1, 2, 3, 4, 5, 6, 7, 8, i),
+        i -> i, false, true);
+    sample(side, "stack_mixed", i -> stacked(0, value, null) == value ? 1 : 0,
+        i -> 1, false, true);
     sample(side, "static_a", i -> staticCall(i), i -> 0x100000000L + i, false, true);
+    sample(side, "static_v", i -> staticCallV(i), i -> 0x100000000L + i, false, true);
     sample(side, "varargs", i -> fixture.varargCall(i), i -> i + 1, false, true);
     sample(side, "nonvirtual_a", i -> fixture.nonvirtualCall(BoundaryCost.class, value)
         == value ? 1 : 0, i -> 1, false, true);

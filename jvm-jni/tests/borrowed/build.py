@@ -82,13 +82,15 @@ def compile_java(java, tools, android, workspace, helpers, boundary_cost):
     for directory in (launcher, methods, art, dex):
         directory.mkdir()
 
-    matrix_classes = []
+    probe_classes = []
     if boundary_cost == "handles":
         run(sys.executable, HERE.parent / "scripts/gen-fixture.py", "--output", workspace)
-        matrix_classes = [workspace / "java/conformance" / name for name in ("Box.java", "Child.java")]
+        run(sys.executable, HERE / "gen-stack-args.py", workspace)
+        probe_classes = [workspace / "java/conformance" / name for name in ("Box.java", "Child.java")]
+        probe_classes.append(workspace / "StackArguments.java")
     elif boundary_cost == "bindings":
         run(sys.executable, HERE / "gen-bindings.py", workspace)
-        matrix_classes = [workspace / "BindingTargets.java"]
+        probe_classes = [workspace / "BindingTargets.java"]
 
     run(
         java / "javac",
@@ -109,7 +111,7 @@ def compile_java(java, tools, android, workspace, helpers, boundary_cost):
         methods,
         HERE / "NativeMethods.java",
         *([HERE / "BoundaryCost.java"] if boundary_cost else []),
-        *matrix_classes,
+        *probe_classes,
     )
     for name, classes in [("launcher", launcher), ("methods", methods)]:
         run(java / "jar", "cf", workspace / (name + ".jar"), "-C", classes, ".")

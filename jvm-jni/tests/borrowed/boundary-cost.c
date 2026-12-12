@@ -42,6 +42,7 @@ JNIEXPORT jint JNICALL BENCH(registerTargets)(JNIEnv *env, jclass cls,
 #define C(expr) do { if (!(expr)) return __LINE__; } while (0)
 #define E() C(!(*e)->ExceptionCheck(e))
 #include "fixture_generated.inc"
+#include "stack-arguments.inc"
 
 /* Exercise both copy directions, including the word tails of 32-byte blocks.
    Skew the two endpoints independently. A first/last check alone misses a
@@ -310,6 +311,62 @@ JNIEXPORT jdouble JNICALL BENCH(registerMix)(
       f != -6.75 || j != -9 || g != 7.125f || h != -8.875 || absent ||
       !(*env)->IsSameObject(env, value, last)) return 0;
   return 0x1.0000000000001p0;
+}
+
+JNIEXPORT jlong JNICALL BENCH(stackWord)(JNIEnv *env, jclass cls, jint a, jint b,
+                                         jint c, jint d, jint e, jint f, jlong last) {
+  (void)env;
+  return cls && a == 1 && b == 2 && c == 3 && d == 4 && e == 5 && f == 6 ? last : 0;
+}
+
+JNIEXPORT jobject JNICALL BENCH(stackLocked)(
+    JNIEnv *env, jclass cls, jint a, jint b, jint c, jint d, jint e, jint f,
+    jobject last, jthrowable pending) {
+  if (!cls || a != 1 || b != 2 || c != 3 || d != 4 || e != 5 || f != 6) return NULL;
+  jmethodID callback = (*env)->GetStaticMethodID(env, cls, "lockedCallback", "()V");
+  if (!callback) return NULL;
+  (*env)->CallStaticVoidMethod(env, cls, callback);
+  if ((*env)->ExceptionCheck(env)) return NULL;
+  if (pending) {
+    (*env)->Throw(env, pending);
+    return NULL;
+  }
+  return last;
+}
+
+JNIEXPORT jdouble JNICALL BENCH(stackDouble)(
+    JNIEnv *env, jclass cls, jdouble a, jdouble b, jdouble c, jdouble d, jdouble e,
+    jdouble f, jdouble g, jdouble h, jdouble last) {
+  (void)env;
+  return cls && a == 1 && b == 2 && c == 3 && d == 4 && e == 5 && f == 6 &&
+                 g == 7 && h == 8
+             ? last
+             : -1;
+}
+
+JNIEXPORT jobject JNICALL BENCH(stackMix)(
+    JNIEnv *env, jclass cls, jint a, jint b, jint c, jint d, jint e, jint f,
+    jfloat g, jdouble h, jfloat i, jdouble j, jfloat k, jdouble l, jfloat m, jdouble n,
+    jint depth, jfloat fraction, jobject absent, jlong wide, jchar ch, jdouble exact,
+    jboolean flag, jbyte small, jshort signed_value, jobject value, jthrowable failure) {
+  if (!cls || a != 1 || b != 2 || c != 3 || d != 4 || e != 5 || f != 6 ||
+      g != 1 || h != 2 || i != 3 || j != 4 || k != 5 || l != 6 || m != 7 || n != 8 ||
+      depth < 0 || depth > 4 || fraction != -1.25f || absent ||
+      wide != INT64_C(0x123456789abcdef) || ch != 0xffef || exact != 0x1.0000000000001p0 ||
+      flag != JNI_TRUE || small != -5 || signed_value != -270) {
+    return cls;
+  }
+  if (depth) {
+    jmethodID callback = (*env)->GetStaticMethodID(env, cls, "stackCallback", "(I)V");
+    if (!callback) return NULL;
+    (*env)->CallStaticVoidMethod(env, cls, callback, depth - 1);
+    if ((*env)->ExceptionCheck(env)) return NULL;
+  }
+  if (failure) {
+    (*env)->Throw(env, failure);
+    return NULL;
+  }
+  return value;
 }
 
 JNIEXPORT jboolean JNICALL BENCH(verifyCritical)(JNIEnv *env, jobject self,
