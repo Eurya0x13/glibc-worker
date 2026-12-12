@@ -45,15 +45,19 @@ struct method_cache_entry {
   jobject token;
   jmethodID value;
   int count;
-  char types[GW_METHOD_CACHE_MAX_ARGS];
   int primitive_only;
+  char types[GW_METHOD_CACHE_MAX_ARGS];
 };
 
 struct host_context {
   JNIEnv *env;
   int id, depth, local_depth, critical, command_error, marshal_error, emergency;
   int entry_local_depth, entry_vm_frame_pushed;
-  uint64_t module, unloading_module;
+  uint64_t module;
+#if GW_ENTRY_LOCAL_REFERENCES
+  struct entry_local_frame *entry_ref;
+#endif
+  uint64_t unloading_module;
   int unload_unbind_failed;
   uint64_t field_cache_epoch;
   uint64_t ref_cache_epoch;
@@ -61,9 +65,6 @@ struct host_context {
   struct field_cache_entry field_cache[GW_FIELD_CACHE_SLOTS];
   struct ref_cache_entry ref_cache[GW_REF_CACHE_SLOTS];
   struct method_cache_entry method_cache[GW_METHOD_CACHE_SLOTS];
-#if GW_ENTRY_LOCAL_REFERENCES
-  struct entry_local_frame *entry_ref;
-#endif
   char diagnostic[512];
 };
 
@@ -100,6 +101,7 @@ extern JavaVM *gw_host_vm;
 extern jint gw_host_jni_version;
 extern __thread struct host_context *gw_host_current;
 extern _Atomic uint64_t gw_host_field_epoch;
+extern _Atomic uint64_t gw_host_method_epoch;
 extern jclass gw_host_helper_class;
 extern jmethodID gw_host_describe_method, gw_host_declaring_method;
 jobject fh_add_ref(struct host_context *, jobject, int);
@@ -127,8 +129,30 @@ jclass fh_declaring_class(struct host_context *, jobject);
 jobject fh_add_reflected_method(struct host_context *, jmethodID, jobject,
                                 jclass);
 int fh_decode(struct host_context *, jobject, jobject, char, jvalue *);
-jmethodID fh_cached_primitive_method(struct host_context *, jobject,
-                                     const jvalue *);
+
+static inline size_t fh_token_cache_index(jobject token, size_t slots) {
+  uintptr_t bits = (uintptr_t)token;
+  return (size_t)((bits ^ (bits >> 32) ^ (bits >> 16)) & (slots - 1));
+}
+
+/* Only primitive arguments may be passed to the VM without translating
+   Guest reference tokens. A miss goes through the ordinary decoder. */
+static inline jmethodID fh_cached_primitive_method(struct host_context *c,
+                                                   jobject token,
+                                                   const jvalue *args) {
+  uint64_t epoch =
+      atomic_load_explicit(&gw_host_method_epoch, memory_order_acquire);
+  if (epoch == UINT64_MAX || epoch != c->method_cache_epoch) {
+    return NULL;
+  }
+  const struct method_cache_entry *entry =
+      &c->method_cache[fh_token_cache_index(token, GW_METHOD_CACHE_SLOTS)];
+  return entry->token == token && entry->primitive_only &&
+                 (args || !entry->count)
+             ? entry->value
+             : NULL;
+}
+
 jmethodID fh_decode_method(struct host_context *, jobject, jobject, char,
                            jvalue *);
 void fh_service(struct host_context *, struct fb_rpc *);

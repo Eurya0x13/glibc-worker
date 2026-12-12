@@ -26,13 +26,8 @@ static pthread_mutex_t handles_lock = PTHREAD_MUTEX_INITIALIZER;
 _Atomic uint64_t gw_host_field_epoch;
 #define field_epoch gw_host_field_epoch
 static _Atomic uint64_t ref_epoch;
-static _Atomic uint64_t method_epoch;
+_Atomic uint64_t gw_host_method_epoch;
 static uint64_t id_revision; /* Protected by handles_lock. */
-
-static inline size_t token_cache_index(jobject token, size_t slots) {
-  uintptr_t bits = (uintptr_t)token;
-  return (size_t)((bits ^ (bits >> 32) ^ (bits >> 16)) & (slots - 1));
-}
 
 static inline void bump_epoch(_Atomic uint64_t *target) {
   uint64_t epoch = atomic_load_explicit(target, memory_order_relaxed);
@@ -373,7 +368,7 @@ void sweep_ids(JNIEnv *env, int all) {
         bump_epoch(&field_epoch);
         fields_invalidated = 1;
       } else if (h->kind == H_METHOD && !methods_invalidated) {
-        bump_epoch(&method_epoch);
+        bump_epoch(&gw_host_method_epoch);
         methods_invalidated = 1;
       }
       (*env)->DeleteWeakGlobalRef(env, h->clazz);
@@ -437,7 +432,7 @@ jobject fh_ref(struct host_context *c, jobject token) {
       c->ref_cache_epoch = epoch;
     }
     if (epoch != UINT64_MAX) {
-      entry = &c->ref_cache[token_cache_index(token, GW_REF_CACHE_SLOTS)];
+      entry = &c->ref_cache[fh_token_cache_index(token, GW_REF_CACHE_SLOTS)];
       if (entry->value && entry->token == token) {
         return entry->value;
       }
@@ -481,22 +476,6 @@ static void cache_method(struct method_cache_entry *entry, jobject token,
   entry->primitive_only = !memchr(entry->types, 'L', (size_t)count);
 }
 
-/* Only primitive arguments may be passed to the VM without translating
-   Guest reference tokens. A miss goes through the ordinary decoder. */
-jmethodID fh_cached_primitive_method(struct host_context *c, jobject token,
-                                     const jvalue *args) {
-  uint64_t epoch = atomic_load_explicit(&method_epoch, memory_order_acquire);
-  if (epoch == UINT64_MAX || epoch != c->method_cache_epoch) {
-    return NULL;
-  }
-  const struct method_cache_entry *entry =
-      &c->method_cache[token_cache_index(token, GW_METHOD_CACHE_SLOTS)];
-  return entry->token == token && entry->primitive_only &&
-                 (args || !entry->count)
-             ? entry->value
-             : NULL;
-}
-
 /* Token -> interned method/field pointer, requiring the exact kind; a
    mismatched or stale token yields NULL plus an error count. */
 void *fh_id(struct host_context *c, jobject t, int kind) {
@@ -504,7 +483,7 @@ void *fh_id(struct host_context *c, jobject t, int kind) {
   struct method_cache_entry *method_entry = NULL;
   if (c && kind == H_FIELD) {
     uint64_t epoch = atomic_load_explicit(&field_epoch, memory_order_acquire);
-    size_t index = token_cache_index(t, GW_FIELD_CACHE_SLOTS);
+    size_t index = fh_token_cache_index(t, GW_FIELD_CACHE_SLOTS);
 
     /* Only the calling carrier owns this cache. Never retain pointers into
        the slot store or weak references across a class sweep. */
@@ -519,8 +498,9 @@ void *fh_id(struct host_context *c, jobject t, int kind) {
       }
     }
   } else if (c && kind == H_METHOD) {
-    uint64_t epoch = atomic_load_explicit(&method_epoch, memory_order_acquire);
-    size_t index = token_cache_index(t, GW_METHOD_CACHE_SLOTS);
+    uint64_t epoch =
+        atomic_load_explicit(&gw_host_method_epoch, memory_order_acquire);
+    size_t index = fh_token_cache_index(t, GW_METHOD_CACHE_SLOTS);
     if (epoch != UINT64_MAX && epoch != c->method_cache_epoch) {
       memset(c->method_cache, 0, sizeof c->method_cache);
       c->method_cache_epoch = epoch;
@@ -542,7 +522,8 @@ void *fh_id(struct host_context *c, jobject t, int kind) {
     *field_entry = (struct field_cache_entry){t, v};
   } else if (method_entry && v &&
              c->method_cache_epoch ==
-                 atomic_load_explicit(&method_epoch, memory_order_relaxed)) {
+                 atomic_load_explicit(&gw_host_method_epoch,
+                                      memory_order_relaxed)) {
     cache_method(method_entry, t, (jmethodID)v, h->parameters);
   }
   pthread_mutex_unlock(&handles_lock);
@@ -667,14 +648,15 @@ static jmethodID decode_method_impl(struct host_context *c, jobject id,
   struct method_cache_entry *method_entry = NULL;
 
   if (c) {
-    uint64_t epoch = atomic_load_explicit(&method_epoch, memory_order_acquire);
+    uint64_t epoch =
+        atomic_load_explicit(&gw_host_method_epoch, memory_order_acquire);
     if (epoch != UINT64_MAX && epoch != c->method_cache_epoch) {
       memset(c->method_cache, 0, sizeof c->method_cache);
       c->method_cache_epoch = epoch;
     }
     if (epoch != UINT64_MAX) {
       method_entry =
-          &c->method_cache[token_cache_index(id, GW_METHOD_CACHE_SLOTS)];
+          &c->method_cache[fh_token_cache_index(id, GW_METHOD_CACHE_SLOTS)];
       if (method_entry->value && method_entry->token == id &&
           method_entry->count >= 0) {
         mid = method_entry->value;
@@ -697,8 +679,8 @@ static jmethodID decode_method_impl(struct host_context *c, jobject id,
         memcpy(types, h->parameters->types, (size_t)n);
       }
       if (method_entry && n >= 0 && n <= GW_METHOD_CACHE_MAX_ARGS &&
-          c->method_cache_epoch ==
-              atomic_load_explicit(&method_epoch, memory_order_relaxed)) {
+          c->method_cache_epoch == atomic_load_explicit(&gw_host_method_epoch,
+                                                        memory_order_relaxed)) {
         cache_method(method_entry, id, mid, h->parameters);
       }
     }

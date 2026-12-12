@@ -14,10 +14,12 @@ struct entry_local_frame {
   int level;
   int has_table_refs;
   unsigned callback_live;
+  /* Keep the receiver and the overflow check next to the frame header.
+     Callback metadata is only accessed after creating additional locals. */
+  void *overflow;
+  jobject references[37];
   uint64_t callback_epochs[4];
   int callback_levels[4];
-  jobject references[37];
-  void *overflow;
 };
 
 _Static_assert(sizeof(jvalue) == 8 && _Alignof(jvalue) == 8,
@@ -28,8 +30,11 @@ _Static_assert(sizeof(struct entry_local_frame) == 392 &&
                    offsetof(struct entry_local_frame, first_epoch) == 8 &&
                    offsetof(struct entry_local_frame, argc) == 16 &&
                    offsetof(struct entry_local_frame, has_table_refs) == 28 &&
-                   offsetof(struct entry_local_frame, references) == 88 &&
-                   offsetof(struct entry_local_frame, overflow) == 384,
+                   offsetof(struct entry_local_frame, callback_live) == 32 &&
+                   offsetof(struct entry_local_frame, overflow) == 40 &&
+                   offsetof(struct entry_local_frame, references) == 48 &&
+                   offsetof(struct entry_local_frame, callback_epochs) == 344 &&
+                   offsetof(struct entry_local_frame, callback_levels) == 376,
                "Zig entry-local reference frame layout");
 
 static inline int gw_entry_ref_tagged(jobject token) {

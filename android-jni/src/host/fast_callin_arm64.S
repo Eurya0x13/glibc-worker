@@ -1,6 +1,9 @@
 /* Direct register-passthrough forward call-in for Android ARM64 borrowed
  * carriers. Eliminates Host libffi closure marshalling, 2880-byte fb_call
- * framing, and coroutine domain_swap on the common register-argument path. */
+ * framing, and coroutine domain_swap on the common register-argument path.
+ * In all three entries x29 holds the fixed Host frame base across calls.
+ * Publish it for callbacks, then restore sp from the callee-saved register
+ * after restoring x18. Read both FP registers before conditional writes. */
 #include "direct_handoff.h"
 #if defined(__ANDROID__) && defined(__aarch64__) && GW_DIRECT_HANDOFF
 .text
@@ -60,8 +63,7 @@ gw_arm64_fast_callin_int:
     mov x16, x0
     ldr x20, [sp, #112]             /* state.domain_ctx */
 
-    mov x9, sp
-    str x9, [x20, #0]               /* ctx->exchange.host.sp */
+    str x29, [x20, #0]               /* ctx->exchange.host.sp */
     str x18, [x20, #120]            /* ctx->exchange.host.saved[12] */
     mrs x10, fpcr
     mrs x11, fpsr
@@ -80,17 +82,16 @@ gw_arm64_fast_callin_int:
     ldr x18, [x20, #120]
     ldp x10, x11, [x20, #192]
     mrs x12, fpcr
+    mrs x13, fpsr
     cmp x10, x12
     b.eq .Lfast_int_skip_fpcr
     msr fpcr, x10
 .Lfast_int_skip_fpcr:
-    mrs x13, fpsr
     cmp x11, x13
     b.eq .Lfast_int_skip_fpsr
     msr fpsr, x11
 .Lfast_int_skip_fpsr:
-    ldr x9, [x20, #0]
-    mov sp, x9
+    mov sp, x29
 
     mov x2, x0
     mov x0, x19
@@ -150,8 +151,7 @@ gw_arm64_fast_callin:
     ldr x20, [sp, #176]             /* state.domain_ctx */
 
     /* Publish Host stack, x18 and FP control for signals and callouts. */
-    mov x9, sp
-    str x9, [x20, #0]               /* ctx->exchange.host.sp */
+    str x29, [x20, #0]               /* ctx->exchange.host.sp */
     str x18, [x20, #120]            /* ctx->exchange.host.saved[12] */
     mrs x10, fpcr
     mrs x11, fpsr
@@ -175,17 +175,16 @@ gw_arm64_fast_callin:
     ldr x18, [x20, #120]
     ldp x10, x11, [x20, #192]
     mrs x12, fpcr
+    mrs x13, fpsr
     cmp x10, x12
     b.eq .Lfast_skip_fpcr
     msr fpcr, x10
 .Lfast_skip_fpcr:
-    mrs x13, fpsr
     cmp x11, x13
     b.eq .Lfast_skip_fpsr
     msr fpsr, x11
 .Lfast_skip_fpsr:
-    ldr x9, [x20, #0]
-    mov sp, x9
+    mov sp, x29
 
     /* Preserve integer/pointer return (x0) and FP return (d0) across leave. */
     str d0, [sp, #96]
@@ -233,8 +232,7 @@ gw_arm64_callin_command:
     ldr x10, [x19, #256]            /* prev_guest_sp */
     stp x9, x10, [sp, #32]
 
-    mov x11, sp
-    str x11, [x19, #0]              /* ctx->exchange.host.sp */
+    str x29, [x19, #0]              /* ctx->exchange.host.sp */
     str x18, [x19, #120]            /* ctx->exchange.host.saved[12] */
     mrs x12, fpcr
     mrs x13, fpsr
@@ -250,17 +248,16 @@ gw_arm64_callin_command:
     ldr x18, [x19, #120]
     ldp x12, x13, [x19, #192]
     mrs x14, fpcr
+    mrs x15, fpsr
     cmp x12, x14
     b.eq .Lcmd_skip_fpcr
     msr fpcr, x12
 .Lcmd_skip_fpcr:
-    mrs x15, fpsr
     cmp x13, x15
     b.eq .Lcmd_skip_fpsr
     msr fpsr, x13
 .Lcmd_skip_fpsr:
-    ldr x11, [x19, #0]
-    mov sp, x11
+    mov sp, x29
 
     ldp x9, x10, [sp, #32]
     str x9, [x19, #0]

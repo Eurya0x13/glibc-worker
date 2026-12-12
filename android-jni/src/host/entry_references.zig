@@ -70,10 +70,10 @@ const Frame = extern struct {
     level: c_int,
     has_table_refs: c_int,
     callback_live: c_uint,
+    overflow: ?*Overflow,
+    references: [max_inline_args + max_inline_callbacks]?Reference,
     callback_epochs: [max_inline_callbacks]Epoch,
     callback_levels: [max_inline_callbacks]c_int,
-    references: [max_inline_args + max_inline_callbacks]?Reference,
-    overflow: ?*Overflow,
 
     fn createOverflow(allocator: Allocator) !*Overflow {
         const overflow = try allocator.create(Overflow);
@@ -341,8 +341,10 @@ comptime {
         @offsetOf(Frame, "level") == 24 and
         @offsetOf(Frame, "has_table_refs") == 28 and
         @offsetOf(Frame, "callback_live") == 32 and
-        @offsetOf(Frame, "references") == 88 and
-        @offsetOf(Frame, "overflow") == 384);
+        @offsetOf(Frame, "overflow") == 40 and
+        @offsetOf(Frame, "references") == 48 and
+        @offsetOf(Frame, "callback_epochs") == 344 and
+        @offsetOf(Frame, "callback_levels") == 376);
     @export(&begin, .{ .name = "gw_entry_refs_begin", .visibility = .hidden });
     @export(&reserveLease, .{ .name = "gw_entry_refs_lease", .visibility = .hidden });
     @export(&add, .{ .name = "gw_entry_refs_add", .visibility = .hidden });

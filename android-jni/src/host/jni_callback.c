@@ -431,9 +431,7 @@ static inline int co_field_id_try_fast(struct host_context *c, jfieldID fid,
       atomic_load_explicit(&gw_host_field_epoch, memory_order_relaxed);
   if (__builtin_expect(epoch == c->field_cache_epoch && epoch != UINT64_MAX,
                        1)) {
-    uintptr_t bits = (uintptr_t)tok;
-    size_t idx = (size_t)((bits ^ (bits >> 32) ^ (bits >> 16)) &
-                          (GW_FIELD_CACHE_SLOTS - 1));
+    size_t idx = fh_token_cache_index(tok, GW_FIELD_CACHE_SLOTS);
     struct field_cache_entry *e = &c->field_cache[idx];
     if (__builtin_expect(e->token == tok && e->value != NULL, 1)) {
       *out = (jfieldID)e->value;

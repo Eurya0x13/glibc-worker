@@ -62,11 +62,12 @@ gw_host_callout:
     stp x15, x16, [x14, #192]
     ldp x15, x16, [sp, #64]
     mrs x17, fpcr
+    mrs x13, fpsr
     cmp x15, x17
     b.eq 3f
     msr fpcr, x15
-3:  mrs x17, fpsr
-    cmp x16, x17
+3:
+    cmp x16, x13
     b.eq 4f
     msr fpsr, x16
 4:

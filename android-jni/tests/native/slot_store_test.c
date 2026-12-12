@@ -558,6 +558,11 @@ static void method_parameters(void) {
 
   id = fh_add_id(&c, (void *)(uintptr_t)49, H_METHOD, "()I", (jclass)&clazz);
   assert(id && fh_id(&c, id, H_METHOD));
+  /* A matching cache index alone must never authorize a direct VM call. */
+  jobject collision = (jobject)((uintptr_t)id ^ GW_METHOD_CACHE_SLOTS);
+  assert(fh_token_cache_index(id, GW_METHOD_CACHE_SLOTS) ==
+         fh_token_cache_index(collision, GW_METHOD_CACHE_SLOTS));
+  assert(!fh_cached_primitive_method(&c, collision, NULL));
   assert(fh_cached_primitive_method(&c, id, NULL) == (jmethodID)(uintptr_t)49);
 
   /* The VM identity may still be needed for reflection even if the
