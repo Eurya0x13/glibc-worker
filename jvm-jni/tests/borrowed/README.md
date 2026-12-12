@@ -211,6 +211,19 @@ array copy flag and verifies the changed and unchanged elements. Each batch
 processes at most 128 MiB of input. Use the recorded call count for each
 size when computing time per operation.
 
+The same probe times `GetIntArrayRegion` and `SetIntArrayRegion` separately
+at 1 KiB and 64 KiB. In `get_region_J_N_bytes` and `set_region_J_N_bytes`,
+`J` is the Java array offset in elements and `N` is the native buffer
+offset from an eight-byte boundary in elements. Each is zero or one.
+Every call checks both ends. Each series also checks the complete range.
+
+`BOUNDARY_ARRAY_THREADS,side,workers,trial,calls,wall_ns,cpu_ns` records
+five trials on 1, 4, 8 and 20 warmed carriers. Each uses an independent
+32-element int array and verifies the carrier ID and the data written
+back. Divide the wall time and the sum of worker CPU times by the total
+call count to distinguish throughput from CPU cost. Thread startup,
+attachment and teardown happen outside the timed trials.
+
 Use `--boundary-cost signatures` to separate native dispatch from Java
 callbacks. The first four cases return a double, mix argument types, fill
 the ARM64 argument registers or return the last reference. The remaining
@@ -256,6 +269,10 @@ callback can still promote a local reference. Look for `BOUNDARY_NESTED`
 on both sides. `BOUNDARY_CRITICAL` checks nested primitive array access
 with non-null copy flags, a writable destination and an aborted read-only
 source at sizes from 1 byte to 1 MiB.
+
+The handles probe also checks every integer after region and elements
+copies at 19 lengths, including zero. Both endpoints vary independently
+across four offsets. Guard elements catch writes outside the region.
 
 `BOUNDARY_COPIES` holds 17 small and nine large integer array copies
 past `JNI_COMMIT`. The acquiring thread exits and the caller requests GC

@@ -3,7 +3,9 @@ package probe.borrowed;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Phaser;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntToLongFunction;
 
 public final class BoundaryCost {
@@ -46,6 +48,9 @@ public final class BoundaryCost {
   private static native void writeStatic(int value);
   private static native int readRegion(int[] src);
   private static native void writeRegion(int[] dst, int value);
+  private static native int getInts(int[] src, int start, int count, ByteBuffer owner, long addr);
+  private static native void setInts(int[] dst, int start, int count, ByteBuffer owner, long addr,
+      int value);
   private static native int intElements(int[] src);
   private static native boolean editInts(int[] dst, int last, int value);
   private static native long holdInts(int[] array, int value);
@@ -620,7 +625,114 @@ public final class BoundaryCost {
     sample(side, "new_bytes", i -> makeBytes(i & 31).length, i -> i & 31, false, true);
   }
 
-  public static void measureElements(String image, String side) {
+  private static void measureIntRegions(String side, int bytes) {
+    // Separate read and write costs. A round trip can hide a slow direction.
+    ByteBuffer buf = ByteBuffer.allocateDirect(bytes + 16).order(java.nio.ByteOrder.nativeOrder());
+    long base = address(buf);
+    if (base == 0) throw new AssertionError("Missing direct buffer address");
+    int n = bytes / Integer.BYTES;
+    int[] array = new int[n + 2];
+    for (int order = 0; order < 4; ++order) {
+      int start = order / 2;
+      int offset = (int) (-base & 7) + (order % 2) * Integer.BYTES;
+      long addr = base + offset;
+      int last = start + n - 1;
+      int limit = (64 << 20) / bytes;
+      String key = start + "_" + (order % 2) + "_" + bytes;
+      for (int j = 0; j < n; ++j) array[start + j] = 37 + j * 1000003;
+      sample(side, "get_region_" + key, i -> {
+        array[last] = i;
+        return getInts(array, start, n, buf, addr);
+      }, i -> i + 37, false, true, limit);
+      for (int j = 0; j < n; ++j) {
+        if (array[start + j] != buf.getInt(offset + j * 4)) throw new AssertionError("Get " + key);
+      }
+      Arrays.fill(array, 0);
+      sample(side, "set_region_" + key, i -> {
+        setInts(array, start, n, buf, addr, i);
+        return array[start] + array[last];
+      }, i -> i + 37, false, true, limit);
+      for (int j = 0; j < n; ++j) {
+        if (array[start + j] != buf.getInt(offset + j * 4)) throw new AssertionError("Set " + key);
+      }
+      if ((start > 0 && array[0] != 0) || array[last + 1] != 0) {
+        throw new AssertionError("Overwrote region boundary " + key);
+      }
+    }
+  }
+
+  private static void editBatch(int[] array, int seed, int count) {
+    int last = array.length - 1;
+    for (int i = 0; i < count; ++i) {
+      int value = seed + i;
+      if (!editInts(array, last, value) || array[0] != seed || array[last] != value) {
+        throw new AssertionError("Wrong array contents on carrier " + seed);
+      }
+    }
+  }
+
+  private static void rendezvous(Phaser group) throws Exception {
+    if (group.awaitAdvanceInterruptibly(group.arrive(), 20, TimeUnit.SECONDS) < 0) {
+      throw new AssertionError("Concurrent array measurement stopped");
+    }
+  }
+
+  private static void measureArrayThreads(String side, int workers) throws Exception {
+    // Keep carriers and source arrays alive across all trials. Exclude thread
+    // startup, first attachment and teardown from both timing intervals.
+    int count = workers == 1 ? 140000 : workers <= 8 ? 65000 : 30000;
+    Thread[] threads = new Thread[workers];
+    Phaser group = new Phaser(workers + 1);
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    long[][] cpu = new long[5][workers];
+    try {
+      for (int i = 0; i < workers; ++i) {
+        final int slot = i;
+        threads[i] = new Thread(() -> {
+          try {
+            if (threadId() != Payload.hostTid()) throw new AssertionError("Changed carrier");
+            long[] before = new long[3], after = new long[3];
+            int[] array = new int[32];
+            int seed = (slot + 1) * 1000003;
+            array[0] = seed;
+            editBatch(array, seed, 15000);
+            rendezvous(group);
+            for (long[] trial : cpu) {
+              rendezvous(group);
+              Payload.boundaryUsage(before);
+              editBatch(array, seed, count);
+              Payload.boundaryUsage(after);
+              trial[slot] = after[0] - before[0];
+              rendezvous(group);
+            }
+          } catch (Throwable error) {
+            failure.compareAndSet(null, error);
+            group.forceTermination();
+          }
+        }, "array-carrier-" + slot);
+        threads[i].start();
+      }
+      rendezvous(group);
+      for (int trial = 0; trial < cpu.length; ++trial) {
+        long start = System.nanoTime();
+        rendezvous(group);
+        rendezvous(group);
+        long wall = System.nanoTime() - start;
+        System.out.println("BOUNDARY_ARRAY_THREADS," + side + "," + workers + "," + trial
+            + "," + (workers * count) + "," + wall + "," + Arrays.stream(cpu[trial]).sum());
+      }
+    } catch (Throwable error) {
+      failure.compareAndSet(null, error);
+      // On success the last workers can still be returning from awaitAdvance.
+      // Terminating that phase would make a completed trial look cancelled.
+      group.forceTermination();
+    } finally {
+      for (Thread t : threads) if (t != null) t.join();
+    }
+    if (failure.get() != null) throw new AssertionError("Concurrent array access", failure.get());
+  }
+
+  public static void measureElements(String image, String side) throws Exception {
     System.load(image);
     verifyThread(side);
     sample(side, "int", i -> scalar(i), i -> i + 1, false, true);
@@ -641,6 +753,9 @@ public final class BoundaryCost {
         return array[last];
       }, i -> i, false, true, limit);
     }
+    measureIntRegions(side, 1024);
+    measureIntRegions(side, 65536);
+    for (int workers : new int[] {1, 4, 8, 20}) measureArrayThreads(side, workers);
   }
 
   public static void measureStages(String image, String side) {

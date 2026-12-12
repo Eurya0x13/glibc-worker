@@ -454,6 +454,27 @@ JNIEXPORT void JNICALL BENCH(writeRegion)(JNIEnv *env, jclass cls, jintArray dst
   (*env)->SetIntArrayRegion(env, dst, 1, 1, &value);
 }
 
+/* Passing the owner keeps the direct buffer alive on Java 8 without timing
+   GetDirectBufferAddress on each invocation. The probe always uses n >= 2. */
+JNIEXPORT jint JNICALL BENCH(getInts)(JNIEnv *env, jclass cls, jintArray src,
+                                      jint start, jint n, jobject owner, jlong address) {
+  (void)cls;
+  (void)owner;
+  jint *p = (jint *)(uintptr_t)address;
+  (*env)->GetIntArrayRegion(env, src, start, n, p);
+  return (jint)((uint32_t)p[0] + (uint32_t)p[n - 1]);
+}
+
+JNIEXPORT void JNICALL BENCH(setInts)(JNIEnv *env, jclass cls, jintArray dst,
+                                      jint start, jint n, jobject owner, jlong address,
+                                      jint value) {
+  (void)cls;
+  (void)owner;
+  jint *p = (jint *)(uintptr_t)address;
+  p[n - 1] = value;
+  (*env)->SetIntArrayRegion(env, dst, start, n, p);
+}
+
 JNIEXPORT jint JNICALL BENCH(intElements)(JNIEnv *env, jclass cls, jintArray src) {
   (void)cls;
   jint *values = (*env)->GetIntArrayElements(env, src, NULL);
