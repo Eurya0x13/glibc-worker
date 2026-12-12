@@ -4,7 +4,7 @@
 #if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
 extern gw_jni_env_router_v1 gw_active_env_router __attribute__((visibility("hidden")));
 extern gw_jni_slot_router_v1 gw_active_slot_router __attribute__((visibility("hidden")));
-extern const struct gw_jni_route_slot_v1 gw_host_vm_slots[235]
+extern const struct gw_jni_route_slot_v1 *gw_active_vm_slots
     __attribute__((visibility("hidden")));
 _Static_assert(offsetof(struct domain, saved[23]) == 208 &&
                    offsetof(struct domain, saved[24]) == 216,
@@ -816,7 +816,7 @@ int gw_domain_context_start(struct host_context *host) {
     int rc = gw_active_slot_router
                  ? gw_active_slot_router(host->env, e->stack_low, e->stack_high,
                                          c->guest_env, 235, &c->vm_active_context,
-                                         gw_host_vm_slots)
+                                         gw_active_vm_slots)
                  : gw_active_env_router(host->env, e->stack_low, e->stack_high,
                                         c->guest_env, 235);
     if (rc) {

@@ -723,6 +723,13 @@ static int start_bridge(struct full_bridge **bridge, JNIEnv *env,
   const char *dir = options->native_directory;
   use_vm_adapter = (options->flags & GW_HOST_VM_ADAPTER) != 0;
   struct fh_array_policy arrays = fh_array_copy_policy(env, options->flags);
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+  if (arrays.small_bytes && fh_enable_vm_array_cache()) {
+    /* Helpers and teardown paths must send the same pointers to the VM. */
+    arrays = (struct fh_array_policy){0, 0};
+    printf("ARRAY_COPY_OWNER vm=1\n");
+  }
+#endif
   fh_array_copy_start(arrays.cache, arrays.small_bytes);
   printf("BINDING_REGISTRY backend=%s\n", fh_binding_backend());
 

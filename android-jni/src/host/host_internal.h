@@ -116,6 +116,7 @@ extern JavaVM *gw_host_vm;
 extern jint gw_host_jni_version;
 #if GW_ENTRY_LOCAL_REFERENCES && defined(__aarch64__) && !GW_RPC_PROFILE
 extern int gw_vm_handles;
+int fh_enable_vm_array_cache(void);
 #else
 #define gw_vm_handles 0
 #endif

@@ -82,6 +82,11 @@ typedef int (*gw_jni_slot_router_v1)(JNIEnv *, uintptr_t low, uintptr_t high,
                                      void *const *active_context,
                                      const struct gw_jni_route_slot_v1 *table);
 int gw_jni_set_slot_router_v1(gw_jni_slot_router_v1);
+/* Optional companion to the V1 slot router. A VM offering this route owns
+ * Get/Release<Type>ArrayElements storage, including large copies. It must
+ * accept releases on other attached threads after route withdrawal. The
+ * SDK selects it only for a cache-enabled borrowed VM-handle runtime. */
+int gw_jni_set_array_router_v1(gw_jni_slot_router_v1);
 /* Optional independent GNU pthread route. The attached VM helper installs
  * the peer's stack interval and TLS identity before returning its JNIEnv,
  * and withdraws the route with zero arguments before detaching. */

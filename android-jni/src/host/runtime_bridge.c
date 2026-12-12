@@ -10,12 +10,37 @@
 #endif
 
 #if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+#include "array_copy_abi.h"
+#include "direct_callout.h"
 static _Atomic(gw_jni_env_router_v1) offered_router;
 static _Atomic(gw_jni_slot_router_v1) offered_slot_router;
+static _Atomic(gw_jni_slot_router_v1) offered_array_router;
 static _Atomic(gw_jni_peer_router_v1) offered_peer_router;
 extern gw_jni_peer_router_v1 gw_active_peer_router __attribute__((visibility("hidden")));
 gw_jni_env_router_v1 gw_active_env_router __attribute__((visibility("hidden")));
 gw_jni_slot_router_v1 gw_active_slot_router __attribute__((visibility("hidden")));
+extern const struct gw_jni_route_slot_v1 gw_host_vm_slots[235]
+    __attribute__((visibility("hidden")));
+const struct gw_jni_route_slot_v1 *gw_active_vm_slots
+    __attribute__((visibility("hidden"))) = gw_host_vm_slots;
+
+/* Called once before publishing any carrier. With VM-owned storage, every
+ * Elements pair can call the live VM table directly. All other slots,
+ * including Critical and Region, keep their original entry points. */
+int fh_enable_vm_array_cache(void) {
+  gw_jni_slot_router_v1 change = atomic_load(&offered_array_router);
+  if (!change || !gw_active_slot_router) return 0;
+  static struct gw_jni_route_slot_v1 slots[235];
+  memcpy(slots, gw_host_vm_slots, sizeof slots);
+  for (size_t i = offsetof(struct JNINativeInterface, GetBooleanArrayElements);
+       i <= offsetof(struct JNINativeInterface, ReleaseDoubleArrayElements);
+       i += sizeof(void *)) {
+    slots[i / sizeof(void *)] = (struct gw_jni_route_slot_v1){gw_host_vm_callout, i};
+  }
+  gw_active_vm_slots = slots;
+  gw_active_slot_router = change;
+  return 1;
+}
 #endif
 
 int gw_jni_set_env_router_v1(gw_jni_env_router_v1 change) {
@@ -36,6 +61,18 @@ int gw_jni_set_slot_router_v1(gw_jni_slot_router_v1 change) {
 #if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
   gw_jni_slot_router_v1 expected = NULL;
   if (atomic_compare_exchange_strong(&offered_slot_router, &expected, change) ||
+      expected == change) return 0;
+  return EBUSY;
+#else
+  return 0;
+#endif
+}
+
+int gw_jni_set_array_router_v1(gw_jni_slot_router_v1 change) {
+  if (!change) return EINVAL;
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+  gw_jni_slot_router_v1 expected = NULL;
+  if (atomic_compare_exchange_strong(&offered_array_router, &expected, change) ||
       expected == change) return 0;
   return EBUSY;
 #else
