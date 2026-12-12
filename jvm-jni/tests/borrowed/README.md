@@ -44,7 +44,72 @@ add `--bamboo-profile /path/to/jre21-android-arm64.guest.json` to the
 This option and `--artifact` are mutually exclusive. The test checks
 libjava, libjvm and the class image against the supplied manifest.
 It exports only the short symbol for two overloads with compatible ABIs.
-Look for `BAMBOO_GUEST_LOADER abi=1 descriptor=hotspot` and
+For a manifest with `guest_runtime=1`, build the SDK with
+`scripts/build-runtime.sh --module android-jni` using the same provider.
+The test starts the bridge from libjava through `BambooJDK_StartGuestV1`
+with `GW_HOST_VM_ADAPTER` clear. It rejects a packaged JvmAdapter and checks
+the absence of its registration and profile exports. The functional run
+expects a refused stop during JNI_OnLoad, successful retirement and a
+terminal stop. Look for `adapter=0 duplicate_rejected=1` and
+`stop=0 busy_checked=1`. The boundary-only benchmark skips the busy probe.
+`GUEST_START` measures the runtime start function after VM creation and
+signal preparation. `cpu_ns` covers only the caller. `process_cpu_ns`
+includes the owner and other concurrent threads. Compare wall time and
+process CPU in the boundary benchmark, which skips the invalid startup probe.
+
+For `guest_hotspot_loader=1`, the fixture checks that the three JNI loader
+entries and route state belong to the same libjvm. It checks an empty
+route after rejected startup, a live direct route through a busy stop and
+an empty route after explicit shutdown. The same ClassLoader loads a GNU
+library and retries an unresolved native method after loading a platform
+library. Both images must disappear on collection before the next cycle.
+Artifact hashes are checked at packaging time. The direct loader does not
+use the legacy adapter family or a private runtime fingerprint.
+
+With `guest_owner=1`, libjava runs startup and shutdown on a dedicated
+`BambooGuestOwner` daemon. The functional test first passes an invalid
+configuration and retries after `EINVAL`. It checks that exactly one owner
+is alive, runs the payload on the starting thread, and checks that the
+owner is gone after shutdown. The owner test requests shutdown from another
+attached pthread and checks for `EALREADY` on the original thread.
+Look for distinct `starter_tid` and `stopper_tid` and `result=0`.
+The benchmark keeps its original measurement thread across both VM versions.
+Earlier manifests still need a dedicated lifecycle caller.
+
+With `guest_detach=1` and an SDK exporting `gw_host_runtime_detach_v1`, the
+functional test attaches the same native pthread four times. It checks two
+Guest TLS values per attachment, detaches without an explicit release and
+checks `JNI_EDETACHED`. Look for `BAMBOO_GUEST_DETACH` with `cycles=4`.
+An older SDK prints `legacy_sdk=1` and skips automatic release. During
+`JNI_OnLoad` an attempt to release the active carrier must return `EBUSY`.
+
+With `guest_exit=1`, pass `-e guestExit destroy` to `am instrument` in a
+fresh process to test shutdown after quiescing all Guest calls. The test
+arms the one-shot stop request and checks that a second request returns
+`EALREADY`. Expect `BAMBOO_GUEST_EXIT hook_before_stop=1` before
+`FULL_HOST_SHUTDOWN`, followed by `BAMBOO_GUEST_EXIT destroy=0 stopped=1`.
+The default run still checks explicit Stop and retry.
+
+With `guest_inline=1` and a V3 SDK, expect `BAMBOO_GUEST_DISPATCH version=3`.
+The functional build wraps the V3 callbacks to verify actual entries,
+matching exits and restoration of the enclosing carrier. It fills all
+integer registers, reenters Java, checks exception identity and forces GC
+inside a nested call. `BAMBOO_INLINE_WRAPPERS` counts generated wrappers.
+`BAMBOO_INLINE_CALLS` counts executed calls. The timing build always uses
+the original SDK callbacks. Use `-e guestInline off` for V2 or `-e guestTls off`
+for V1, one option per fresh process.
+
+For `guest_interpreter=1` and a V3 SDK, pass `-e guestInterpreter on` to
+the functional build. This starts HotSpot with `-Xint -Xcheck:jni`.
+Expect no compiled Guest wrappers and positive nested V3 call counts.
+
+For a manifest with `guest_tls=1` and an SDK with the V2 dispatch table,
+`BAMBOO_GUEST_DISPATCH version=2` confirms selection. Pass `-e guestTls off`
+to run the V1 wrapper with the same APK. Use a fresh process for each arm.
+The VM-owned cache holds the native TLS address for that carrier. Releasing
+and adopting a Guest context still clears and reinitializes the TLS contents.
+
+For older integrated builds, look for `BAMBOO_GUEST_LOADER abi=1 descriptor=hotspot` and
 `LOAD_PROXY restored=1` in the native log. Pinned legacy tests export
 the two long JNI names instead.
 
@@ -119,9 +184,13 @@ region copy, a 128-byte Elements acquire/release with `JNI_ABORT`, and
 four-level reentry. The historical `reverse` label measures `GetVersion`.
 Direct Guest calls now read the negotiated version locally. Use
 `exception_check` to measure a call that always consults the Host VM.
-Use `--boundary-cost stages` for local-frame
-and primitive field access controls. The field methods call HotSpot through
-its JNI table and verify the resulting Java values.
+Use `--boundary-cost stages` for local frames, primitive fields, nested
+critical arrays and four-level reentry. The `critical_pair` case acquires
+two arrays, copies one byte, then releases them in reverse order. The
+`stream_positions` case adds two long field reads before acquisition and
+two writes after release. Java checks both positions and the copied byte
+on every iteration. These cases measure the JNI operations in isolation
+and do not measure compression throughput.
 
 The normal SDK run records batch wall time, caller CPU time and scheduler
 switches. A diagnostic SDK with stage counters bound to the adopted carrier

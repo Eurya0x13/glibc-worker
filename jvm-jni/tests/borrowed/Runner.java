@@ -21,8 +21,13 @@ public final class Runner extends Instrumentation {
   private static final CountDownLatch visible = new CountDownLatch(1);
   private boolean shellForeground;
   private boolean originalStubs;
+  private boolean originalTls;
+  private boolean originalInline;
+  private boolean interpreted;
+  private boolean destroyVm;
   private static native void runHotSpot(
-      String nativeDirectory, String aliases, String files, boolean originalStubs);
+      String nativeDirectory, String aliases, String files, boolean originalStubs,
+      boolean originalTls, boolean originalInline, boolean interpreted, boolean destroyVm);
 
   public static final class Foreground extends Activity {
     @Override
@@ -46,6 +51,10 @@ public final class Runner extends Instrumentation {
     super.onCreate(args);
     shellForeground = args != null && "true".equals(args.getString("shellForeground"));
     originalStubs = args != null && "off".equals(args.getString("guestWrappers"));
+    originalTls = args != null && "off".equals(args.getString("guestTls"));
+    originalInline = args != null && "off".equals(args.getString("guestInline"));
+    interpreted = args != null && "on".equals(args.getString("guestInterpreter"));
+    destroyVm = args != null && "destroy".equals(args.getString("guestExit"));
     start();
   }
 
@@ -84,7 +93,8 @@ public final class Runner extends Instrumentation {
     Os.setenv("GW_DOMAIN_JAR",
         new File(files, "launcher.jar") + ":" + new File(files, "helpers.jar"), true);
     System.loadLibrary("borrowed_test");
-    runHotSpot(nativeDirectory, aliases.toString(), files.toString(), originalStubs);
+    runHotSpot(nativeDirectory, aliases.toString(), files.toString(), originalStubs,
+        originalTls, originalInline, interpreted, destroyVm);
     if (pid != Process.myPid() || tid != Process.myTid()) {
       throw new AssertionError("ART carrier changed");
     }

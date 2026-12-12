@@ -30,6 +30,7 @@ public final class Payload {
   public static native void boundaryUsage(long[] result);
   public static native boolean boundaryMetrics(String side, String operation, boolean begin);
   private static native int retireCarrier();
+  private static native int checkReattach(Class<?> methods);
   private static final int EBUSY = 16;
   private static int initialized;
   private static final ThreadLocal<ConcurrentUnload> suspended = new ThreadLocal<>();
@@ -135,11 +136,22 @@ public final class Payload {
     return methods;
   }
 
-  private static WeakReference<ClassLoader> invoke(URL jar, String image, boolean absolute)
+  private static WeakReference<ClassLoader> invoke(
+      URL jar, String image, boolean absolute, boolean mixed)
       throws Exception {
     try (URLClassLoader loader =
              new URLClassLoader(new URL[] {jar}, Payload.class.getClassLoader())) {
-      exercise(loader, image, absolute);
+      Class<?> methods = exercise(loader, image, absolute);
+      if (mixed) {
+        long handle = lastGuestHandle();
+        methods.getMethod("checkPlatform", int.class).invoke(null, hostTid());
+        if (handle == 0 || handle != lastGuestHandle() || !mappedImage("libborrowed_platform.so")) {
+          throw new AssertionError("Platform load changed Guest ownership");
+        }
+      }
+      if (absolute && initialized == 1 && checkReattach(methods) != 0) {
+        throw new AssertionError("Guest state survived native thread detach");
+      }
       if (!mapped()) {
         throw new AssertionError("Guest image was not mapped");
       }
@@ -149,7 +161,8 @@ public final class Payload {
 
   private static void waitForUnload(WeakReference<ClassLoader> weak, int cycle) throws Exception {
     long deadline = System.nanoTime() + 15_000_000_000L;
-    while (weak.get() != null || unloaded() != cycle || mapped()) {
+    while (weak.get() != null || unloaded() != cycle || mapped()
+        || mappedImage("libborrowed_platform.so")) {
       if (System.nanoTime() >= deadline) {
         throw new AssertionError("Library did not unload in cycle " + cycle + " collected="
             + (weak.get() == null) + " unloads=" + unloaded() + " mapped=" + mapped());
@@ -159,12 +172,19 @@ public final class Payload {
     }
   }
 
-  private static void verifyCycle(URL jar, String image, int cycle) throws Exception {
-    WeakReference<ClassLoader> weak = invoke(jar, image, cycle == 1);
+  private static void verifyCycle(URL jar, String image, int cycle, boolean mixed) throws Exception {
+    WeakReference<ClassLoader> weak = invoke(jar, image, cycle == 1, mixed);
+    long handle = lastGuestHandle();
     if (initialized != cycle) {
       throw new AssertionError("JNI_OnLoad count " + initialized);
     }
     waitForUnload(weak, cycle);
+    if (mixed) {
+      if (!retiredGuestHandle(handle)) {
+        throw new AssertionError("Collected ClassLoader retained its Guest module");
+      }
+      System.out.println("BAMBOO_MIXED_LOADER cycle=" + cycle + " retired=1");
+    }
     retireWhenIdle();
   }
 
@@ -221,7 +241,7 @@ public final class Payload {
       System.gc();
       if (weak.get() == null) {
         try {
-          invoke(jar, image, true);
+          invoke(jar, image, true, false);
           throw new AssertionError("Reloaded before the held callback returned");
         } catch (InvocationTargetException e) {
           Throwable cause = e.getCause();
@@ -269,7 +289,7 @@ public final class Payload {
 
       // Retire and re-admit this thread when reloading the original image.
       retireWhenIdle();
-      WeakReference<ClassLoader> reload = invoke(jar, original, true);
+      WeakReference<ClassLoader> reload = invoke(jar, original, true, false);
       waitForUnload(reload, 4);
     } finally {
       if (loader != null) {
@@ -366,16 +386,50 @@ public final class Payload {
     }
   }
 
+  public static void checkOwner(boolean running) {
+    int count = 0;
+    for (Thread thread : Thread.getAllStackTraces().keySet()) {
+      if (thread.getName().equals("BambooGuestOwner") && thread.isAlive()) {
+        if (!thread.isDaemon() || thread == Thread.currentThread()) {
+          throw new AssertionError("Guest owner must be a separate daemon");
+        }
+        count++;
+      }
+    }
+    if (count != (running ? 1 : 0)) {
+      throw new AssertionError("Unexpected active Guest owner count " + count);
+    }
+    System.out.println("BAMBOO_GUEST_OWNER active=" + count);
+  }
+
+  public static void watchVmExit() {
+    Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+      checkOwner(true);
+      System.out.println("BAMBOO_GUEST_EXIT hook_before_stop=1");
+    }, "sdk-check-guest-exit"));
+  }
+
+  // With a VM-owned control thread, the thread which started the runtime
+  // can itself load, invoke and retire Guest code.
+  public static void runOnStarter(String jar, String image) throws Exception {
+    checkOwner(true);
+    exerciseRuntime(jar, image, true);
+  }
+
+  private static void exerciseRuntime(String jar, String image, boolean mixed) throws Exception {
+    URL url = Paths.get(jar).toUri().toURL();
+    verifyCycle(url, image, 1, mixed);
+    verifyCycle(url, image, 2, mixed);
+    verifyConcurrentUnload(url, image);
+    Codecs.run(Paths.get(jar).getParent());
+    retireWhenIdle();
+  }
+
   public static void run(String jar, String image) throws Throwable {
     Throwable[] failure = {null};
     Thread carrier = new Thread(() -> {
       try {
-        URL url = Paths.get(jar).toUri().toURL();
-        verifyCycle(url, image, 1);
-        verifyCycle(url, image, 2);
-        verifyConcurrentUnload(url, image);
-        Codecs.run(Paths.get(jar).getParent());
-        retireWhenIdle();
+        exerciseRuntime(jar, image, false);
       } catch (Throwable error) {
         failure[0] = error;
       }

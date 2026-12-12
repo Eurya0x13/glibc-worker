@@ -5,11 +5,14 @@ public final class NativeMethods {
   private static final IllegalStateException LOAD_REJECTION =
       new IllegalStateException("Reject this JNI_OnLoad");
   private static boolean rejectLoad;
+  private boolean collectDuringCallback;
 
   private NativeMethods() {}
 
   private static native long export(int base, long offset, double weight, long tp, int tid);
   private static native int registered(String value);
+  private static native int hostOnly();
+  private static native long scalar(long a, int b, long c, int d, long e, int f);
   private static native boolean verifyCurrentCpu();
   private static native Object shared(Object value);
   private static native String shared(String value);
@@ -69,6 +72,10 @@ public final class NativeMethods {
   private int referenceCallback(int depth) {
     if (reenterWithReference(0) != 1) {
       throw new AssertionError("JNI did not complete the first reentrant command");
+    }
+    if (collectDuringCallback) {
+      // Collect while a native receiver and its extra local remain live.
+      System.gc();
     }
     if (depth == -2) {
       throw new IllegalArgumentException("Exception from reentrant JNI callback");
@@ -194,6 +201,50 @@ public final class NativeMethods {
       throw new AssertionError("Rejected JNI_OnLoad left a native method registered");
     } catch (UnsatisfiedLinkError expected) {
       // The rejected image has no exported name for this registered method.
+    }
+  }
+
+  private static long scalarCallback(int depth) {
+    if (depth < 0) throw LOAD_REJECTION;
+    if (depth > 0) return scalar(0, depth - 1, 0, 0, 0, 0);
+    System.gc();
+    return scalar(0x1234567800000000L, 1, 2, 4, 8, 16);
+  }
+
+  public static void checkPlatform(int tid) {
+    try {
+      hostOnly();
+      throw new AssertionError("Missing Guest symbol unexpectedly resolved");
+    } catch (UnsatisfiedLinkError expected) {
+      // The class loader has only loaded the Guest image so far.
+    }
+    // Occupy every integer argument register and verify the full 64-bit result.
+    for (int i = 0; i < 20000; i++) {
+      long a = 0x8765432100000000L | i;
+      long c = (long) i << 36;
+      long e = 0x12345678abcdef01L - i;
+      if (scalar(a, -i, c, i + 3, e, ~i) != (a ^ -i ^ c ^ (i + 3) ^ e ^ ~i)) {
+        throw new AssertionError("Corrupt scalar native arguments or result");
+      }
+    }
+    try {
+      scalar(0, -1, 0, 0, 0, 0);
+      throw new AssertionError("Missing exception from scalar callback");
+    } catch (IllegalStateException expected) {
+      if (expected != LOAD_REJECTION) throw expected;
+    }
+    if (scalar(0, 3, 0, 0, 0, 0) != 0x123456780000001fL) {
+      throw new AssertionError("Nested scalar callback damaged the outer frame");
+    }
+    NativeMethods receiver = new NativeMethods();
+    receiver.collectDuringCallback = true;
+    if (receiver.reenterWithReference(1) != 2) {
+      throw new AssertionError("Native receiver did not survive collection");
+    }
+    System.loadLibrary("borrowed_platform");
+    System.loadLibrary("borrowed_platform");
+    if (hostOnly() != tid || checkRegistered() != 4 || !verifyCurrentCpu()) {
+      throw new AssertionError("Mixed Host and Guest native lookup failed");
     }
   }
 

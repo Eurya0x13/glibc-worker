@@ -10,6 +10,20 @@ static _Thread_local int calls;
 static _Thread_local jobject outer_reference, saved_reference;
 static _Thread_local jobject outer_argument;
 
+JNIEXPORT jlong JNICALL Java_probe_borrowed_NativeMethods_scalar(
+    JNIEnv *env, jclass cls, jlong a, jint b, jlong c, jint d, jlong e, jint f) {
+  if (!a) {
+    jmethodID callback = (*env)->GetStaticMethodID(env, cls, "scalarCallback", "(I)J");
+    if (!callback) return -1;
+    jvalue args[] = {{.i = b}};
+    jlong value = (*env)->CallStaticLongMethodA(env, cls, callback, args);
+    if ((*env)->ExceptionCheck(env)) return -1;
+    if (!(*env)->IsSameObject(env, cls, cls)) return -2;
+    return value;
+  }
+  return a ^ b ^ c ^ d ^ e ^ f;
+}
+
 // ABI-compatible reference arguments, different Java descriptors. The
 // integrated build exports only the ambiguous short name. Reflection
 // cannot select a descriptor for it, so an accidental fallback must fail.
@@ -70,16 +84,27 @@ JNIEXPORT jdouble JNICALL Java_probe_borrowed_NativeMethods_roundingProbe(
   uint64_t original, status, resumed, resumed_status;
   __asm__ volatile("mrs %0, fpcr; mrs %1, fpsr" : "=r"(original), "=r"(status));
   uint64_t down = (original & ~(3UL << 22)) | (2UL << 22);
-  __asm__ volatile("msr fpcr, %0; msr fpsr, xzr" : : "r"(down) : "memory");
-  jdouble value = (*env)->CallStaticDoubleMethodA(env, cls, method, args);
-  __asm__ volatile("mrs %0, fpcr; mrs %1, fpsr; msr fpcr, %2; msr fpsr, %3"
-                   : "=&r"(resumed), "=&r"(resumed_status)
-                   : "r"(original), "r"(status)
-                   : "memory");
-  if (value != 0x1.0000000000001p0) {
-    return value;
+  /* Exercise both independent restore branches. Java's inexact addition
+     must not erase a Guest status flag or leak its own flag back. */
+  jdouble value = 0;
+  for (unsigned i = 0; i < 4; ++i) {
+    uint64_t control = (i & 1) ? down : original;
+    uint64_t flags = (i & 2) ? 2 : 0; /* FPSR.DZC */
+    __asm__ volatile("msr fpcr, %0; msr fpsr, %1"
+                     : : "r"(control), "r"(flags) : "memory");
+    value = (*env)->CallStaticDoubleMethodA(env, cls, method, args);
+    __asm__ volatile("mrs %0, fpcr; mrs %1, fpsr; msr fpcr, %2; msr fpsr, %3"
+                     : "=&r"(resumed), "=&r"(resumed_status)
+                     : "r"(original), "r"(status)
+                     : "memory");
+    if (value != 0x1.0000000000001p0) {
+      return value;
+    }
+    if (resumed != control || resumed_status != flags) {
+      return -2;
+    }
   }
-  return resumed == down && !resumed_status ? value : -2;
+  return value;
 }
 #endif
 

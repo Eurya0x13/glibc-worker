@@ -8,7 +8,7 @@
 static _Thread_local volatile jint tls_value;
 static JavaVM *vm;
 static jmethodID callback, worker_callback;
-static jfieldID field_value;
+static jfieldID field_value, output_position;
 static jobject worker_receiver;
 static pthread_t worker;
 static int worker_started;
@@ -121,6 +121,33 @@ JNIEXPORT void JNICALL BENCH(writeField)(JNIEnv *env, jobject self,
   (*env)->SetLongField(env, self, field_value, value);
 }
 
+/* Mirror the reverse JNI calls in a streaming codec without timing the
+ * compressor. No field access or Java callback while arrays are pinned. */
+JNIEXPORT jint JNICALL BENCH(criticalPair)(JNIEnv *env, jobject self,
+                                           jbyteArray source, jbyteArray dest,
+                                           jboolean positions) {
+  jlong in = 0, out = 0;
+  if (positions) {
+    in = (*env)->GetLongField(env, self, field_value);
+    out = (*env)->GetLongField(env, self, output_position);
+  }
+  jbyte *src = (*env)->GetPrimitiveArrayCritical(env, source, NULL);
+  if (!src) return -1;
+  jbyte *dst = (*env)->GetPrimitiveArrayCritical(env, dest, NULL);
+  if (!dst) {
+    (*env)->ReleasePrimitiveArrayCritical(env, source, src, JNI_ABORT);
+    return -1;
+  }
+  jint result = dst[0] = src[0];
+  (*env)->ReleasePrimitiveArrayCritical(env, dest, dst, 0);
+  (*env)->ReleasePrimitiveArrayCritical(env, source, src, JNI_ABORT);
+  if (positions) {
+    (*env)->SetLongField(env, self, field_value, in + 1);
+    (*env)->SetLongField(env, self, output_position, out + 1);
+  }
+  return result;
+}
+
 JNIEXPORT jboolean JNICALL BENCH(initialize)(JNIEnv *env, jobject self) {
   jclass cls = (*env)->GetObjectClass(env, self);
   if (!cls) {
@@ -131,9 +158,12 @@ JNIEXPORT jboolean JNICALL BENCH(initialize)(JNIEnv *env, jobject self) {
       callback ? (*env)->GetMethodID(env, cls, "workerCallback", "(I)I") : NULL;
   if (worker_callback) {
     field_value = (*env)->GetFieldID(env, cls, "fieldValue", "J");
+    if (field_value) {
+      output_position = (*env)->GetFieldID(env, cls, "outputPosition", "J");
+    }
   }
   (*env)->DeleteLocalRef(env, cls);
-  return field_value && (*env)->GetJavaVM(env, &vm) == JNI_OK;
+  return field_value && output_position && (*env)->GetJavaVM(env, &vm) == JNI_OK;
 }
 
 JNIEXPORT jint JNICALL BENCH(reenter)(JNIEnv *env, jobject self, jint depth) {

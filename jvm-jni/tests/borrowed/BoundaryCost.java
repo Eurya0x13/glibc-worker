@@ -24,12 +24,14 @@ public final class BoundaryCost {
   private native int reenter(int depth);
   private native long readField();
   private native void writeField(long value);
+  private native int criticalPair(byte[] src, byte[] dst, boolean positions);
   private native boolean initialize();
   private native boolean startWorker();
   private native long[] finishWorker();
 
   private volatile boolean workerDone;
   private long fieldValue;
+  private long outputPosition;
 
   private int callback(int depth) {
     if (depth < 0) {
@@ -221,6 +223,23 @@ public final class BoundaryCost {
       fixture.writeField(i + 1000L);
       return fixture.fieldValue;
     }, i -> i + 1000L, false, true);
+    byte[] source = {37};
+    byte[] destination = {0};
+    sample(side, "critical_pair", i -> {
+      destination[0] = 0;
+      return fixture.criticalPair(source, destination, false) + destination[0];
+    }, i -> 74, false, true);
+    sample(side, "stream_positions", i -> {
+      fixture.fieldValue = i;
+      fixture.outputPosition = 2L * i;
+      destination[0] = 0;
+      int result = fixture.criticalPair(source, destination, true);
+      if (fixture.fieldValue != i + 1 || fixture.outputPosition != 2L * i + 1) {
+        throw new AssertionError("Stream positions did not advance");
+      }
+      return result + destination[0];
+    }, i -> 74, false, true);
+    sample(side, "reentry4", i -> fixture.reenter(4), i -> 5, false, true);
   }
 
   public static void measure(String image, String side) throws Exception {

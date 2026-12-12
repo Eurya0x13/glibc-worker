@@ -25,8 +25,10 @@ from jre import BAMBOO_JRES, DEFAULT_JRE, bamboo_layout, profile_for
 def bamboo_profile(path, abi):
     """Use a separately supplied BambooJDK build manifest, never hashes from the test device."""
     spec = json.loads(path.read_text())
-    if (spec["abi"], spec["major"], spec["family"], spec["guest_loader"]) != (abi, 21, 6, 1):
+    if (spec["abi"], spec["major"], spec["guest_loader"]) != (abi, 21, 1):
         raise ValueError("Expected BambooJDK 21 guest loader v1 for " + abi)
+    if not spec.get("guest_runtime") and spec.get("family") != 6:
+        raise ValueError("The legacy Java 21 adapter needs loading family 6")
     for name in ("libjava", "libjvm", "classes"):
         digest = spec[name]
         if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
@@ -34,9 +36,35 @@ def bamboo_profile(path, abi):
     if "guest_stubs" in spec and (abi != "arm64-v8a" or spec["guest_stubs"] != 1):
         raise ValueError("Expected ARM64 Guest stub ABI v1")
     profile = bamboo_layout(
-        f"bamboojdk-21-guest-{spec['libjvm'][:12]}-{abi}", abi, 21, 6,
+        f"bamboojdk-21-guest-{spec['libjvm'][:12]}-{abi}", abi, 21,
+        None if spec.get("guest_runtime") else spec["family"],
         spec["libjava"], spec["libjvm"], spec["classes"],
     )
+    if "guest_runtime" in spec and (abi != "arm64-v8a" or spec["guest_runtime"] != 1):
+        raise ValueError("Unsupported BambooJDK Guest runtime ABI")
+    if "guest_owner" in spec and (spec["guest_owner"] != 1 or not spec.get("guest_runtime")):
+        raise ValueError("Expected Guest owner v1 with runtime support")
+    profile["guest_owner"] = spec.get("guest_owner", 0)
+    for capability in ("guest_detach", "guest_exit", "guest_hotspot_loader"):
+        if capability in spec and (spec[capability] != 1 or not profile["guest_owner"]):
+            raise ValueError(f"Expected {capability} v1 with a VM-owned runtime")
+        profile[capability] = spec.get(capability, 0)
+    if "guest_tls" in spec and (
+        spec["guest_tls"] != 1 or not spec.get("guest_runtime") or not spec.get("guest_stubs")
+    ):
+        raise ValueError("Expected ARM64 Guest TLS with runtime and wrapper support")
+    profile["guest_tls"] = spec.get("guest_tls", 0)
+    if "guest_inline" in spec and (
+        spec["guest_inline"] != 1 or not profile["guest_tls"] or not profile["guest_hotspot_loader"]
+    ):
+        raise ValueError("Expected ARM64 inline wrappers with TLS and the HotSpot loader")
+    profile["guest_inline"] = spec.get("guest_inline", 0)
+    if "guest_interpreter" in spec and (
+        spec["guest_interpreter"] != 1 or not profile["guest_inline"]
+    ):
+        raise ValueError("Expected the V3 inline ABI for interpreted Guest calls")
+    profile["guest_interpreter"] = spec.get("guest_interpreter", 0)
+    profile["guest_runtime"] = spec.get("guest_runtime", 0)
     profile["guest_stubs"] = spec.get("guest_stubs", 0)
     return profile
 
@@ -148,6 +176,9 @@ def stage_native(args, workspace, lib, target, profile, ndk):
     )
     held = lib / "libborrowed_hold.so"
     shutil.copyfile(guest, held)
+    if profile.get("guest_runtime") and not args.boundary_cost:
+        run(compiler, "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
+            "-Wl,-z,defs", HERE / "platform.c", "-o", lib / "libborrowed_platform.so")
     images = [guest, held]
     dtor = lib / "libborrowed_tls_dtor.so"
     parent = lib / "libborrowed_tls_parent.so"
@@ -239,14 +270,15 @@ def stage_native(args, workspace, lib, target, profile, ndk):
     )
 
     create_header(args.jre, profile, workspace / "jre-layout.h")
-    (workspace / "profile.h").write_text(
-        "static const struct gw_jvm_profile_v2 profile = {\n"
-        "  .abi_version = GW_JVM_PROFILE_ABI_V2, .struct_size = sizeof profile,\n"
-        f"  .family = {profile['family']}, .name = {json.dumps(profile['id'])},\n"
-        f"  .libjava_sha256 = {json.dumps(profile['libjava']['sha256'])},\n"
-        f"  .libjvm_sha256 = {json.dumps(profile['libjvm']['sha256'])},\n"
-        "};\n"
-    )
+    if not profile.get("guest_runtime"):
+        (workspace / "profile.h").write_text(
+            "static const struct gw_jvm_profile_v2 profile = {\n"
+            "  .abi_version = GW_JVM_PROFILE_ABI_V2, .struct_size = sizeof profile,\n"
+            f"  .family = {profile['family']}, .name = {json.dumps(profile['id'])},\n"
+            f"  .libjava_sha256 = {json.dumps(profile['libjava']['sha256'])},\n"
+            f"  .libjvm_sha256 = {json.dumps(profile['libjvm']['sha256'])},\n"
+            "};\n"
+        )
     vm = ROOT / "jvm-jni/tests/same-thread"
     run(
         compiler,
@@ -263,6 +295,14 @@ def stage_native(args, workspace, lib, target, profile, ndk):
         "-I" + str(vm),
         "-I" + str(ROOT / "jvm-jni/tests/native/harness"),
         HERE / "host.c",
+        *(["-DGW_TEST_BAMBOO_RUNTIME"] if profile.get("guest_runtime") else []),
+        *(["-DGW_TEST_BAMBOO_OWNER"] if profile.get("guest_owner") else []),
+        *(["-DGW_TEST_BAMBOO_DETACH"] if profile.get("guest_detach") else []),
+        *(["-DGW_TEST_BAMBOO_EXIT"] if profile.get("guest_exit") else []),
+        *(["-DGW_TEST_BAMBOO_HOTSPOT_LOADER"] if profile.get("guest_hotspot_loader") else []),
+        *(["-DGW_TEST_BAMBOO_INLINE"] if profile.get("guest_inline") else []),
+        *(["-DGW_TEST_BAMBOO_INTERPRETER"] if profile.get("guest_interpreter") else []),
+        *(["-DGW_TEST_BAMBOO_TLS"] if profile.get("guest_tls") else []),
         *(["-DGW_TEST_BAMBOO_STUBS"] if profile.get("guest_stubs") and not
           manifest["capabilities"].get("rpc_profile", False) else []),
         f"-DGW_TEST_RPC_PROFILE={int(manifest['capabilities'].get('rpc_profile', False))}",
@@ -388,6 +428,10 @@ def main():
         lib = work / "lib"
         lib.mkdir()
         helpers = args.sdk / "glibc-bridge-helpers.jar"
+        with zipfile.ZipFile(helpers) as jar:
+            adapter = "dev/glibc/worker/JvmAdapter.class" in jar.namelist()
+        if adapter == bool(profile.get("guest_runtime")):
+            parser.error("Select android-jni SDK for guest_runtime=1, jvm-jni SDK otherwise")
         compile_java(java, tools, android, work, helpers, args.boundary_cost)
         stage_native(args, work, lib, target, profile, ndk)
         assets = {
