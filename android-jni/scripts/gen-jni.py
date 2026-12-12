@@ -1,4 +1,4 @@
-"""Generate typed forwarding, not libc emulation. JNI1.6 plus GetModule."""
+"""Generate typed forwarding, not libc emulation. JNI 1.6 plus GetModule and IsVirtualThread."""
 
 import argparse
 import hashlib
@@ -181,6 +181,26 @@ for i, (ret, name, ts) in enumerate(api):
             int_args.append("*dctx->guest_module")
         while len(int_args) < 4:
             int_args.append("0")
+        # These fixed signatures have no SDK-owned state on return. The
+        # trampoline selects the live VM function after the router checked
+        # the carrier. Keep frame, critical, array and callback bookkeeping
+        # in their typed helpers.
+        leaf = name in {
+            "ExceptionCheck", "ExceptionClear", "IsSameObject", "GetArrayLength",
+            "GetDirectBufferAddress", "GetDirectBufferCapacity",
+        } or re.fullmatch(r"(Get|Set)(Boolean|Byte|Char|Short|Int|Long|Float|Double)Field", name)
+        if leaf:
+            g.append("#if defined(__aarch64__)")
+            g.append("   if (dctx->vm_callout) {")
+            suffix = {"jfloat": "_f", "jdouble": "_d"}.get(ret, "")
+            call = ["dctx", *int_args, f"(const void *)offsetof(struct JNINativeInterface, {name})"]
+            if fp_arg:
+                suffix = "_setf" if fp_arg[0] == "jfloat" else "_setd"
+                call.append(fp_arg[1])
+            invoke = f"((gw_callout{suffix}_fn)dctx->vm_callout)(" + ", ".join(call) + ")"
+            g.append(f"    (void){invoke}; return;" if ret == "void" else f"    return ({ret}){invoke};")
+            g.append("   }")
+            g.append("#endif")
         call_args = ", ".join(["co", "dctx", *int_args, f"co->{name}"])
         if name == "GetVersion":
             # full_guest_start receives the negotiated value before admitting
@@ -225,13 +245,13 @@ for i, (ret, name, ts) in enumerate(api):
         h.extend(
             [
                 " if(gw_host_jni_version<0x00090000){",
-                '  jclass unsupported=(*env)->FindClass(env,"java/lang/UnsupportedOperationException");',
-                '  if(unsupported){(*env)->ThrowNew(env,unsupported,"Host VM does not expose JNI GetModule");(*env)->DeleteLocalRef(env,unsupported);}',
+                '  jclass unsupported=host_jni(c)->FindClass(env,"java/lang/UnsupportedOperationException");',
+                '  if(unsupported){host_jni(c)->ThrowNew(env,unsupported,"Host VM does not expose JNI GetModule");host_jni(c)->DeleteLocalRef(env,unsupported);}',
                 "  break; }",
                 " jclass rpc_arg0=(jclass)fh_ref(c,r->a[0].l);",
                 " if(c->marshal_error||!ensure_vm_local_frame(c)){r->error=2;break;}",
                 f" GW_RPC_SCOPE(jni,GW_RPC_HOST_JNI_EXECUTE,{i});",
-                " jobject value=((jobject (*)(JNIEnv*,jclass))((void **)*env)[233])(env,rpc_arg0);",
+                " jobject value=((jobject (*)(JNIEnv*,jclass))((void **)host_jni(c))[233])(env,rpc_arg0);",
                 " GW_RPC_SCOPE_END(jni);",
                 " reference_result(call,value,H_LOCAL); break; }",
             ]
@@ -272,6 +292,19 @@ for i, (ret, name, ts) in enumerate(api):
         method = ts.index("jmethodID")
         arg = len(ts) - 1
         mode = "A" if name.endswith("A") else "V"
+        # With VM handles the live Guest frame owns its jvalue[] or a
+        # va_copy until this synchronous call completes. Use the VM's own
+        # signature decoder, including promotions and object arguments.
+        vm_name = name if name.endswith(("A", "V")) else name + "V"
+        vm_args = [f"({t})r->a[{k}].l" for k, t in enumerate(ts[:-1])]
+        vm_args.append(f"(const jvalue *)r->a[{arg}].l" if mode == "A"
+                       else f"*(va_list *)r->a[{arg}].l")
+        vm_call = f"host_jni(c)->{vm_name}(env, " + ", ".join(vm_args) + ")"
+        h.append(" if (gw_vm_handles) {")
+        if ret in refs:
+            h.append("  if (!ensure_vm_local_frame(c)) {r->error=2;break;}")
+        prefix = "" if ret == "void" else f"r->result.{field(ret)} = "
+        h.append(f"  {prefix}{vm_call}; break; }}")
         h.append(
             f" jvalue values[FB_ARGS]; jmethodID rpc_arg{method}=fh_decode_method(c,r->a[{method}].l,r->a[{arg}].l,'{mode}',values); if (!rpc_arg{method}) {{ r->error=2;break; }}"
         )
@@ -285,7 +318,7 @@ for i, (ret, name, ts) in enumerate(api):
     callee = (
         f"fh_{array_elements[1].lower()}_{array_elements[2].lower()}_elements"
         if array_elements
-        else f"(*env)->{callname}"
+        else f"host_jni(c)->{callname}"
     )
     # Resolve every token before invoking JNI, so a failed lookup cannot call
     # the VM with NULL arguments or a newly pending marshalling exception.
@@ -348,6 +381,7 @@ for i, (ret, name, ts) in enumerate(api):
         )
         h.append(f" reference_result(call,(jobject)value,{kind});")
     elif ret in ("jmethodID", "jfieldID"):
+        h.append(" if(gw_vm_handles){r->result.l=(jobject)value;break;}")
         kind = "H_METHOD" if ret == "jmethodID" else "H_FIELD"
         sig = "(const char*)r->a[2].l" if "const char*" in ts else "NULL"
         if name.startswith("FromReflected"):
@@ -384,8 +418,8 @@ for i, (ret, name, ts) in enumerate(api):
                     " if(value){",
                     f"  jobject cached=fh_cached_id(c,(void*)value,{kind},{sig},rpc_arg0);",
                     "  if(cached){id_token_result(call,cached,NULL,NULL);break;}",
-                    f"  jobject member=(*env)->{reflected}(env,rpc_arg0,value,{static});",
-                    "  if((*env)->ExceptionCheck(env)){discard_local(c,NULL,member);break;}",
+                    f"  jobject member=host_jni(c)->{reflected}(env,rpc_arg0,value,{static});",
+                    "  if(host_jni(c)->ExceptionCheck(env)){discard_local(c,NULL,member);break;}",
                     "  jclass owner=fh_declaring_class(c,member);",
                     f"  id_result(call,(void*)value,{kind},{sig},member,owner);",
                     " }",
@@ -396,11 +430,23 @@ for i, (ret, name, ts) in enumerate(api):
             f" r->result.{field(ret)}=({'jobject' if field(ret) == 'l' else ret})value;"
         )
     h.append(" break; }")
+# Keep the five existing JavaVM counters at 230..234.
+g.append("""static jboolean fg_IsVirtualThread(JNIEnv *env, jobject obj) {
+  jvalue arg = {.l = obj};
+  return fg_rpc(env, FB_API_IS_VIRTUAL_THREAD, &arg, 1).z;
+}""")
+h.append("""case FB_API_IS_VIRTUAL_THREAD: {
+  if (gw_host_jni_version < GW_JNI_19) { r->error=2; break; }
+  jobject obj = fh_ref(c, r->a[0].l);
+  if (c->marshal_error) { r->error=2; break; }
+  r->result.z = ((jboolean (*)(JNIEnv*,jobject))((void **)host_jni(c))[234])(env,obj);
+  break;
+}""")
 h.append("default:r->error=3;break; }")
 g.append("static const struct fg_extended_table fg_table={ .base={")
 for ret, name, ts in api[:-1]:
     g.append(f" .{name}=fg_{name},")
-g.append("},.GetModule=fg_GetModule};")
+g.append("},.GetModule=fg_GetModule,.IsVirtualThread=fg_IsVirtualThread};")
 status_names = {
     "Throw",
     "ThrowNew",
@@ -478,13 +524,16 @@ identity.update(hashlib.sha256(Path(__file__).read_bytes()).digest())
 )
 (out / "guest-policy.inc").write_text("\n".join(policy) + "\n")
 (out / "guest-jni.inc").write_text("\n".join(g) + "\n")
-(out / "host-jni.inc").write_text("\n".join(h) + "\n")
+# A routed carrier has already switched back to the Host stack here.
+host_source = "\n".join(h)
+(out / "host-jni.inc").write_text(host_source + "\n")
 names = [x[1] for x in api] + [
     "VM.DestroyJavaVM",
     "VM.AttachCurrentThread",
     "VM.DetachCurrentThread",
     "VM.GetEnv",
     "VM.AttachCurrentThreadAsDaemon",
+    "IsVirtualThread",
 ]
 (out / "api-names.inc").write_text(
     ",\n".join(json.dumps(x) for x in names) + "\n"
@@ -499,4 +548,4 @@ names = [x[1] for x in api] + [
     )
     + "\n"
 )
-print("Generated", len(api), "JNI methods and 5 VM API inventory entries")
+print("Generated", len(api) + 1, "JNI methods and 5 VM API inventory entries")

@@ -1,5 +1,13 @@
 #define _GNU_SOURCE
 #include "domain_runtime.h"
+#include "jni_vm_adapter.h"
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+extern gw_jni_env_router_v1 gw_active_env_router __attribute__((visibility("hidden")));
+extern const char gw_host_vm_callout[] __attribute__((visibility("hidden")));
+_Static_assert(offsetof(struct domain, saved[23]) == 208 &&
+                   offsetof(struct domain, saved[24]) == 216,
+               "VM callout environment and table offsets");
+#endif
 #include "borrowed_admission.h"
 #include "direct_handoff.h"
 #include "dlopen_backend.h"
@@ -785,6 +793,27 @@ int gw_domain_context_start(struct host_context *host) {
   gw_carrier_tls.admission = gw_domain_borrowed() ? &borrowed_admission : NULL;
 #endif
   atomic_fetch_add(&domains_created, 1);
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+  if (borrowed && gw_active_env_router) {
+    /* GNU setup has yielded. No library has observed its environment yet. */
+    JNIEnv functions = *host->env;
+    if (gw_active_env_router(host->env, e->stack_low, e->stack_high,
+                             c->guest_env, 235)) {
+      if (gw_domain_context_stop(host, 0)) gw_dlopen_quarantine();
+      return JNI_ERR;
+    }
+    host->host_functions = functions;
+    c->guest_env = host->env;
+    if (gw_vm_handles) {
+      /* ARM64 domain_swap saves registers through saved[22]. Keep the
+       * carrier's environment and live table address beside FPCR/FPSR.
+       * Never cache individual JNI targets across a JVMTI table update. */
+      e->host.saved[23] = (uintptr_t)host->env;
+      e->host.saved[24] = (uintptr_t)functions;
+      c->vm_callout = gw_host_vm_callout;
+    }
+  }
+#endif
   return JNI_OK;
 fail:
 #if defined(__ANDROID__) && defined(__aarch64__)
@@ -850,6 +879,16 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
     gw_domain_call_end();
     return EIO;
   }
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+  /* A pthread destructor can run after its JavaThread has already gone.
+   * Explicit detach runs while the environment is still valid. */
+  if (!thread_exiting && gw_active_env_router && c->guest_env == host->env &&
+      gw_active_env_router(host->env, 0, 0, NULL, 0)) {
+    gw_dlopen_quarantine();
+    gw_domain_call_end();
+    return EIO;
+  }
+#endif
   error = owner_command(c, JNI_DOMAIN_FREE);
   if (error && gw_domain_borrowed()) {
     fprintf(stderr, "Borrowed JNI carrier release failed (%d)\n", error);
@@ -875,6 +914,7 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
   free(c);
   current = NULL;
 #if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+  host->host_functions = NULL;
   gw_carrier_tls.host = NULL;
   gw_carrier_tls.domain = NULL;
   gw_carrier_tls.platform_tp_slot = NULL;

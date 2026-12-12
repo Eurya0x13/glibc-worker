@@ -26,10 +26,18 @@ static jint guest_jni_version;
 struct fg_extended_table {
   struct JNINativeInterface base;
   jobject (*GetModule)(JNIEnv *, jclass);
+  jboolean (*IsVirtualThread)(JNIEnv *, jobject);
 };
 
 static const struct fg_extended_table fg_table;
 __thread struct gw_guest_env_box fg_env_box = {.env = &fg_table.base};
+
+JNIEnv *fg_entry_env(void) {
+#if GW_DIRECT_HANDOFF
+  if (fg_env_box.dctx) return fg_env_box.dctx->guest_env;
+#endif
+  return &fg_env;
+}
 
 __thread uint64_t gmodule;
 #if GW_RPC_PROFILE
@@ -129,7 +137,7 @@ static jint fg_getenv(JavaVM *vm, void **env, jint version) {
     return JNI_EDETACHED;
   }
 
-  *env = &fg_env;
+  *env = fg_entry_env();
   return JNI_OK;
 }
 
@@ -152,7 +160,7 @@ static jint fg_attach_common(JavaVM *vm, JNIEnv **env, void *opaque,
   }
 
   if (gid >= 0) {
-    *env = &fg_env;
+    *env = fg_entry_env();
     return JNI_OK;
   }
   if (args && args->group) {
@@ -202,7 +210,7 @@ static jint fg_attach_common(JavaVM *vm, JNIEnv **env, void *opaque,
 
     gid = i;
     gdepth = 0;
-    *env = &fg_env;
+    *env = fg_entry_env();
     return JNI_OK;
   }
   return JNI_ENOMEM;

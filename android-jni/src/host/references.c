@@ -136,6 +136,7 @@ static jobject add_ref_locked(struct host_context *c, jobject value, int kind) {
    Local values may be borrowed (native parameters), so this layer must not
    delete them. Generated NewGlobalRef/NewWeakGlobalRef callers roll back. */
 jobject fh_add_ref(struct host_context *c, jobject value, int kind) {
+  if (gw_vm_handles) return value;
   if (!value) {
     return NULL;
   }
@@ -403,6 +404,7 @@ static void invalid_reference(struct host_context *c) {
 }
 
 jobject fh_ref(struct host_context *c, jobject token) {
+  if (gw_vm_handles) return token;
   if (!token) {
     return NULL;
   }
@@ -479,6 +481,7 @@ static void cache_method(struct method_cache_entry *entry, jobject token,
 /* Token -> interned method/field pointer, requiring the exact kind; a
    mismatched or stale token yields NULL plus an error count. */
 void *fh_id(struct host_context *c, jobject t, int kind) {
+  if (gw_vm_handles) return (void *)t;
   struct field_cache_entry *field_entry = NULL;
   struct method_cache_entry *method_entry = NULL;
   if (c && kind == H_FIELD) {
@@ -545,6 +548,7 @@ static void retire_handle(struct handle *h, uint64_t token) {
 }
 
 void fh_drop_token(jobject token) {
+  if (gw_vm_handles) return;
   if (!token) {
     return;
   }
@@ -576,6 +580,7 @@ void fh_drop_token(jobject token) {
 /* The store groups local tokens by owner and frame. Explicit deletion from
    an outer frame never moves an inner token into that frame. */
 void fh_drop_locals(struct host_context *c, int level) {
+  if (gw_vm_handles) return;
 #if GW_ENTRY_LOCAL_REFERENCES
   if (carrier_frame(c)) {
     unsigned retired;

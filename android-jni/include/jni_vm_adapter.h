@@ -54,6 +54,13 @@ struct gw_jni_guest_stubs_v3 {
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* Register before startup. The VM installs a route on the calling JavaThread
+ * for [low, high) and withdraws it on an all-zero payload. Slot count includes
+ * reserved entries. The callback and cached entry points must outlive the VM.
+ * The private environment is only valid until withdrawal or thread exit. */
+typedef int (*gw_jni_env_router_v1)(JNIEnv *, uintptr_t low, uintptr_t high,
+                                    JNIEnv *private_env, size_t slots);
+int gw_jni_set_env_router_v1(gw_jni_env_router_v1);
 /* Freezes one adapter per process: GW_OK only before the first bridge start;
    a later registration of a different table is refused. */
 int gw_jni_register_vm_adapter(const struct gw_jni_vm_adapter_v1 *);

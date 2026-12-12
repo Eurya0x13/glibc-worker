@@ -454,7 +454,7 @@ static void execute_call_body(struct fb_call *cmd) {
 
       GW_RPC_SCOPE(prepare, GW_RPC_GUEST_NATIVE_PREPARE, -1);
       struct native_plan scratch, *plan = NULL;
-      JNIEnv *env = &fg_env;
+      JNIEnv *env = fg_entry_env();
       void *args[FB_ARGS + 2];
       if (cmd->op == FB_NATIVE) {
         cmd->error = gw_guest_native_plan_lookup(&cmd->native_plan, &scratch,

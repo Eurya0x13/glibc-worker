@@ -42,6 +42,7 @@ const struct gw_host_callout_table *gw_domain_direct_callout(
 #endif
 void fg_elf_operation(struct fb_call *);
 void gw_guest_elf_operation(struct fb_call *);
+JNIEnv *fg_entry_env(void);
 int fg_valid(JNIEnv *);
 jvalue fg_rpc(JNIEnv *, int, const jvalue *, unsigned count);
 void fg_pump(void);

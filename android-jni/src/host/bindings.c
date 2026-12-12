@@ -85,6 +85,7 @@ static void pack_native_arguments(struct host_context *c,
   }
 
 #if GW_ENTRY_LOCAL_REFERENCES
+  if (gw_vm_handles) return;
   if (entry_ref && fh_add_entry_refs(c, entry_ref, args, slots, count)) {
     return;
   }
@@ -186,7 +187,7 @@ static void end_binding_call(struct binding *b, uint64_t provider) {
 #endif
 
 /* The VM trampoline holds the registration owner and, when independently
-   loaded, its code provider. JNI references stay in Host-managed tokens. */
+   loaded, its code provider. The selected runtime owns the reference representation. */
 static void ffi_native(ffi_cif *cif, void *result, void **values,
                        void *opaque) {
   (void)cif;
@@ -577,6 +578,9 @@ static inline __attribute__((always_inline)) void *fast_callin_enter(
   (*ctx->guest_depth)++;
   *ctx->guest_module = b->module;
 
+  /* The VM already supplied JNI handles rooted in its native wrapper.
+   * Do not allocate epochs or rewrite the incoming register image. */
+  if (gw_vm_handles) return (void *)b->guest;
 #ifndef GW_TEST_LOCAL_REF_COUNTS
   if (__builtin_expect(
           tls->epoch_end - tls->epoch_next >= 8 ||
@@ -673,6 +677,14 @@ static inline __attribute__((always_inline)) uint64_t fast_callin_leave(
   c->depth--;
 
   uint64_t out = raw_ret;
+  if (gw_vm_handles) {
+    /* Only a non-VM wrapper can have pushed an extra lazy JNI frame. */
+    if (c->entry_vm_frame_pushed) {
+      jobject ref = b->plan.result == 'L' ? (jobject)(uintptr_t)raw_ret : NULL;
+      ref = (*c->env)->PopLocalFrame(c->env, ref);
+      if (b->plan.result == 'L') out = (uint64_t)(uintptr_t)ref;
+    }
+  } else
 #ifndef GW_TEST_LOCAL_REF_COUNTS
   if (__builtin_expect(b->plan.result != 'L' && !c->entry_vm_frame_pushed &&
                            c->entry_ref == &state->entry_ref &&

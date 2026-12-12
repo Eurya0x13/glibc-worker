@@ -81,6 +81,7 @@ struct jni_domain_context {
   struct fb_context *direct_context;
   int pending_rpc_direct;
   JNIEnv *guest_env;
+  const void *vm_callout; /* ARM64 VM-handle leaf calls only */
   int *guest_depth;
   uint64_t *guest_module;
   void (*guest_execute_direct)(struct fb_call *);

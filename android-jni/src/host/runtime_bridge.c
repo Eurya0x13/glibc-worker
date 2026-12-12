@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "runtime_bridge.h"
+#include "jni_vm_adapter.h"
 #include "domain_runtime.h"
 #include "dlopen_backend.h"
 #include "signal-relay.h"
@@ -7,6 +8,24 @@
 #if defined(__ANDROID__) && defined(__aarch64__)
 #include "borrowed-platform.h"
 #endif
+
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+static _Atomic(gw_jni_env_router_v1) offered_router;
+gw_jni_env_router_v1 gw_active_env_router __attribute__((visibility("hidden")));
+#endif
+
+int gw_jni_set_env_router_v1(gw_jni_env_router_v1 change) {
+  if (!change) return EINVAL;
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+  gw_jni_env_router_v1 expected = NULL;
+  if (atomic_compare_exchange_strong(&offered_router, &expected, change) ||
+      expected == change) return 0;
+  return EBUSY;
+#else
+  /* Capability negotiation is optional. Reject requesting it at start. */
+  return 0;
+#endif
+}
 
 static int owned_runtime, owned_relay;
 static atomic_flag runtime_operation = ATOMIC_FLAG_INIT;
@@ -34,6 +53,16 @@ static int start_borrowed(JNIEnv *env, const struct gw_host_runtime_config *c) {
   if (full_host_state() != GW_HOST_NEW || owned_runtime) {
     return EALREADY;
   }
+  uint32_t flags = c->bridge->flags;
+  if ((flags & GW_HOST_VM_HANDLES) && !(flags & GW_HOST_VM_ENV)) return EINVAL;
+  if ((flags & GW_HOST_VM_ENV) && (flags & GW_HOST_VM_ADAPTER)) return EINVAL;
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+  gw_active_env_router = (flags & GW_HOST_VM_ENV) ? atomic_load(&offered_router) : NULL;
+  if ((flags & GW_HOST_VM_ENV) && !gw_active_env_router) return ENOTSUP;
+  gw_vm_handles = !!(flags & GW_HOST_VM_HANDLES);
+#else
+  if (flags & GW_HOST_VM_ENV) return ENOTSUP;
+#endif
   if (full_host_start(&session.bridge, env, c->bridge) != JNI_OK) {
     return EIO;
   }
@@ -83,6 +112,7 @@ static int start_runtime(JNIEnv *env, const struct gw_host_runtime_config *c) {
   if (borrowed) {
     return start_borrowed(env, c);
   }
+  if (c->bridge->flags & (GW_HOST_VM_ENV | GW_HOST_VM_HANDLES)) return ENOTSUP;
 
   int error = gw_signal_contract_validate(c->signals);
   if (error) {

@@ -265,6 +265,16 @@ static inline int ensure_vm_local_frame(struct host_context *c) {
   return 1;
 }
 
+/* Already on the Host stack. Dispatch through the live CheckJNI/JVMTI
+ * table captured at carrier registration, keeping the real env as x0.
+ * Re-entering the public router here would classify the same call twice. */
+static inline JNIEnv host_jni(struct host_context *c) {
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+  if (c->host_functions) return c->host_functions;
+#endif
+  return *c->env;
+}
+
 static void dispatch(struct jni_callback *call) {
   struct host_context *c = call->context;
   struct fb_rpc *r = call->request;
@@ -338,18 +348,18 @@ static jint co_GetVersion(void *opaque) {
 
 static jboolean co_ExceptionCheck(void *opaque) {
   struct host_context *c = opaque;
-  return (*c->env)->ExceptionCheck(c->env);
+  return host_jni(c)->ExceptionCheck(c->env);
 }
 
 static void co_ExceptionClear(void *opaque) {
   struct host_context *c = opaque;
-  (*c->env)->ExceptionClear(c->env);
+  host_jni(c)->ExceptionClear(c->env);
 }
 
 static inline int co_ref_try_fast(struct host_context *c, jobject ref,
                                   jobject *out) {
-  if (!ref) {
-    *out = NULL;
+  if (gw_vm_handles || !ref) {
+    *out = ref;
     return 1;
   }
 #if GW_ENTRY_LOCAL_REFERENCES
@@ -386,7 +396,7 @@ static __attribute__((noinline)) jint call_int_decoded(struct host_context *c,
   if (c->marshal_error) {
     return 0;
   }
-  return (*c->env)->CallIntMethodA(c->env, receiver, mid, values);
+  return host_jni(c)->CallIntMethodA(c->env, receiver, mid, values);
 }
 
 static jint co_CallIntMethodA(void *opaque, jobject obj, jmethodID method,
@@ -398,11 +408,12 @@ static jint co_CallIntMethodA(void *opaque, jobject obj, jmethodID method,
   struct callback_state saved = {c->module, c->marshal_error, c->emergency};
   c->module = module;
   c->marshal_error = 0;
-  jmethodID mid = fh_cached_primitive_method(c, (jobject)method, args);
+  jmethodID mid = gw_vm_handles ? method :
+      fh_cached_primitive_method(c, (jobject)method, args);
   jobject receiver;
   jint result;
   if (__builtin_expect(mid && co_ref_try_fast(c, obj, &receiver), 1)) {
-    result = (*c->env)->CallIntMethodA(c->env, receiver, mid, args);
+    result = host_jni(c)->CallIntMethodA(c->env, receiver, mid, args);
   } else {
     result = call_int_decoded(c, obj, method, args);
   }
@@ -420,6 +431,10 @@ static jint co_CallIntMethodA(void *opaque, jobject obj, jmethodID method,
 
 static inline int co_field_id_try_fast(struct host_context *c, jfieldID fid,
                                        jfieldID *out) {
+  if (gw_vm_handles) {
+    *out = fid;
+    return 1;
+  }
   jobject tok = (jobject)fid;
   if (!tok) {
     *out = NULL;
@@ -459,7 +474,7 @@ static jboolean co_IsSameObject(void *opaque, jobject a, jobject b) {
     c->marshal_error = prev;
     return JNI_FALSE;
   }
-  jboolean res = (*c->env)->IsSameObject(c->env, ra, rb);
+  jboolean res = host_jni(c)->IsSameObject(c->env, ra, rb);
   c->marshal_error = prev;
   return res;
 }
@@ -473,7 +488,7 @@ static jsize co_GetArrayLength(void *opaque, jarray array) {
     c->marshal_error = prev;
     return 0;
   }
-  jsize res = (*c->env)->GetArrayLength(c->env, ra);
+  jsize res = host_jni(c)->GetArrayLength(c->env, ra);
   c->marshal_error = prev;
   return res;
 }
@@ -487,7 +502,7 @@ static void *co_GetDirectBufferAddress(void *opaque, jobject buf) {
     c->marshal_error = prev;
     return NULL;
   }
-  void *res = (*c->env)->GetDirectBufferAddress(c->env, rb);
+  void *res = host_jni(c)->GetDirectBufferAddress(c->env, rb);
   c->marshal_error = prev;
   return res;
 }
@@ -501,7 +516,7 @@ static jlong co_GetDirectBufferCapacity(void *opaque, jobject buf) {
     c->marshal_error = prev;
     return -1;
   }
-  jlong res = (*c->env)->GetDirectBufferCapacity(c->env, rb);
+  jlong res = host_jni(c)->GetDirectBufferCapacity(c->env, rb);
   c->marshal_error = prev;
   return res;
 }
@@ -515,7 +530,7 @@ static __attribute__((noinline, cold)) void *co_GetPrimitiveArrayCritical_slow(
     c->marshal_error = prev;
     return NULL;
   }
-  void *res = (*c->env)->GetPrimitiveArrayCritical(c->env, ra, isCopy);
+  void *res = host_jni(c)->GetPrimitiveArrayCritical(c->env, ra, isCopy);
   if (res) {
     c->critical++;
   }
@@ -530,7 +545,7 @@ static void *co_GetPrimitiveArrayCritical(void *opaque, jarray array,
   if (__builtin_expect(!co_ref_try_fast(c, array, &ra), 0)) {
     return co_GetPrimitiveArrayCritical_slow(c, array, isCopy);
   }
-  void *res = (*c->env)->GetPrimitiveArrayCritical(c->env, (jarray)ra, isCopy);
+  void *res = host_jni(c)->GetPrimitiveArrayCritical(c->env, (jarray)ra, isCopy);
   if (res) {
     c->critical++;
   }
@@ -547,7 +562,7 @@ co_ReleasePrimitiveArrayCritical_slow(struct host_context *c, jarray array,
     c->marshal_error = prev;
     return;
   }
-  (*c->env)->ReleasePrimitiveArrayCritical(c->env, ra, carray, mode);
+  host_jni(c)->ReleasePrimitiveArrayCritical(c->env, ra, carray, mode);
   if (c->critical) {
     c->critical--;
   }
@@ -565,7 +580,7 @@ static void co_ReleasePrimitiveArrayCritical(void *opaque, jarray array,
   if (c->critical) {
     c->critical--;
   }
-  (*c->env)->ReleasePrimitiveArrayCritical(c->env, (jarray)ra, carray, mode);
+  host_jni(c)->ReleasePrimitiveArrayCritical(c->env, (jarray)ra, carray, mode);
 }
 
 static void co_GetByteArrayRegion(void *opaque, jbyteArray array, jsize start,
@@ -578,7 +593,7 @@ static void co_GetByteArrayRegion(void *opaque, jbyteArray array, jsize start,
     c->marshal_error = prev;
     return;
   }
-  (*c->env)->GetByteArrayRegion(c->env, ra, start, len, buf);
+  host_jni(c)->GetByteArrayRegion(c->env, ra, start, len, buf);
   c->marshal_error = prev;
 }
 
@@ -592,7 +607,7 @@ static void co_SetByteArrayRegion(void *opaque, jbyteArray array, jsize start,
     c->marshal_error = prev;
     return;
   }
-  (*c->env)->SetByteArrayRegion(c->env, ra, start, len, buf);
+  host_jni(c)->SetByteArrayRegion(c->env, ra, start, len, buf);
   c->marshal_error = prev;
 }
 
@@ -637,7 +652,7 @@ static void co_ReleaseByteArrayElements(void *opaque, jbyteArray array,
       c->marshal_error = prev;                                                \
       return (Type)0;                                                         \
     }                                                                         \
-    Type res = (*c->env)->Get##Name##Field(c->env, ro, rf);                   \
+    Type res = host_jni(c)->Get##Name##Field(c->env, ro, rf);                   \
     c->marshal_error = prev;                                                  \
     return res;                                                               \
   }                                                                           \
@@ -648,7 +663,7 @@ static void co_ReleaseByteArrayElements(void *opaque, jbyteArray array,
     if (__builtin_expect(co_ref_try_fast(c, obj, &ro) &&                      \
                              co_field_id_try_fast(c, fid, &rf),               \
                          1)) {                                                \
-      return (*c->env)->Get##Name##Field(c->env, ro, rf);                     \
+      return host_jni(c)->Get##Name##Field(c->env, ro, rf);                     \
     }                                                                         \
     return co_Get##Name##Field_slow(c, obj, fid);                             \
   }
@@ -664,7 +679,7 @@ static void co_ReleaseByteArrayElements(void *opaque, jbyteArray array,
       c->marshal_error = prev;                                                \
       return;                                                                 \
     }                                                                         \
-    (*c->env)->Set##Name##Field(c->env, ro, rf, val);                         \
+    host_jni(c)->Set##Name##Field(c->env, ro, rf, val);                         \
     c->marshal_error = prev;                                                  \
   }                                                                           \
   static void co_Set##Name##Field(void *opaque, jobject obj, jfieldID fid,    \
@@ -675,7 +690,7 @@ static void co_ReleaseByteArrayElements(void *opaque, jbyteArray array,
     if (__builtin_expect(co_ref_try_fast(c, obj, &ro) &&                      \
                              co_field_id_try_fast(c, fid, &rf),               \
                          1)) {                                                \
-      (*c->env)->Set##Name##Field(c->env, ro, rf, val);                       \
+      host_jni(c)->Set##Name##Field(c->env, ro, rf, val);                       \
       return;                                                                 \
     }                                                                         \
     co_Set##Name##Field_slow(c, obj, fid, val);                               \
@@ -712,12 +727,12 @@ static jobject co_GetObjectField(void *opaque, jobject obj, jfieldID fid) {
     c->marshal_error = prev;
     return NULL;
   }
-  jobject val = (*c->env)->GetObjectField(c->env, ro, rf);
+  jobject val = host_jni(c)->GetObjectField(c->env, ro, rf);
   jobject tok = NULL;
   if (val) {
     tok = fh_add_ref(c, val, H_LOCAL);
     if (!tok) {
-      (*c->env)->DeleteLocalRef(c->env, val);
+      host_jni(c)->DeleteLocalRef(c->env, val);
     }
   }
   c->marshal_error = prev;
@@ -736,7 +751,7 @@ static void co_SetObjectField(void *opaque, jobject obj, jfieldID fid,
     c->marshal_error = prev;
     return;
   }
-  (*c->env)->SetObjectField(c->env, ro, rf, rv);
+  host_jni(c)->SetObjectField(c->env, ro, rf, rv);
   c->marshal_error = prev;
 }
 
@@ -749,7 +764,7 @@ static void co_DeleteLocalRef(void *opaque, jobject ref) {
     c->marshal_error = prev;
     return;
   }
-  (*c->env)->DeleteLocalRef(c->env, rr);
+  host_jni(c)->DeleteLocalRef(c->env, rr);
   fh_drop_token(ref);
   c->marshal_error = prev;
 }
@@ -763,12 +778,12 @@ static jobject co_NewLocalRef(void *opaque, jobject ref) {
     c->marshal_error = prev;
     return NULL;
   }
-  jobject val = (*c->env)->NewLocalRef(c->env, rr);
+  jobject val = host_jni(c)->NewLocalRef(c->env, rr);
   jobject tok = NULL;
   if (val) {
     tok = fh_add_ref(c, val, H_LOCAL);
     if (!tok) {
-      (*c->env)->DeleteLocalRef(c->env, val);
+      host_jni(c)->DeleteLocalRef(c->env, val);
     }
   }
   c->marshal_error = prev;
@@ -777,7 +792,7 @@ static jobject co_NewLocalRef(void *opaque, jobject ref) {
 
 static jint co_PushLocalFrame(void *opaque, jint capacity) {
   struct host_context *c = opaque;
-  jint status = (*c->env)->PushLocalFrame(c->env, capacity);
+  jint status = host_jni(c)->PushLocalFrame(c->env, capacity);
   if (status == JNI_OK) {
     c->local_depth++;
   }
@@ -793,14 +808,14 @@ static jobject co_PopLocalFrame(void *opaque, jobject result) {
     c->marshal_error = prev;
     return NULL;
   }
-  jobject promoted = (*c->env)->PopLocalFrame(c->env, rr);
+  jobject promoted = host_jni(c)->PopLocalFrame(c->env, rr);
   fh_drop_locals(c, c->local_depth);
   c->local_depth--;
   jobject tok = NULL;
   if (promoted) {
     tok = fh_add_ref(c, promoted, H_LOCAL);
     if (!tok) {
-      (*c->env)->DeleteLocalRef(c->env, promoted);
+      host_jni(c)->DeleteLocalRef(c->env, promoted);
     }
   }
   c->marshal_error = prev;
@@ -816,12 +831,12 @@ static jclass co_GetObjectClass(void *opaque, jobject obj) {
     c->marshal_error = prev;
     return NULL;
   }
-  jclass val = (*c->env)->GetObjectClass(c->env, ro);
+  jclass val = host_jni(c)->GetObjectClass(c->env, ro);
   jclass tok = NULL;
   if (val) {
     tok = (jclass)fh_add_ref(c, val, H_LOCAL);
     if (!tok) {
-      (*c->env)->DeleteLocalRef(c->env, val);
+      host_jni(c)->DeleteLocalRef(c->env, val);
     }
   }
   c->marshal_error = prev;

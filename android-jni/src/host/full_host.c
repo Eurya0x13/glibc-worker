@@ -22,6 +22,9 @@
 struct full_bridge *gw_host_bridge;
 JavaVM *gw_host_vm;
 jint gw_host_jni_version;
+#if GW_ENTRY_LOCAL_REFERENCES && defined(__aarch64__) && !GW_RPC_PROFILE
+int gw_vm_handles;
+#endif
 __thread struct host_context *gw_host_current;
 static pthread_t lifecycle_owner;
 static pthread_mutex_t lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -704,7 +707,12 @@ static int start_bridge(struct full_bridge **bridge, JNIEnv *env,
     return JNI_ERR;
   }
   *bridge = gw_host_bridge;
-  gw_host_jni_version = gw_jni_negotiate((*env)->GetVersion(env));
+  jint host_version = (*env)->GetVersion(env);
+  gw_host_jni_version = gw_jni_negotiate(host_version);
+  if (options->flags & GW_HOST_VM_ENV) {
+    if (host_version != GW_JNI_21) return JNI_ERR;
+    gw_host_jni_version = host_version;
+  }
   if (gw_host_jni_version < JNI_VERSION_1_6) {
     return JNI_ERR;
   }
@@ -814,7 +822,8 @@ int full_host_start(struct full_bridge **bridge, JNIEnv *env,
        options->struct_size < sizeof *options) ||
       (options->flags &
        ~(GW_HOST_VM_ADAPTER | GW_HOST_DIRECT_IMAGES | GW_HOST_ARRAY_COPY_CACHE |
-         GW_HOST_DISABLE_ARRAY_COPY_CACHE)) ||
+         GW_HOST_DISABLE_ARRAY_COPY_CACHE | GW_HOST_VM_ENV |
+         GW_HOST_VM_HANDLES)) ||
       !options->native_directory || !options->image_catalog) {
     return JNI_ERR;
   }

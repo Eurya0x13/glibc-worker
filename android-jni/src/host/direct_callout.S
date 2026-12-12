@@ -10,6 +10,7 @@
  *   0   : exchange.host.sp
  *   120 : exchange.host.saved[12] (ARM64 Host x18)
  *   192 : exchange.host.saved[21..22] (ARM64 FPCR/FPSR)
+ *   208 : exchange.host.saved[23..24] (VM JNIEnv and live table)
  *   248 : exchange.host.saved[28] (struct host_context *)
  *   256 : exchange.guest.sp
  */
@@ -19,13 +20,37 @@
 .type gw_host_callout, %function
 
 #if defined(__aarch64__)
+/* A VM-handle leaf has the original JNI ABI. Load the current slot (x5
+ * byte offset) on every invocation, retaining CheckJNI / JVMTI changes.
+ * x6 holds the first argument across the shared stack switch. */
+.global gw_host_vm_callout
+.hidden gw_host_vm_callout
+.type gw_host_vm_callout, %function
+gw_host_vm_callout:
+    .cfi_startproc
+    hint #34
+    /* Launch the pair load independently of both control reads and
+     * fetch Host sp before the acquire of the live function slot. */
+    ldp x6, x7, [x0, #208]
+    mrs x15, fpsr
+    mrs x14, fpcr
+    add x5, x7, x5
+    ldr x10, [x0, #0]
+    ldar x5, [x5]
+    b .Lhave_host_sp
+    .cfi_endproc
+.size gw_host_vm_callout, .-gw_host_vm_callout
+
 gw_host_callout:
     .cfi_startproc
+    hint #34
+    ldr x6, [x0, #248]
     /* Start both reads before the independent stack and frame work. */
     mrs x15, fpsr
     mrs x14, fpcr
-    mov x9, sp
     ldr x10, [x0, #0]
+.Lhave_host_sp:
+    mov x9, sp
     ldr x11, [x0, #256]
     str x9, [x0, #256]
 
@@ -56,7 +81,7 @@ gw_host_callout:
     b.eq 2f
     msr fpsr, x17
 2:
-    ldr x0, [x0, #248]
+    mov x0, x6
     blr x5
 
     /* Overlap the Host reads with reloading this callback's frame. */

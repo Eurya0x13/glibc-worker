@@ -10,7 +10,11 @@ enum gw_host_bridge_flags {
   /* Force size-based caching even when the selected JNI table is ART's. */
   GW_HOST_ARRAY_COPY_CACHE = 4,
   /* Force VM Elements for all sizes. Takes precedence over the enable bit. */
-  GW_HOST_DISABLE_ARRAY_COPY_CACHE = 8
+  GW_HOST_DISABLE_ARRAY_COPY_CACHE = 8,
+  /* Require a VM-provided, stack-aware JNIEnv router on borrowed ARM64. */
+  GW_HOST_VM_ENV = 16,
+  /* Direct VM jobject and ID values for the entire runtime. Requires VM_ENV. */
+  GW_HOST_VM_HANDLES = 32
 };
 
 struct gw_host_bridge_config {

@@ -267,7 +267,7 @@ int main(int argc, char **argv) {
           atomic_load(&gw_host_bridge->image_closes) == (measuring ? 1 : 2));
   if (!measuring) {
     unsigned covered = 0;
-    for (int i = 0; i < 235; ++i) {
+    for (int i = 0; i < FB_APIS; ++i) {
       covered += fb_total_hits(gw_host_bridge, i) != 0;
     }
     printf(

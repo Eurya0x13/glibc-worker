@@ -36,8 +36,28 @@ On ARM64 a VM can query the optional stub tables in the same header. Query
 V3 first, then V2 and V1 if the newer symbol is absent. A present getter
 returning null disables generated Guest wrappers. The VM must keep the
 bridge mapped while generated code may call it. V3 exposes per-carrier
-TLS and nested Guest stack state. The VM owns the frame and the bridge
-still checks module lifetime, isolates JNI references and routes callbacks.
+TLS and nested Guest stack state. The VM owns the frame. The bridge checks
+module lifetime and routes callbacks. Private Guest environments and
+reference tokens remain the default.
+
+### Optional BambooJDK 21 JNI routing
+
+Use matched Host and Guest libraries on Android ARM64 with a VM advertising
+`guest_env_router=1`. Set `gw_host_bridge_config.flags` before startup.
+All modules in one runtime must use the same reference representation.
+
+- V16 uses `GW_HOST_VM_ENV`. A borrowed JavaThread exposes its own
+  `JNIEnv*` to Guest code. HotSpot routes calls by stack. Reference tokens
+  stay enabled.
+- V17 uses `GW_HOST_VM_ENV | GW_HOST_VM_HANDLES`. JNI handles, method IDs
+  and field IDs pass through unchanged. Local references obey the original
+  JNI thread and frame rules. Use global references across threads. Token
+  checks cannot catch expired handles in this mode.
+
+Independent GNU threads still attach through the JavaVM facade and use a
+private environment. Borrowed threads retain internal callback state.
+Requesting handles alone or requesting routing without VM support fails
+startup. Stub table versions V1 through V3 are independent of this choice.
 
 ## Tests and boundaries
 

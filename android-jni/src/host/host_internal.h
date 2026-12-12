@@ -51,6 +51,10 @@ struct method_cache_entry {
 
 struct host_context {
   JNIEnv *env;
+#if GW_ENTRY_LOCAL_REFERENCES && defined(__aarch64__) && !GW_RPC_PROFILE
+  /* Live VM table, never a copy of its slots. Owned by the selected VM. */
+  JNIEnv host_functions;
+#endif
   int id, depth, local_depth, critical, command_error, marshal_error, emergency;
   int entry_local_depth, entry_vm_frame_pushed;
   uint64_t module;
@@ -99,6 +103,11 @@ struct binding {
 extern struct full_bridge *gw_host_bridge;
 extern JavaVM *gw_host_vm;
 extern jint gw_host_jni_version;
+#if GW_ENTRY_LOCAL_REFERENCES && defined(__aarch64__) && !GW_RPC_PROFILE
+extern int gw_vm_handles;
+#else
+#define gw_vm_handles 0
+#endif
 extern __thread struct host_context *gw_host_current;
 extern _Atomic uint64_t gw_host_field_epoch;
 extern _Atomic uint64_t gw_host_method_epoch;
