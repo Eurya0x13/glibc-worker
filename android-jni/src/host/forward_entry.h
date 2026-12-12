@@ -42,7 +42,7 @@ extern _Atomic uint8_t gw_binding_membarrier_state;
 #pragma GCC visibility pop
 
 /* Same node scanned by bindingInUse and released by the pthread destructor.
-   Only its owner pushes/pops. Nested calls and first use stay in Zig. */
+   Only its owner pushes/pops. First use and stack overflow stay in Zig. */
 struct gw_binding_thread {
   _Alignas(64) _Atomic _Bool in_use;
   _Atomic uint32_t depth;
@@ -65,31 +65,42 @@ static inline void gw_binding_enter_fast(const void *binding,
                                          struct gw_binding_guard *guard,
                                          void **cache) {
   struct gw_binding_thread *node = *cache;
-  if (__builtin_expect(
-          !node || atomic_load_explicit(&node->depth, memory_order_relaxed) ||
-              !gw_binding_barrier_ready(),
-          0)) {
+  if (__builtin_expect(!node || !gw_binding_barrier_ready(), 0)) {
     gw_host_binding_guard_enter_cached(binding, active, guard, cache);
     return;
   }
-  atomic_store_explicit(&node->stack[0], (uintptr_t)binding,
+  uint32_t depth = atomic_load_explicit(&node->depth, memory_order_relaxed);
+  if (depth) {
+    /* The enclosing synchronous call keeps this same binding published.
+       Module and provider admission must still run for each invocation. */
+    if (atomic_load_explicit(&node->stack[depth - 1], memory_order_relaxed) ==
+        (uintptr_t)binding) {
+      *guard = (struct gw_binding_guard){0};
+      return;
+    }
+    if (depth == sizeof node->stack / sizeof node->stack[0]) {
+      gw_host_binding_guard_enter_cached(binding, active, guard, cache);
+      return;
+    }
+  }
+  atomic_store_explicit(&node->stack[depth], (uintptr_t)binding,
                         memory_order_relaxed);
-  atomic_store_explicit(&node->depth, 1, memory_order_relaxed);
+  atomic_store_explicit(&node->depth, depth + 1, memory_order_relaxed);
   atomic_signal_fence(memory_order_seq_cst);
-  *guard = (struct gw_binding_guard){.node = node};
+  *guard = (struct gw_binding_guard){.node = node, .index = depth};
 }
 
 static inline void gw_binding_leave_fast(const struct gw_binding_guard *guard,
                                          _Atomic int *active) {
   struct gw_binding_thread *node = guard->node;
-  if (__builtin_expect(!node || guard->index || !gw_binding_barrier_ready(),
-                       0)) {
+  if (!node && !guard->used_fallback) return;
+  if (__builtin_expect(!node || !gw_binding_barrier_ready(), 0)) {
     gw_host_binding_guard_leave(guard, active);
     return;
   }
   atomic_signal_fence(memory_order_seq_cst);
-  atomic_store_explicit(&node->depth, 0, memory_order_relaxed);
-  atomic_store_explicit(&node->stack[0], 0, memory_order_relaxed);
+  atomic_store_explicit(&node->depth, guard->index, memory_order_relaxed);
+  atomic_store_explicit(&node->stack[guard->index], 0, memory_order_relaxed);
   atomic_signal_fence(memory_order_seq_cst);
 }
 #endif

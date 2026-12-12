@@ -7,6 +7,9 @@
 #include "entry_references.h"
 #include "loader_backend_internal.h"
 #include "jni_capabilities.h"
+#if defined(__ANDROID__) && defined(__aarch64__)
+#include "internal/dlopen_scope_plan.h"
+#endif
 #pragma GCC visibility push(hidden)
 
 #if defined(__ANDROID__) && defined(GW_DOMAIN_JNI) && \
@@ -80,6 +83,9 @@ struct binding {
   uintptr_t guest;
   uint64_t module;
   struct fb_code_origin origin;
+#if defined(__ANDROID__) && defined(__aarch64__)
+  struct gw_dlopen_scope_plan scope;
+#endif
   const char *sig;
   struct gw_jni_plan plan;
   uint32_t native_shape;

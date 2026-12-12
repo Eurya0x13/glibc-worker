@@ -1160,8 +1160,8 @@ static void recursive_guards(void) {
   assert(!gw_host_binding_in_use(&a));
 }
 
-/* Exercise the exact path used by ARM64 call-ins against the real Zig
- * retirement scan. Nested entries continue to use the ordinary stack. */
+/* Inlined and ordinary entries must publish to the same retirement scan,
+ * including duplicate suppression and overflow beyond the fixed stack. */
 static void cached_guard_stack(void) {
   _Atomic int active[17] = {0};
   struct gw_binding_guard guards[17], same;
@@ -1189,6 +1189,17 @@ static void cached_guard_stack(void) {
   /* The assembly error path unwinds even an inlined guard in Zig. */
   gw_binding_enter_fast(&active[0], &active[0], &guards[0], &cache);
   assert(gw_host_binding_in_use(&active[0]));
+  gw_host_binding_guard_enter_cached(&active[1], &active[1], &guards[1], &cache);
+  gw_binding_enter_fast(&active[1], &active[1], &same, &cache);
+  assert(!same.node && !same.used_fallback);
+  gw_host_binding_guard_leave(&same, &active[1]);
+  gw_binding_enter_fast(&active[0], &active[0], &guards[2], &cache);
+  assert(guards[2].node == cache && guards[2].index == 2);
+  gw_host_binding_guard_leave(&guards[2], &active[0]);
+  assert(gw_host_binding_in_use(&active[0]));
+  assert(gw_host_binding_in_use(&active[1]));
+  gw_binding_leave_fast(&guards[1], &active[1]);
+  assert(!gw_host_binding_in_use(&active[1]));
   gw_host_binding_guard_leave(&guards[0], &active[0]);
   assert(!gw_host_binding_in_use(&active[0]));
 }
