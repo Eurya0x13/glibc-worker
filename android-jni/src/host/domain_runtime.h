@@ -36,7 +36,7 @@ extern DOMAIN_INTERNAL struct gw_jni_bootstrap gw_jni_startup;
 extern DOMAIN_INTERNAL _Atomic int domains_created, domains_finished;
 extern DOMAIN_INTERNAL _Atomic int fail_next_context, expected_errors;
 #if defined(__ANDROID__) && defined(__aarch64__)
-#include "borrowed_admission.h"
+#include "borrowed_reader.h"
 #include "dlopen_backend.h"
 
 extern DOMAIN_INTERNAL int gw_domain_borrowed_x18;
@@ -64,8 +64,9 @@ DOMAIN_INTERNAL int gw_domain_fast_enter_slow(struct gw_carrier_fast_tls *tls,
                                               enum gw_borrowed_plan plan,
                                               struct fb_context *reader);
 
-static inline int gw_domain_fast_enter_tls(struct gw_carrier_fast_tls *tls,
-                                           uintptr_t *out_platform_tp) {
+/* Keep the saved TP in a register when folding this into the VM wrapper. */
+static inline __attribute__((always_inline)) int gw_domain_fast_enter_tls(
+    struct gw_carrier_fast_tls *tls, uintptr_t *out_platform_tp) {
   int damaged =
       __builtin_expect(tls->router_error != NULL, 1)
           ? atomic_load_explicit(tls->router_error, memory_order_relaxed)
@@ -83,20 +84,11 @@ static inline int gw_domain_fast_enter_tls(struct gw_carrier_fast_tls *tls,
   }
   struct gw_borrowed_admission *adm = tls->admission;
   if (__builtin_expect(adm != NULL, 1)) {
-    /* A synchronous reentry already has a published reader. Only the
-       outermost call participates in writer admission and notification. */
-    struct gw_borrowed_carrier_state *carrier = tls->borrowed_carrier;
-    if (carrier->calls) {
-      carrier->calls++;
-    } else {
-      enum gw_borrowed_plan plan = gw_borrowed_fast_enter(
-          adm, carrier, GW_BORROWED_READ, 0, ctx->direct_context);
-      if (__builtin_expect(plan != GW_BORROWED_ENTERED, 0)) {
-        int err = gw_domain_fast_enter_slow(tls, plan, ctx->direct_context);
-        if (err) {
-          return err;
-        }
-      }
+    enum gw_borrowed_plan plan = gw_borrowed_read_begin(
+        adm, tls->borrowed_carrier, ctx->direct_context, 0);
+    if (__builtin_expect(plan != GW_BORROWED_ENTERED, 0)) {
+      int err = gw_domain_fast_enter_slow(tls, plan, ctx->direct_context);
+      if (err) return err;
     }
   }
   _Atomic uintptr_t *slot = tls->platform_tp_slot;
@@ -121,12 +113,7 @@ static inline void gw_domain_fast_leave_tls(struct gw_carrier_fast_tls *tls,
   }
   struct gw_borrowed_admission *adm = tls->admission;
   if (__builtin_expect(adm != NULL, 1)) {
-    struct gw_borrowed_carrier_state *carrier = tls->borrowed_carrier;
-    if (carrier->calls > 1) {
-      carrier->calls--;
-    } else {
-      gw_borrowed_leave(adm, carrier, GW_BORROWED_READ);
-    }
+    gw_borrowed_read_end(adm, tls->borrowed_carrier);
   }
 }
 #endif

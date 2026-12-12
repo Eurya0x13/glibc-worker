@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include "domain_runtime.h"
+#include "borrowed_reader.h"
 
 static struct fb_context first, second, writer_reader;
 static pthread_barrier_t waiting, writing, release_writer;
@@ -57,6 +58,57 @@ static void *warm_reader(void *unused) {
   return NULL;
 }
 
+enum { READERS = 4, ROUNDS = 20000 };
+static struct fb_context racers[READERS];
+static pthread_barrier_t start;
+static _Atomic int active_readers, writer_active;
+
+static void *race_reader(void *arg) {
+  struct fb_context *ctx = arg;
+  assert(!gw_domain_call_begin(ctx));
+  gw_domain_call_end();
+  rendezvous(&start);
+  for (unsigned n = 0; n < ROUNDS;) {
+    int result = gw_domain_call_begin(ctx);
+    if (result == EBUSY) {
+      assert(!atomic_load(&ctx->borrowed_active));
+      sched_yield();
+      continue;
+    }
+    assert(!result);
+    atomic_fetch_add(&active_readers, 1);
+    assert(!atomic_load(&writer_active));
+    assert(!gw_domain_call_begin(ctx));
+    gw_domain_call_end();
+    assert(atomic_load(&ctx->borrowed_active));
+    assert(!atomic_load(&writer_active));
+    atomic_fetch_sub(&active_readers, 1);
+    gw_domain_call_end();
+    assert(!atomic_load(&ctx->borrowed_active));
+    n++;
+  }
+  return NULL;
+}
+
+static void race_admission(void) {
+  pthread_t readers[READERS];
+  assert(!pthread_barrier_init(&start, NULL, READERS + 1));
+  for (int i = 0; i < READERS; i++) {
+    assert(!pthread_create(&readers[i], NULL, race_reader, &racers[i]));
+  }
+  rendezvous(&start);
+  for (int i = 0; i < 256; i++) {
+    assert(!gw_domain_loader_wait());
+    atomic_store(&writer_active, 1);
+    assert(!atomic_load(&active_readers));
+    assert(gw_domain_loader_epoch() & 1);
+    atomic_store(&writer_active, 0);
+    gw_domain_loader_end();
+  }
+  for (int i = 0; i < READERS; i++) assert(!pthread_join(readers[i], NULL));
+  assert(!pthread_barrier_destroy(&start));
+}
+
 int main(void) {
   assert(!gw_domain_call_begin(NULL));
   gw_domain_call_end();
@@ -105,5 +157,13 @@ int main(void) {
   assert(!pthread_barrier_destroy(&waiting));
   assert(!pthread_barrier_destroy(&writing));
   assert(!pthread_barrier_destroy(&release_writer));
-  puts("{\"result\":\"PASS\",\"borrowed_epoch_admission\":true}");
+  int expedited = gw_binding_barrier_ready();
+  race_admission();
+  /* No carriers are active. Repeat with the same registered contexts on
+     the sequentially consistent path, even on kernels with membarrier. */
+  atomic_store(&gw_binding_membarrier_state, 1);
+  race_admission();
+  printf("{\"result\":\"PASS\",\"borrowed_epoch_admission\":true,"
+         "\"expedited\":%d,\"reads\":%d,\"writes\":512}\n",
+         expedited, READERS * ROUNDS * 2);
 }

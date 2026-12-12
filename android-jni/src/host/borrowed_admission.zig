@@ -11,10 +11,6 @@ const membarrier_cmd_register_private_expedited: usize = 1 << 4;
 const MembarrierState = enum(u8) { unknown = 0, unsupported = 1, ready = 2 };
 var membarrier_state: std.atomic.Value(u8) = .init(@intFromEnum(MembarrierState.unknown));
 
-inline fn compilerBarrier() void {
-    asm volatile ("" ::: .{ .memory = true });
-}
-
 fn initMembarrier() bool {
     const query = linux.syscall2(.membarrier, membarrier_cmd_query, 0);
     if (@as(isize, @bitCast(query)) >= 0 and (query & membarrier_cmd_private_expedited) != 0) {
@@ -112,18 +108,6 @@ const Admission = extern struct {
     }
 
     fn unpublish(self: *Admission, node: *Reader) void {
-        if (membarrierReady()) {
-            compilerBarrier();
-            @atomicStore(c_int, &node.active, 0, .monotonic);
-            compilerBarrier();
-            if (@atomicLoad(c_uint, &self.waiters, .monotonic) != 0) {
-                @atomicStore(c_int, &node.active, 0, .seq_cst);
-                self.locks.lock();
-                self.locks.broadcast();
-                self.locks.unlock();
-            }
-            return;
-        }
         @atomicStore(c_int, &node.active, 0, .seq_cst);
         if (@atomicLoad(c_uint, &self.waiters, .seq_cst) != 0) {
             self.locks.lock();
@@ -134,17 +118,8 @@ const Admission = extern struct {
 
     fn publish(self: *Admission, node: *Reader) bool {
         if (@atomicLoad(c_int, &node.registered, .monotonic) == 0) return false;
-        if (membarrierReady()) {
-            const epoch = @atomicLoad(u64, &self.epoch, .monotonic);
-            if (epoch & 1 != 0) return false;
-
-            @atomicStore(c_int, &node.active, 1, .monotonic);
-            compilerBarrier();
-            if (@atomicLoad(u64, &self.epoch, .monotonic) == epoch) return true;
-            self.unpublish(node);
-            return false;
-        }
-
+        // The relaxed reader path lives in borrowed_reader.h, at the
+        // ARM64 entry site. This fallback works without membarrier.
         const epoch = @atomicLoad(u64, &self.epoch, .seq_cst);
         if (epoch & 1 != 0) return false;
 
@@ -246,6 +221,11 @@ fn leave(admission: *Admission, carrier: *Carrier, mode: Mode) callconv(.c) void
     }
 }
 
+// Also used after the inline reader lost an epoch race or saw a waiter.
+fn withdraw(admission: *Admission, context: *Context) callconv(.c) void {
+    admission.unpublish(admission.reader(context));
+}
+
 fn currentEpoch(admission: *const Admission, carrier: *const Carrier) callconv(.c) u64 {
     return if (carrier.loads != 0) @atomicLoad(u64, admission.transport_epoch, .acquire) else 0;
 }
@@ -262,5 +242,6 @@ comptime {
     @export(&fastEnter, .{ .name = "gw_borrowed_fast_enter", .visibility = .hidden });
     @export(&enterLocked, .{ .name = "gw_borrowed_enter_locked", .visibility = .hidden });
     @export(&leave, .{ .name = "gw_borrowed_leave", .visibility = .hidden });
+    @export(&withdraw, .{ .name = "gw_borrowed_withdraw", .visibility = .hidden });
     @export(&currentEpoch, .{ .name = "gw_borrowed_current_epoch", .visibility = .hidden });
 }

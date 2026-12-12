@@ -57,6 +57,7 @@ int gw_borrowed_enter_locked(struct gw_borrowed_admission *,
 void gw_borrowed_leave(struct gw_borrowed_admission *,
                        struct gw_borrowed_carrier_state *,
                        enum gw_borrowed_mode);
+void gw_borrowed_withdraw(struct gw_borrowed_admission *, struct fb_context *);
 uint64_t gw_borrowed_current_epoch(const struct gw_borrowed_admission *,
                                    const struct gw_borrowed_carrier_state *);
 #pragma GCC visibility pop

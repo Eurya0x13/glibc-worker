@@ -8,7 +8,7 @@ _Static_assert(offsetof(struct domain, saved[23]) == 208 &&
                    offsetof(struct domain, saved[24]) == 216,
                "VM callout environment and table offsets");
 #endif
-#include "borrowed_admission.h"
+#include "borrowed_reader.h"
 #include "direct_handoff.h"
 #include "dlopen_backend.h"
 #include "loader_backend_internal.h"
@@ -216,8 +216,9 @@ static int borrowed_begin_with(struct gw_borrowed_carrier_state *carrier,
     return 0;
   }
 
-  enum gw_borrowed_plan plan =
-      gw_borrowed_fast_enter(&borrowed_admission, carrier, mode, wait, reader);
+  enum gw_borrowed_plan plan = mode == GW_BORROWED_READ
+      ? gw_borrowed_read_begin(&borrowed_admission, carrier, reader, wait)
+      : gw_borrowed_fast_enter(&borrowed_admission, carrier, mode, wait, reader);
   if (__builtin_expect(plan == GW_BORROWED_ENTERED, 1)) {
     return 0;
   }
@@ -244,7 +245,11 @@ static int borrowed_begin(enum gw_borrowed_mode mode, int wait,
 
 static void borrowed_end(enum gw_borrowed_mode mode) {
   if (gw_domain_borrowed()) {
-    gw_borrowed_leave(&borrowed_admission, &borrowed_carrier, mode);
+    if (mode == GW_BORROWED_READ) {
+      gw_borrowed_read_end(&borrowed_admission, &borrowed_carrier);
+    } else {
+      gw_borrowed_leave(&borrowed_admission, &borrowed_carrier, mode);
+    }
   }
 }
 
