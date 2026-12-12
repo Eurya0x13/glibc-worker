@@ -6,7 +6,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.*;
 
 /** Host-side image policy; the launcher explicitly chooses catalog or direct mode. */
 public final class GuestImages {
@@ -91,11 +90,15 @@ public final class GuestImages {
   }
 
   static String digestHex(MessageDigest digest) {
-    StringBuilder out = new StringBuilder();
-    for (byte b : digest.digest()) {
-      out.append(String.format(Locale.ROOT, "%02x", b & 255));
+    byte[] bytes = digest.digest();
+    char[] result = new char[bytes.length * 2];
+    String hex = "0123456789abcdef";
+    for (int i = 0; i < bytes.length; i++) {
+      int value = bytes[i] & 255;
+      result[i * 2] = hex.charAt(value >>> 4);
+      result[i * 2 + 1] = hex.charAt(value & 15);
     }
-    return out.toString();
+    return new String(result);
   }
 
   /**
