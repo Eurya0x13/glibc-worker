@@ -357,6 +357,10 @@ public final class Payload {
     runBoundaryOnCarrier(jar, image, "measureStages");
   }
 
+  public static void runBoundarySignatures(String jar, String image) throws Throwable {
+    runBoundaryOnCarrier(jar, image, "measureSignatures");
+  }
+
   public static void runBoundaryHandles(String jar, String image) throws Throwable {
     if ((guestCapabilities() & PROCESS_INIT) != 0) {
       // First use after Guest startup used to change SIGCHLD on JDK 21.

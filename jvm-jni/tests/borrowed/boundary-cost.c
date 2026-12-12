@@ -9,6 +9,7 @@
 static _Thread_local volatile jint tls_value;
 static JavaVM *vm;
 static jmethodID callback, worker_callback;
+static jmethodID widen, increment, identity;
 static jfieldID field_value, output_position;
 static jobject worker_receiver, worker_group;
 static jmethodID worker_environment;
@@ -19,6 +20,30 @@ static jboolean (JNICALL *worker_same)(JNIEnv *, jobject, jobject);
 static jlong worker_values[3];
 
 #define BENCH(name) Java_probe_borrowed_BoundaryCost_##name
+
+JNIEXPORT jboolean JNICALL BENCH(initializeCalls)(JNIEnv *env, jclass cls) {
+  widen = (*env)->GetStaticMethodID(env, cls, "widen", "(I)J");
+  if (!widen) return JNI_FALSE;
+  increment = (*env)->GetMethodID(env, cls, "increment", "(I)I");
+  if (!increment) return JNI_FALSE;
+  identity = (*env)->GetMethodID(env, cls, "identity", "(Ljava/lang/Object;)Ljava/lang/Object;");
+  return identity != NULL;
+}
+
+JNIEXPORT jlong JNICALL BENCH(staticCall)(JNIEnv *env, jclass cls, jint value) {
+  jvalue arg = {.i = value};
+  return (*env)->CallStaticLongMethodA(env, cls, widen, &arg);
+}
+
+JNIEXPORT jint JNICALL BENCH(varargCall)(JNIEnv *env, jobject self, jint value) {
+  return (*env)->CallIntMethod(env, self, increment, value);
+}
+
+JNIEXPORT jobject JNICALL BENCH(nonvirtualCall)(JNIEnv *env, jobject self,
+                                                jclass owner, jobject value) {
+  jvalue arg = {.l = value};
+  return (*env)->CallNonvirtualObjectMethodA(env, self, owner, identity, &arg);
+}
 
 JNIEXPORT jboolean JNICALL BENCH(virtualThread)(JNIEnv *env, jclass cls, jobject thread) {
   (void)cls;

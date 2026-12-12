@@ -16,6 +16,10 @@ public final class BoundaryCost {
       byte[] bytes, Object last);
   private native double registerMix(int i, float a, double b, Object value, float c, long wide,
       double d, float e, double f, int j, float g, double h, Object absent, Object last);
+  private static native boolean initializeCalls();
+  private static native long staticCall(int value);
+  private native int varargCall(int value);
+  private native Object nonvirtualCall(Class<?> owner, Object value);
   private native long handleBits(boolean copy);
   private native Object roundTripHandles(Object value);
   private static native int scalar(int value);
@@ -57,6 +61,18 @@ public final class BoundaryCost {
       throw new IllegalArgumentException("negative callback depth");
     }
     return depth == 0 ? 1 : reenter(depth);
+  }
+
+  private static long widen(int i) {
+    return 0x100000000L + i;
+  }
+
+  private int increment(int i) {
+    return i + 1;
+  }
+
+  private Object identity(Object value) {
+    return value;
   }
 
   private int workerCallback(int sequence) {
@@ -366,6 +382,12 @@ public final class BoundaryCost {
       }
     }
     System.out.printf("BOUNDARY_ARGUMENTS,%s,registers=2048,overflow=true%n", side);
+    if (!initializeCalls() || staticCall(7) != 0x100000007L
+        || receivers[0].varargCall(13) != 14
+        || receivers[0].nonvirtualCall(BoundaryCost.class, receivers[1]) != receivers[1]
+        || receivers[0].nonvirtualCall(BoundaryCost.class, null) != null) {
+      throw new AssertionError("JNI callback result changed");
+    }
     if (receivers[0].roundTripHandles(receivers[1]) != receivers[1]) {
       throw new AssertionError("Handle identity lost across nested JNI and GC");
     }
@@ -421,6 +443,26 @@ public final class BoundaryCost {
     if (environment() != env) {
       throw new AssertionError("JNIEnv changed on the same carrier");
     }
+  }
+
+  public static void measureSignatures(String image, String side) {
+    System.load(image);
+    verifyThread(side);
+    BoundaryCost fixture = new BoundaryCost();
+    if (!initializeCalls()) throw new AssertionError("Callback initialization failed");
+    Object value = new Object();
+    byte[] bytes = {41};
+    sample(side, "double", i -> (long) fraction(i), i -> i + 1, false, true);
+    sample(side, "mixed", i -> mixed(i, 12L, 2f, 3.0, 1L, value), i -> i + 18, false, true);
+    sample(side, "full_registers", i -> Double.doubleToRawLongBits(fixture.registerMix(
+        -5, 1.5f, -2.25, value, 3.125f, 0x123456789abcdefL, -4.5, 5.25f, -6.75, -9, 7.125f,
+        -8.875, null, value)), i -> 0x3ff0000000000001L, false, true);
+    sample(side, "echo_tail", i -> echoTail(fixture, 0x123456789abcdefL, null, -7, bytes, value)
+        == value ? 1 : 0, i -> 1, false, true);
+    sample(side, "static_a", i -> staticCall(i), i -> 0x100000000L + i, false, true);
+    sample(side, "varargs", i -> fixture.varargCall(i), i -> i + 1, false, true);
+    sample(side, "nonvirtual_a", i -> fixture.nonvirtualCall(BoundaryCost.class, value)
+        == value ? 1 : 0, i -> 1, false, true);
   }
 
   public static void measureStages(String image, String side) {

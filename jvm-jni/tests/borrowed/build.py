@@ -369,7 +369,7 @@ def main():
         "--boundary-cost",
         nargs="?",
         const="serial",
-        choices=("serial", "parallel", "switch", "stages", "handles"),
+        choices=("serial", "parallel", "switch", "stages", "signatures", "handles"),
         help="measure the current SDK against a Bionic build of the same fixture",
     )
     parser.add_argument(

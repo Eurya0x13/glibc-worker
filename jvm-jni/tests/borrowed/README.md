@@ -194,6 +194,15 @@ two writes after release. Java checks both positions and the copied byte
 on every iteration. These cases measure the JNI operations in isolation
 and do not measure compression throughput.
 
+Use `--boundary-cost signatures` to separate native dispatch from Java
+callbacks. The first four cases return a double, mix argument types, fill
+the ARM64 argument registers or return the last reference. The remaining
+cases call a static Java method with a jvalue array, a virtual method with
+varargs and a nonvirtual method returning an object. Method lookup runs
+before timing. Both Bionic and Guest run seven checked batches per case
+after warmup. Repeat with `--boundary-cost handles` for CheckJNI coverage
+of the same signatures, including a null nonvirtual result.
+
 With the ARM64 BambooJDK 21 profile advertising `guest_env_router=1`,
 pass `-e guestJni compat`, `-e guestJni env` or `-e guestJni handles`
 to `am instrument` for the default, V16 or V17 mode. Verify
