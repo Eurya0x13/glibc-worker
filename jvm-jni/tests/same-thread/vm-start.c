@@ -124,16 +124,18 @@ int domain_vm_start_with_paths(JavaVM **vm, JNIEnv **env,
   if (library_path) {
     options[init.nOptions++].optionString = library_arg;
   }
-  if (mode != VM_BENCHMARK) {
+  int embedded = mode == VM_CHECK_JNI_EMBEDDED || mode == VM_BENCHMARK_EMBEDDED;
+  int check_jni = mode != VM_BENCHMARK && mode != VM_BENCHMARK_EMBEDDED;
+  if (check_jni) {
     options[init.nOptions++].optionString = "-Xcheck:jni";
   }
-  if (mode == VM_CHECK_JNI_REDUCED_SIGNALS || mode == VM_CHECK_JNI_EMBEDDED ||
+  if (mode == VM_CHECK_JNI_REDUCED_SIGNALS || embedded ||
       mode == VM_CHECK_JNI_INTERPRETED) {
     options[init.nOptions++].optionString = "-Xrs";
   }
   if (mode == VM_CHECK_JNI_INTERPRETED) {
     options[init.nOptions++].optionString = "-Xint";
-  } else if (mode != VM_CHECK_JNI_EMBEDDED) {
+  } else if (!embedded) {
     options[init.nOptions++].optionString = "-Xbatch";
     options[init.nOptions++].optionString = "-XX:-TieredCompilation";
     options[init.nOptions++].optionString = "-XX:CompileThreshold=100";
@@ -142,6 +144,9 @@ int domain_vm_start_with_paths(JavaVM **vm, JNIEnv **env,
   options[init.nOptions++] = (JavaVMOption){"vfprintf", (void *)vm_diagnostic};
 #endif
 
+  if (embedded) {
+    printf("HOTSPOT_EMBEDDED check_jni=%d\n", check_jni);
+  }
   jint status = create(vm, (void **)env, &init);
   printf("HOTSPOT_CREATE status=%d\n", status);
   fflush(stdout);

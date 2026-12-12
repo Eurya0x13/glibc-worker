@@ -7,7 +7,8 @@ enum domain_vm_mode {
   VM_CHECK_JNI_AND_TRACE_JIT,
   VM_CHECK_JNI_REDUCED_SIGNALS,
   VM_CHECK_JNI_EMBEDDED,
-  VM_CHECK_JNI_INTERPRETED
+  VM_CHECK_JNI_INTERPRETED,
+  VM_BENCHMARK_EMBEDDED
 };
 
 int domain_vm_start(JavaVM **, JNIEnv **, enum domain_vm_mode mode);

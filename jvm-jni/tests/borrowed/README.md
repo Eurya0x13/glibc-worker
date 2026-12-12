@@ -73,7 +73,12 @@ in a DSO and local-exec TLS in the GNU owner executable.
 
 Add `--boundary-cost` to `build.py` to measure the public SDK with the same
 JNI fixture compiled for Guest GNU and direct Bionic. The two builds run in
-the same embedded HotSpot under separate class loaders. Measurement runs on
+the same embedded HotSpot under separate class loaders. Boundary benchmarks
+retain the embedded VM's ordinary JIT and reduced signal handling with
+CheckJNI off. Run the default fixture separately with CheckJNI on for
+correctness. Verify `HOTSPOT_EMBEDDED check_jni=0` in timing logs and
+`check_jni=1` in regression logs. Keep historical CheckJNI timings separate.
+Measurement runs on
 a Java thread created after runtime startup. The fixture verifies that the
 Java caller and native function share the same Linux thread. It checks every
 result for scalar, mixed, reference, array, direct buffer, TLS and nested

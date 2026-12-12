@@ -376,11 +376,15 @@ static void *run(void *opaque) {
 
   JNIEnv *env = NULL;
   JavaVM *vm = NULL;
+#ifdef GW_TEST_BOUNDARY_COST
+  const enum domain_vm_mode mode = VM_BENCHMARK_EMBEDDED;
+#else
+  const enum domain_vm_mode mode = VM_CHECK_JNI_EMBEDDED;
+#endif
   t->failed = "create HotSpot";
   if ((*t->art)->GetEnv(t->art, (void **)&env, JNI_VERSION_1_6) !=
           JNI_EDETACHED ||
-      domain_vm_start_with_paths(&vm, &env, VM_CHECK_JNI_EMBEDDED, t->native,
-                                 t->files) ||
+      domain_vm_start_with_paths(&vm, &env, mode, t->native, t->files) ||
       vm == t->art || !env) {
     return NULL;
   }
