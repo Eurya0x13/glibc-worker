@@ -163,9 +163,9 @@ final class Codecs {
 
   private static void streamSample(String action, int chunk, int batch, int bytes, int calls,
       long wall, long[] before, long[] after, int packed, long crc) {
-    System.out.printf("ZSTD_STREAM,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n", action, chunk, batch,
-        bytes, calls, wall, after[0] - before[0], after[1] - before[1], after[2] - before[2],
-        packed, crc);
+    System.out.println("ZSTD_STREAM," + action + "," + chunk + "," + batch + "," + bytes
+        + "," + calls + "," + wall + "," + (after[0] - before[0]) + ","
+        + (after[1] - before[1]) + "," + (after[2] - before[2]) + "," + packed + "," + crc);
   }
 
   private static void runZstdAddresses(ClassLoader loader) throws Exception {

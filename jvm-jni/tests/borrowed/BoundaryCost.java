@@ -92,7 +92,7 @@ public final class BoundaryCost {
     if (host != guest) {
       throw new AssertionError(side + " changed thread, host=" + host + ", native=" + guest);
     }
-    System.out.printf("BOUNDARY_TID,%s,%d,%d%n", side, host, guest);
+    System.out.println("BOUNDARY_TID," + side + "," + host + "," + guest);
   }
 
   private static long run(IntToLongFunction call, IntToLongFunction expected, int count) {
@@ -138,8 +138,10 @@ public final class BoundaryCost {
         long sum = run(call, expected, size);
         wall = System.nanoTime() - wall;
         Payload.boundaryUsage(after);
-        System.out.printf("BOUNDARY,%s,%s,%d,%d,%d,%d,%d,%d,%d%n", side, operation, batch, size,
-            wall, after[0] - before[0], after[1] - before[1], after[2] - before[2], sum);
+        // Native loader diagnostics share this fd. Build the row before writing it.
+        System.out.println("BOUNDARY," + side + "," + operation + "," + batch + "," + size
+            + "," + wall + "," + (after[0] - before[0]) + "," + (after[1] - before[1])
+            + "," + (after[2] - before[2]) + "," + sum);
       }
     }
     if (profiled && !Payload.boundaryMetrics(side, operation, false)) {
@@ -199,8 +201,8 @@ public final class BoundaryCost {
     if (!ready) {
       throw new AssertionError("Concurrent JNI warmup did not finish");
     }
-    System.out.printf("BOUNDARY_PARALLEL,%s,%d,%d,%d,%d,%d%n", side, trial, count, count * calls,
-        wall, Arrays.stream(cpu).sum());
+    System.out.println("BOUNDARY_PARALLEL," + side + "," + trial + "," + count + ","
+        + (count * calls) + "," + wall + "," + Arrays.stream(cpu).sum());
   }
 
   public static void measureParallel(String image, String side) throws Exception {
