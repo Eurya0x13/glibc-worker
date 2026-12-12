@@ -81,6 +81,18 @@ JNIEXPORT jlong JNICALL BENCH(staticCall)(JNIEnv *env, jclass cls, jint value) {
   return (*env)->CallStaticLongMethodA(env, cls, widen, &arg);
 }
 
+static jlong static_long_v(JNIEnv *env, jclass cls, jmethodID method, ...) {
+  va_list args;
+  va_start(args, method);
+  jlong result = (*env)->CallStaticLongMethodV(env, cls, method, args);
+  va_end(args);
+  return result;
+}
+
+JNIEXPORT jlong JNICALL BENCH(staticCallV)(JNIEnv *env, jclass cls, jint value) {
+  return static_long_v(env, cls, widen, value);
+}
+
 JNIEXPORT jint JNICALL BENCH(varargCall)(JNIEnv *env, jobject self, jint value) {
   return (*env)->CallIntMethod(env, self, increment, value);
 }
@@ -151,6 +163,9 @@ JNIEXPORT jboolean JNICALL BENCH(verifyInvocations)(JNIEnv *env, jobject self,
                    {.l = value}, {.i = 0}, {.i = 1}, {.i = 2}, {.i = 3},
                    {.i = 4}, {.i = 5}, {.i = 6}, {.i = 7}};
   jlong result = (*env)->CallStaticLongMethodA(env, cls, many, args);
+  if ((*env)->ExceptionCheck(env) || result != wide) return JNI_FALSE;
+  result = static_long_v(env, cls, many, JNI_TRUE, -119, 0xffee, -31000, -777,
+                         wide, 0.125, -2.25, value, 0, 1, 2, 3, 4, 5, 6, 7);
   if ((*env)->ExceptionCheck(env) || result != wide) return JNI_FALSE;
   result = (*env)->CallStaticLongMethod(env, cls, many, JNI_TRUE, -119, 0xffee,
                                         -31000, -777, wide, 0.125, -2.25, value,

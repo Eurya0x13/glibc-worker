@@ -16,7 +16,7 @@ public final class Payload {
   public static native int guestJniMode();
   public static native int guestCapabilities();
   public static final int PEER_ROUTER = 1, PROCESS_INIT = 2;
-  public static native int watchField(boolean enable);
+  public static native int watchDispatch(boolean enable);
   public static native boolean matchesHostEnv(long candidate);
   private static native int reportDescriptor();
   private static native int unloaded();

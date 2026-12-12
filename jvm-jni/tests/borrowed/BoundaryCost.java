@@ -19,6 +19,7 @@ public final class BoundaryCost {
       double d, float e, double f, int j, float g, double h, Object absent, Object last);
   private static native boolean initializeCalls();
   private static native long staticCall(int value);
+  private static native long staticCallV(int value);
   private native int varargCall(int value);
   private native Object nonvirtualCall(Class<?> owner, Object value);
   private native long handleBits(boolean copy);
@@ -424,18 +425,28 @@ public final class BoundaryCost {
     }
     if (!receivers[0].initialize()) throw new AssertionError("Missing callback");
     receivers[0].fieldValue = 73;
-    int watch = Payload.watchField(true);
+    boolean bionic = "bionic".equals(side);
+    int watch = Payload.watchDispatch(true);
     if (watch == 0) {
       try {
-        if (receivers[0].readField() != 73) throw new AssertionError("JVMTI field result");
+        if (receivers[0].readField() != 73 || staticCall(7) != 0x100000007L
+            || staticCallV(9) != 0x100000009L) {
+          throw new AssertionError("JVMTI callback result");
+        }
       } finally {
-        if (Payload.watchField(false) != 1) throw new AssertionError("JVMTI callback count");
+        // The token path translates V arguments to a decoded A call.
+        int expectedVCalls = bionic || Payload.guestJniMode() == 17 ? 1 : 0;
+        if (Payload.watchDispatch(false) != expectedVCalls) {
+          throw new AssertionError("JVMTI callback count");
+        }
       }
     } else if (watch != -1) {
       throw new AssertionError("JVMTI installation failed");
     }
-    if (receivers[0].readField() != 73) throw new AssertionError("Field after restore");
-    boolean bionic = "bionic".equals(side);
+    if (receivers[0].readField() != 73 || staticCall(7) != 0x100000007L
+        || staticCallV(9) != 0x100000009L) {
+      throw new AssertionError("JNI dispatch after restore");
+    }
     boolean peer = bionic || (Payload.guestCapabilities() & Payload.PEER_ROUTER) != 0;
     receivers[0].expectPeer = peer;
     if (bionic || (peer && Payload.guestJniMode() == 17)) {

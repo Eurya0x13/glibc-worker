@@ -247,10 +247,13 @@ conformance fixture on both sides with all 90 method invocation forms,
 three constructors, 18 instance and static fields and eight primitive
 array types, including commit and abort. `BOUNDARY_ARGUMENTS` exercises all six
 explicit ARM64 integer registers and eight floating-point registers, null
-and non-null reference returns, and a 17-parameter Java callback using both
-an argument array and varargs. Add `--jvmti-header /path/to/jvmti.h`
-from the matching JDK to replace, chain and restore GetLongField on the
-live VM. Expect `BOUNDARY_JVMTI calls=1 restored=1` for each side.
+and non-null reference returns, and a 17-parameter Java callback using an
+argument array, `va_list` and ellipsis. Add `--jvmti-header /path/to/jvmti.h`
+from the matching JDK to replace, chain and restore `GetLongField`,
+`CallStaticLongMethodA` and `CallStaticLongMethodV` on the live VM.
+Expect `BOUNDARY_JVMTI calls=1 restored=1` on each side. Bionic and V17
+report `static_a=1 static_v=1`. The Guest token path decodes both calls
+into argument arrays and reports `static_a=2 static_v=0`.
 The same GNU pthread attaches in daemon and regular mode in successive
 cycles. Each cycle checks repeated attachment, thread name, daemon state,
 environment identity and detached GetEnv. With `guest_peer_router=1` on both

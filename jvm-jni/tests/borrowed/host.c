@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <jni.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -189,23 +190,37 @@ static int check_wrappers(const struct trial *t) {
 static jvmtiEnv *tool;
 static jniNativeInterface *saved_jni;
 static jlong (JNICALL *original_read)(JNIEnv *, jobject, jfieldID);
-static _Thread_local unsigned field_calls;
+static jlong (JNICALL *original_a)(JNIEnv *, jclass, jmethodID, const jvalue *);
+static jlong (JNICALL *original_v)(JNIEnv *, jclass, jmethodID, va_list);
+static _Thread_local unsigned field_calls, a_calls, v_calls;
 
 static jlong JNICALL watched_read(JNIEnv *env, jobject obj, jfieldID field) {
   field_calls++;
   return original_read(env, obj, field);
 }
+
+static jlong JNICALL watched_a(JNIEnv *env, jclass cls, jmethodID method, const jvalue *args) {
+  a_calls++;
+  return original_a(env, cls, method, args);
+}
+
+static jlong JNICALL watched_v(JNIEnv *env, jclass cls, jmethodID method, va_list args) {
+  v_calls++;
+  return original_v(env, cls, method, args);
+}
 #endif
 
-static jint JNICALL watch_field(JNIEnv *env, jclass cls, jboolean enable) {
+static jint JNICALL watch_dispatch(JNIEnv *env, jclass cls, jboolean enable) {
   (void)cls;
 #ifdef GW_TEST_JVMTI
   if (!enable) {
     if (!saved_jni || (*tool)->SetJNIFunctionTable(tool, saved_jni)) return -2;
     (*tool)->Deallocate(tool, (unsigned char *)saved_jni);
     saved_jni = NULL;
-    printf("BOUNDARY_JVMTI calls=%u restored=1\n", field_calls);
-    return (jint)field_calls;
+    printf("BOUNDARY_JVMTI calls=%u restored=1 static_a=%u static_v=%u\n",
+           field_calls, a_calls, v_calls);
+    if (field_calls != 1 || a_calls + v_calls != 2) return -2;
+    return (jint)v_calls;
   }
   JavaVM *vm = NULL;
   if (!tool && ((*env)->GetJavaVM(env, &vm) != JNI_OK ||
@@ -215,10 +230,20 @@ static jint JNICALL watch_field(JNIEnv *env, jclass cls, jboolean enable) {
    * prefix and its C struct tag differs from the JDK's tag. */
   struct JNINativeInterface *slots = (void *)saved_jni;
   original_read = slots->GetLongField;
-  field_calls = 0;
+  original_a = slots->CallStaticLongMethodA;
+  original_v = slots->CallStaticLongMethodV;
+  field_calls = a_calls = v_calls = 0;
   slots->GetLongField = watched_read;
+  slots->CallStaticLongMethodA = watched_a;
+  slots->CallStaticLongMethodV = watched_v;
   jvmtiError rc = (*tool)->SetJNIFunctionTable(tool, saved_jni);
   slots->GetLongField = original_read;
+  slots->CallStaticLongMethodA = original_a;
+  slots->CallStaticLongMethodV = original_v;
+  if (rc) {
+    (*tool)->Deallocate(tool, (unsigned char *)saved_jni);
+    saved_jni = NULL;
+  }
   return rc ? -2 : 0;
 #else
   (void)env;
@@ -535,7 +560,7 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
       {"matchesHostEnv", "(J)Z", matches_host_env},
       {"guestJniMode", "()I", guest_jni_mode},
       {"guestCapabilities", "()I", guest_capabilities},
-      {"watchField", "(Z)I", watch_field},
+      {"watchDispatch", "(Z)I", watch_dispatch},
       {"reportDescriptor", "()I", report_descriptor},
       {"unloaded", "()I", unloads},
       {"mappedImage", "(Ljava/lang/String;)Z", mapped},
