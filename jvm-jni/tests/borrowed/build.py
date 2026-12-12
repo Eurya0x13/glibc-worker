@@ -369,8 +369,8 @@ def main():
         "--boundary-cost",
         nargs="?",
         const="serial",
-        choices=("serial", "parallel", "switch", "stages", "signatures", "handles"),
-        help="measure the current SDK against a Bionic build of the same fixture",
+        choices=("serial", "parallel", "switch", "stages", "signatures", "handles", "zstd"),
+        help="run a JNI boundary probe or measure the original Guest Zstd streams",
     )
     parser.add_argument(
         "--snappy", type=Path, help="pinned original Snappy JAR"
@@ -397,6 +397,8 @@ def main():
     args = parser.parse_args()
     if args.jvmti_header and args.boundary_cost != "handles":
         parser.error("--jvmti-header needs --boundary-cost handles")
+    if args.boundary_cost == "zstd" and not args.zstd:
+        parser.error("--boundary-cost zstd needs --zstd with a pinned original JAR")
     if args.boundary_cost and args.zstd_debug_elf:
         parser.error(
             "--boundary-cost and --zstd-debug-elf select different test runs"

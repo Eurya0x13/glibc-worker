@@ -17,6 +17,7 @@ import java.util.Random;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.CRC32;
 
 final class Codecs {
   private static volatile ByteBuffer[] liveBuffers;
@@ -48,8 +49,8 @@ final class Codecs {
         .invoke(null, packed, input.length);
   }
 
-  private static WeakReference<ClassLoader> invoke(Path jar, String codec, String image)
-      throws Exception {
+  private static WeakReference<ClassLoader> invoke(
+      Path jar, String codec, String image, boolean benchmark) throws Exception {
     byte[] input = new byte[64 * 1024];
     for (int i = 0; i < input.length; i++) {
       input[i] = (byte) ((i / 15) ^ i);
@@ -70,7 +71,9 @@ final class Codecs {
       if (snappy && "aarch64".equals(System.getProperty("os.arch"))) {
         runSnappySignal(loader);
       }
-      if ("zstd".equals(codec)) {
+      if (benchmark) {
+        measureStreams(loader);
+      } else if ("zstd".equals(codec)) {
         runZstdAddresses(loader);
         runConcurrentZstdStreams(loader);
         runBoundaryStreams(loader, false);
@@ -86,6 +89,83 @@ final class Codecs {
         }
       }
     }
+  }
+
+  static void measureZstd(Path files) throws Exception {
+    long previous = Payload.lastGuestHandle();
+    String image = "libtrial_zstd.so";
+    WeakReference<ClassLoader> loader = invoke(files.resolve("zstd.jar"), "zstd", image, true);
+    awaitRetirement(loader, previous, image, false);
+    System.out.println("Zstd benchmark image retired");
+  }
+
+  private static void measureStreams(ClassLoader loader) throws Exception {
+    Constructor<?> output = loader.loadClass("com.github.luben.zstd.ZstdOutputStream")
+        .getConstructor(OutputStream.class);
+    Constructor<?> input =
+        loader.loadClass("com.github.luben.zstd.ZstdInputStream").getConstructor(InputStream.class);
+    long[] before = new long[3];
+    long[] after = new long[3];
+    System.out.println("ZSTD_TID," + Payload.hostTid());
+    for (int chunk : new int[] {1, 8, 64, 4096}) {
+      // Keep even the largest chunk above the sub-millisecond timer range.
+      byte[] data = new byte[chunk == 4096 ? 8 * 1024 * 1024 : 256 * 1024];
+      for (int i = 0; i < data.length; i++) data[i] = (byte) ((i / 15) ^ i);
+      byte[] decoded = new byte[data.length];
+      byte[] expected = null;
+      for (int batch = -1; batch <= 7; batch++) {
+        ByteArrayOutputStream target = new ByteArrayOutputStream(256 * 1024);
+        OutputStream encoder = (OutputStream) output.newInstance(target);
+        Payload.boundaryUsage(before);
+        long start = System.nanoTime();
+        try (OutputStream stream = encoder) {
+          for (int off = 0; off < data.length; off += chunk) {
+            stream.write(data, off, chunk);
+          }
+        }
+        long wall = System.nanoTime() - start;
+        Payload.boundaryUsage(after);
+        byte[] packed = target.toByteArray();
+        if (expected == null) expected = packed;
+        if (!Arrays.equals(expected, packed)) {
+          throw new AssertionError("Zstd output changed across batches");
+        }
+        CRC32 crc = new CRC32();
+        crc.update(packed);
+        if (batch > 0) {
+          streamSample("write", chunk, batch, data.length, data.length / chunk, wall,
+              before, after, packed.length, crc.getValue());
+        }
+
+        Arrays.fill(decoded, (byte) 0x6d);
+        InputStream decoder = (InputStream) input.newInstance(new ByteArrayInputStream(packed));
+        int reads = 0;
+        Payload.boundaryUsage(before);
+        start = System.nanoTime();
+        try (InputStream stream = decoder) {
+          for (int off = 0; off < data.length; reads++) {
+            int n = stream.read(decoded, off, Math.min(chunk, data.length - off));
+            if (n <= 0) throw new AssertionError("Incomplete Zstd stream at " + off);
+            off += n;
+          }
+          if (stream.read() != -1) throw new AssertionError("Trailing Zstd output");
+        }
+        wall = System.nanoTime() - start;
+        Payload.boundaryUsage(after);
+        if (!Arrays.equals(data, decoded)) throw new AssertionError("Zstd decoded bytes changed");
+        if (batch > 0) {
+          streamSample("read", chunk, batch, data.length, reads, wall,
+              before, after, packed.length, crc.getValue());
+        }
+      }
+    }
+  }
+
+  private static void streamSample(String action, int chunk, int batch, int bytes, int calls,
+      long wall, long[] before, long[] after, int packed, long crc) {
+    System.out.printf("ZSTD_STREAM,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n", action, chunk, batch,
+        bytes, calls, wall, after[0] - before[0], after[1] - before[1], after[2] - before[2],
+        packed, crc);
   }
 
   private static void runZstdAddresses(ClassLoader loader) throws Exception {
@@ -479,6 +559,24 @@ final class Codecs {
     System.out.println("Snappy direct JNI and ART signal recovery passed " + hits);
   }
 
+  private static void awaitRetirement(WeakReference<ClassLoader> loader, long previous,
+      String image, boolean staysMapped) throws Exception {
+    long handle = Payload.lastGuestHandle();
+    if (handle == 0 || handle == previous) {
+      throw new AssertionError("Original JNI image did not open a new Guest handle " + image);
+    }
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+    while (loader.get() != null || !Payload.retiredGuestHandle(handle)
+        || Payload.mappedImage(image) != staysMapped) {
+      if (System.nanoTime() >= deadline) {
+        throw new AssertionError("Original JNI image did not complete retirement " + image);
+      }
+      System.gc();
+      Thread.sleep(20);
+    }
+    Payload.retireWhenIdle();
+  }
+
   static void run(Path files) throws Exception {
     for (String codec : new String[] {"snappy", "lz4", "zstd"}) {
       Path jar = files.resolve(codec + ".jar");
@@ -493,22 +591,8 @@ final class Codecs {
           "snappy".equals(codec) && "aarch64".equals(System.getProperty("os.arch"));
       for (int cycle = 0; cycle < 2; cycle++) {
         long lastHandle = Payload.lastGuestHandle();
-        WeakReference<ClassLoader> loader = invoke(jar, codec, image);
-        long handle = Payload.lastGuestHandle();
-        if (handle == 0 || handle == lastHandle) {
-          throw new AssertionError("Original JNI image did not open a new Guest handle " + codec);
-        }
-
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        while (loader.get() != null || !Payload.retiredGuestHandle(handle)
-            || Payload.mappedImage(image) != staysMapped) {
-          if (System.nanoTime() >= deadline) {
-            throw new AssertionError("Original JNI image did not complete retirement " + codec);
-          }
-          System.gc();
-          Thread.sleep(20);
-        }
-        Payload.retireWhenIdle();
+        WeakReference<ClassLoader> loader = invoke(jar, codec, image, false);
+        awaitRetirement(loader, lastHandle, image, staysMapped);
       }
       System.out.println(
           "Original JNI round-trip and reload passed " + codec + ", resident=" + staysMapped);

@@ -203,6 +203,18 @@ before timing. Both Bionic and Guest run seven checked batches per case
 after warmup. Repeat with `--boundary-cost handles` for CheckJNI coverage
 of the same signatures, including a null nonvirtual result.
 
+Use `--boundary-cost zstd --zstd PATH` for the pinned original Guest Zstd
+JAR. The benchmark writes and reads a deterministic 256 KiB stream in
+1, 8 and 64 byte chunks and an 8 MiB stream in 4096 byte chunks. Each
+case runs two warmups and seven measured round trips on the same thread.
+Timing includes stream close. Construction, checksums and equality checks
+run outside the timed region. Each `ZSTD_STREAM` row records direction,
+chunk bytes, batch, uncompressed bytes, data calls, wall and thread CPU
+nanoseconds, voluntary and involuntary switches, compressed bytes and CRC32.
+The run must finish with `Zstd benchmark image retired`. Compare matching
+chunk sizes and payloads across builds. This synthetic input measures the
+original codec and JNI together.
+
 With the ARM64 BambooJDK 21 profile advertising `guest_env_router=1`,
 pass `-e guestJni compat`, `-e guestJni env` or `-e guestJni handles`
 to `am instrument` for the default, V16 or V17 mode. Verify

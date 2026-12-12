@@ -361,6 +361,10 @@ public final class Payload {
     runBoundaryOnCarrier(jar, image, "measureSignatures");
   }
 
+  public static void runBoundaryZstd(String jar, String image) throws Throwable {
+    onBenchmarkThread(() -> Codecs.measureZstd(Paths.get(jar).getParent()));
+  }
+
   public static void runBoundaryHandles(String jar, String image) throws Throwable {
     if ((guestCapabilities() & PROCESS_INIT) != 0) {
       // First use after Guest startup used to change SIGCHLD on JDK 21.
@@ -373,10 +377,18 @@ public final class Payload {
 
   private static void runBoundaryOnCarrier(String jar, String image, String method)
       throws Throwable {
+    onBenchmarkThread(() -> runBoundary(jar, image, method));
+  }
+
+  private interface Benchmark {
+    void run() throws Exception;
+  }
+
+  private static void onBenchmarkThread(Benchmark benchmark) throws Throwable {
     Throwable[] failure = {null};
     Thread carrier = new Thread(() -> {
       try {
-        runBoundary(jar, image, method);
+        benchmark.run();
       } catch (Throwable error) {
         failure[0] = error;
       }
