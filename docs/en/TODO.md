@@ -2,23 +2,22 @@
 
 [English](../en/TODO.md) | [简体中文](../zh/TODO.md)
 
-## Why JNI overhead persists
+## JNI overhead and measurement scope
 
-1. **Same-thread handoff still uses the old request protocol.** Ordinary
-   borrowed carriers already pass frames directly. A reverse call still
-   validates and finds its context and frame, packs arguments, records a
-   hit, and publishes a request for Host validation, claiming, and
-   dispatch. The original Distant Horizons workload on ARM64 made eight
+1. **Compatibility calls still use the request protocol.** Borrowed
+   carriers can pass frames directly. Generic reverse calls still look up
+   context, pack arguments and publish requests for Host dispatch. With VM
+   handles, registered typed entries can call the current JNI table directly.
+   The original Distant Horizons workload on ARM64 made eight
    reverse JNI calls per Zstd decode and about 2.11–2.15 million per
    second across two runs. Both runs recorded zero copied array borrows.
    Small calls amplify the fixed handoff work. The archived samples
-   identify hot functions. Individual checks and state writes still
-   lack isolated cost measurements.
-2. **Several owners admit and clean up one call.** Forward entry updates
-   binding activity and module borrows, creates a VM local frame, and
-   publishes carrier read admission. Trampolines, ELF images, JNI
-   references, and carriers have distinct lifetime requirements. Each
-   layer added its own bookkeeping, which ordinary short calls also run.
+   identify hot functions.
+2. **Each call protects several resources.** Compatibility entries track
+   binding activity, module borrows, local frames and carrier admission.
+   Inlined HotSpot entries leave local frames to the VM and retain module
+   and carrier checks. Trampolines, ELF images, JNI references and carriers
+   have distinct lifetimes.
    In an earlier eight-thread original SQLite comparison, cache-line
    isolation reduced the binding counter stage from 226 ns to 71 ns.
    This is evidence of shared write cost for that scalar workload.
@@ -76,31 +75,34 @@ unload, and cleanup failures. Order the work by correctness dependencies.
 
 ## Source-level HotSpot JNI integration
 
-- [ ] Establish a versioned integration with BambooJDK 21 on Android ARM64.
-  Keep class-loader and path ownership in HotSpot. Select the Guest module's
-  JNI representation before `JNI_OnLoad`, and expose a Guest `JavaVM` and
-  per-thread `JNIEnv` that forward to the real VM on the same carrier. Use
-  HotSpot's references and IDs throughout initialization, calls, and unload.
-- [ ] Bind Guest targets with the actual VM method descriptor. Resolve code
-  ownership and choose the ABI entry once for symbol lookup and
-  `RegisterNatives`. Add a typed entry for common scalar and reference
-  signatures that preserves the VM's register arguments and bypasses Host
-  libffi and generic argument packing. Preserve native frames, exceptions,
-  safepoints, and interpreter and JIT entry semantics.
-- [ ] Add typed reverse entries for field access and critical array borrows
-  and releases. Restore the Host stack and `x18`, then call the current real
-  JNI table with the VM's original handles. Keep per-activation state for
-  nested Java and Guest calls, and define attachment for GNU-created threads.
-  Keep the same handle representation on the slower JNI paths.
-- [ ] Revoke VM bindings and drain calls, callbacks, and native image users
-  before `JNI_OnUnload` and `dlclose`. Roll back provisional registrations
-  on failed load. Retain resources and quarantine if retirement cannot be
-  proved safe. Allow explicit process-resident bindings to pin code providers
-  and omit per-call image lifetime counters while retaining TLS coordination.
-- [ ] Validate with unmodified SQLite and Zstd on ARM64. Cover default JAR
-  extraction and loading, registration, nested reentry, GC, pending
-  exceptions, array release modes, failed-load rollback, and unload/reload.
-  Measure forward entry, reverse JNI, and image lifetime overhead separately.
+This status covers the matching BambooJDK 21 runtime on Android ARM64 with
+[VM handles](../../android-jni/docs/en/README.md#optional-bamboojdk-21-jni-routing).
+Compatibility modes still support a private environment and reference tokens.
+
+- [x] HotSpot owns class loaders and load paths. The runtime selects the JNI
+  environment and reference representation before `JNI_OnLoad`. Borrowed
+  carriers use the current thread's real `JNIEnv`. Initialization, calls and
+  unload use the same VM handles and IDs.
+- [x] Symbol lookup and `RegisterNatives` check code ownership and bind entries
+  using actual method descriptors. The ARM64 fast entry forwards registers
+  and copies stack argument slots when needed. The VM maintains native frames,
+  exceptions and safepoints. Exhausting the stub pool falls back to libffi.
+- [x] Field access and critical array acquisition and release restore the Host
+  stack and `x18` before calling the current JNI table. Each nested invocation
+  saves its own state. GNU-created threads use an attached helper for VM calls.
+- [x] Unload blocks new calls and drains active users. The bridge invokes
+  `JNI_OnUnload` while the image is mapped, unregisters VM entries, checks
+  trampolines and calls `dlclose`. Failed loads roll back provisional
+  registrations. Uncertain retirement quarantines the runtime.
+- [x] Unmodified SQLite and Zstd JARs exercise extraction, callbacks, GC,
+  exceptions, retirement and reload. The [borrowed carrier tests](../../jvm-jni/tests/borrowed/README.md)
+  also cover registration, stack arguments, array release modes and JNI
+  function table replacement. Image lifetime and steady calls were timed separately.
+- [ ] Verify how to select the GNU SQLite image with the default Android runtime
+  name. Each SQLite test restores the runtime name after closing its loader.
+- [ ] Define code provider ownership for explicit process-lifetime bindings
+  before evaluating the cost of removing per-call image accounting.
+  Unloadable modules still require borrowing and TLS coordination.
 
 ## Other work
 
