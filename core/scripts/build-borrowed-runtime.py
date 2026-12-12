@@ -157,6 +157,15 @@ replace(
 replace(
     "elf/Versions", "_dl_allocate_tls;", "__gw_trial_blocks; _dl_allocate_tls;"
 )
+# The Android runtime disables GNU rseq registration. Borrowed threads keep
+# Bionic's physical TP, so the GNU rseq offset can read unrelated data and
+# report a plausible but wrong CPU. Use glibc's existing kernel fallback.
+replace(
+    "sysdeps/unix/sysv/linux/sched_getcpu.c",
+    """  int cpu_id = RSEQ_GETMEM_ONCE (cpu_id);
+  return __glibc_likely (cpu_id >= 0) ? cpu_id : vsyscall_sched_getcpu ();""",
+    "  return vsyscall_sched_getcpu ();",
+)
 if arm64:
     desc = (FRAGMENTS / "tlsdesc-static.inc").read_text()
     replace(

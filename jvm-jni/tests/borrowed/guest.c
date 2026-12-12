@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <jni.h>
 #include <math.h>
+#include <sched.h>
 #include <stdint.h>
 #include <unistd.h>
 
@@ -8,6 +9,28 @@ static int report = -1;
 static _Thread_local int calls;
 static _Thread_local jobject outer_reference, saved_reference;
 static _Thread_local jobject outer_argument;
+
+JNIEXPORT jboolean JNICALL
+Java_probe_borrowed_NativeMethods_verifyCurrentCpu(JNIEnv *env, jclass cls) {
+  (void)env;
+  (void)cls;
+  /* A borrowed carrier has no registered GNU rseq area. Compare against
+     getcpu without pinning the Java thread or assuming a specific topology. */
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    unsigned before, after;
+    if (getcpu(&before, NULL)) {
+      return JNI_FALSE;
+    }
+    int cpu = sched_getcpu();
+    if (cpu < 0 || getcpu(&after, NULL)) {
+      return JNI_FALSE;
+    }
+    if (before == after && (unsigned)cpu == before) {
+      return JNI_TRUE;
+    }
+  }
+  return JNI_FALSE;
+}
 
 #if defined(__aarch64__)
 JNIEXPORT jdouble JNICALL Java_probe_borrowed_NativeMethods_roundingProbe(

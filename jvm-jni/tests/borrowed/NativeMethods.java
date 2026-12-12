@@ -10,6 +10,7 @@ public final class NativeMethods {
 
   private static native long export(int base, long offset, double weight, long tp, int tid);
   private static native int registered(String value);
+  private static native boolean verifyCurrentCpu();
   private static native Object echoForLoad(Object value);
   private static native double roundingProbe(boolean nested);
 
@@ -204,6 +205,9 @@ public final class NativeMethods {
 
     if (checkRegistered() != 4) {
       throw new AssertionError("RegisterNatives dispatch failed");
+    }
+    if (!verifyCurrentCpu()) {
+      throw new AssertionError("Guest sched_getcpu disagrees with getcpu on a borrowed thread");
     }
     verifyTlsAdmission("borrowed_tls_dtor");
     verifyTlsAdmission("borrowed_tls_parent");
