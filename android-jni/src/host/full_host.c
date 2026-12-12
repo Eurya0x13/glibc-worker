@@ -96,6 +96,10 @@ static struct host_slot *host_slot(int id, int create) {
 
 static pthread_t controller;
 static pthread_key_t context_key;
+/* Only application context retirement takes a read lock. Shutdown must
+ * exclude new releases from the idle check through pthread_key_delete.
+ * No lock on native entry, lookup, or the loader's own temporary context. */
+static pthread_rwlock_t context_lifetime = PTHREAD_RWLOCK_INITIALIZER;
 
 jclass gw_host_helper_class;
 jmethodID gw_host_describe_method, gw_host_declaring_method;
@@ -357,6 +361,12 @@ static int context_finish(struct host_context *c, int thread_exiting) {
   }
 
   fh_drop_locals(c, 0);
+  /* A successful release must not leave a destructor pointing at a slot
+   * which another carrier can already reuse. pthread exit clears it for us. */
+  if (!thread_exiting && pthread_setspecific(context_key, NULL)) {
+    gw_dlopen_quarantine();
+    return EIO;
+  }
 #if GW_RPC_PROFILE
   gw_rpc_current = NULL;
 #endif
@@ -366,7 +376,12 @@ static int context_finish(struct host_context *c, int thread_exiting) {
 }
 
 static void context_destructor(void *ptr) {
+  if (pthread_rwlock_rdlock(&context_lifetime)) {
+    gw_dlopen_quarantine();
+    return;
+  }
   int error = context_finish(ptr, 1);
+  pthread_rwlock_unlock(&context_lifetime);
 #ifdef GW_DOMAIN_NONLOCAL
   if (!error) {
     error = gw_nonlocal_finish_thread();
@@ -377,21 +392,45 @@ static void context_destructor(void *ptr) {
   }
 }
 
-#ifdef GW_DOMAIN_JNI
-/* The standalone VM fixture releases while its caller is still attached.
- * Ordinary Java-created threads use the existing pthread-key destructor. */
-int gw_domain_release_context(void) {
+static int release_context(void) {
   struct host_context *c = gw_host_current;
-  if (c && (c->depth || c->module || c->local_depth || c->emergency)) {
+  if (!c || !c->id || !atomic_load(&gw_host_bridge->running) ||
+      atomic_load(&fb_context_at(gw_host_bridge, c->id)->origin)) {
+    return 0;
+  }
+  if (c->depth || c->module || c->local_depth || c->emergency || c->critical ||
+      atomic_load(&fb_context_at(gw_host_bridge, c->id)->closing)) {
     return EBUSY;
   }
-  int error = context_finish(c, 0);
-  if (!error) {
-    pthread_setspecific(context_key, NULL);
-  }
-  return error;
+  return context_finish(c, 0);
+}
+
+#ifdef GW_DOMAIN_JNI
+/* The loader's temporary carrier is already protected by its close
+ * transaction. Other explicit releases go through the admission check. */
+int gw_domain_release_context(void) {
+  return release_context();
 }
 #endif
+
+int fh_release_application_context(JNIEnv *env) {
+  struct host_context *c = gw_host_current;
+  /* Never wait for shutdown on a VM helper that shutdown may be joining.
+   * Slot storage and the bridge mapping remain pinned for the process. */
+  if (!c || !c->id ||
+      atomic_load(&fb_context_at(gw_host_bridge, c->id)->origin)) {
+    return 0;
+  }
+  if (env && c->env != env) {
+    return EINVAL;
+  }
+  if (pthread_rwlock_tryrdlock(&context_lifetime)) {
+    return EBUSY;
+  }
+  int error = release_context();
+  pthread_rwlock_unlock(&context_lifetime);
+  return error;
+}
 
 /* Bind the calling JNIEnv to a bridge context, reserving one on first use.
    The CAS claims the slot; per-use fields are reset but the event epochs
@@ -961,11 +1000,16 @@ static const struct gw_host_shutdown_ops shutdown_ops = {
 /* The lifecycle owner must stop producers before this quiescence check.
    The published bridge mapping stays pinned after teardown. */
 int full_host_shutdown(void) {
-  if (!fh_on_shutdown_owner() || !shutdown_contexts_idle()) {
+  if (!fh_on_shutdown_owner() || pthread_rwlock_trywrlock(&context_lifetime)) {
+    return JNI_ERR;
+  }
+  if (!shutdown_contexts_idle()) {
+    pthread_rwlock_unlock(&context_lifetime);
     return JNI_ERR;
   }
   struct host_shutdown shutdown = {.env = gw_host_current->env};
   int result = gw_host_lifecycle_shutdown(&shutdown, &shutdown_ops);
+  pthread_rwlock_unlock(&context_lifetime);
   if (result == JNI_OK) {
     printf("FULL_HOST_SHUTDOWN helpers_joined=1 id_cache_weak=0\n");
   }

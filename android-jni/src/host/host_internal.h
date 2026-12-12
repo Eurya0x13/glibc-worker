@@ -124,6 +124,7 @@ int gw_domain_context_start(struct host_context *);
 int gw_domain_context_stop(struct host_context *, int thread_exiting);
 void fh_drop_locals(struct host_context *, int);
 int fh_on_shutdown_owner(void);
+int fh_release_application_context(JNIEnv *env);
 void sweep_ids(JNIEnv *, int);
 jclass fh_declaring_class(struct host_context *, jobject);
 jobject fh_add_reflected_method(struct host_context *, jmethodID, jobject,

@@ -21,10 +21,15 @@
 #if defined(__aarch64__)
 gw_host_callout:
     .cfi_startproc
+    /* Start both reads before the independent stack and frame work. */
+    mrs x15, fpsr
+    mrs x14, fpcr
     mov x9, sp
     ldr x10, [x0, #0]
     ldr x11, [x0, #256]
     str x9, [x0, #256]
+
+    ldp x16, x17, [x0, #192]
 
     /* Restore Host x18 BEFORE moving sp onto the Host stack so any
      * asynchronous signal arriving after mov sp sees a live Host x18. */
@@ -42,10 +47,7 @@ gw_host_callout:
 
     /* A callback may enter another Guest method, overwriting the shared
      * Host save area. Keep both sides' controls in this invocation's frame. */
-    mrs x14, fpcr
-    mrs x15, fpsr
     stp x14, x15, [sp, #64]
-    ldp x16, x17, [x0, #192]
     stp x16, x17, [sp, #80]
     cmp x14, x16
     b.eq 1f
@@ -57,12 +59,16 @@ gw_host_callout:
     ldr x0, [x0, #248]
     blr x5
 
+    /* Overlap the Host reads with reloading this callback's frame. */
+    mrs x13, fpsr
+    mrs x17, fpcr
     ldr x14, [sp, #48]
     ldp x15, x16, [sp, #80]
     stp x15, x16, [x14, #192]
     ldp x15, x16, [sp, #64]
-    mrs x17, fpcr
-    mrs x13, fpsr
+    ldp x11, x12, [sp, #32]
+    ldp x9, x10, [sp, #16]
+    ldp x29, x30, [sp, #0]
     cmp x15, x17
     b.eq 3f
     msr fpcr, x15
@@ -71,9 +77,6 @@ gw_host_callout:
     b.eq 4f
     msr fpsr, x16
 4:
-    ldp x11, x12, [sp, #32]
-    ldp x9, x10, [sp, #16]
-    ldp x29, x30, [sp, #0]
     str x10, [x14, #0]
     str x11, [x14, #256]
 

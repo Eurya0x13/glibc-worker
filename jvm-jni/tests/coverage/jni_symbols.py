@@ -74,6 +74,7 @@ with tempfile.TemporaryDirectory(prefix="jni-symbols-", dir=scratch) as name:
             str(work / "SignatureChecks.java"),
             str(ROOT / "jvm-jni/src/java/dev/glibc/worker/JvmAdapter.java"),
             str(helpers / "GuestImages.java"),
+            str(helpers / "GuestLibraries.java"),
             str(helpers / "BridgeTypes.java"),
         ],
         check=True,

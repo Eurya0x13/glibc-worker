@@ -3,7 +3,7 @@
  * framing, and coroutine domain_swap on the common register-argument path.
  * In all three entries x29 holds the fixed Host frame base across calls.
  * Publish it for callbacks, then restore sp from the callee-saved register
- * after restoring x18. Read both FP registers before conditional writes. */
+ * after restoring x18. Overlap FP reads with frame loads and integer argument setup. */
 #include "direct_handoff.h"
 #if defined(__ANDROID__) && defined(__aarch64__) && GW_DIRECT_HANDOFF
 .text
@@ -28,6 +28,7 @@ gw_arm64_fast_stubs:
 .hidden gw_arm64_fast_callin
 .type gw_arm64_fast_callin, %function
 gw_arm64_fast_callin_idx:
+    mov x15, xzr
     adrp x16, gw_arm64_fast_bindings
     add x16, x16, :lo12:gw_arm64_fast_bindings
     ldr x17, [x16, w17, uxtw #3]
@@ -52,7 +53,8 @@ gw_arm64_fast_callin_int:
     stp x4, x5, [sp, #64]
     stp x6, x7, [sp, #80]
 
-    /* void *gw_fast_callin_enter(b, env, xregs, &state) */
+    /* void *gw_fast_callin_enter(b, env, xregs, &state, cache) */
+    mov x4, x15
     mov x1, x0
     mov x0, x19
     add x2, sp, #32
@@ -60,13 +62,13 @@ gw_arm64_fast_callin_int:
     bl gw_fast_callin_enter
     cbz x0, .Lfast_int_abort
 
+    mrs x11, fpsr
+    mrs x10, fpcr
     mov x16, x0
     ldr x20, [sp, #112]             /* state.domain_ctx */
 
     str x29, [x20, #0]               /* ctx->exchange.host.sp */
     str x18, [x20, #120]            /* ctx->exchange.host.saved[12] */
-    mrs x10, fpcr
-    mrs x11, fpsr
     stp x10, x11, [x20, #192]       /* ctx->exchange.host.saved[21..22] */
 
     ldp x0, x9, [sp, #96]           /* state.guest_env, state.guest_sp */
@@ -78,11 +80,13 @@ gw_arm64_fast_callin_int:
     mov sp, x9
     blr x16
 
+    mrs x13, fpsr
+    mrs x12, fpcr
+    mov x2, x0
+    mov x0, x19
     /* Restore Host x18 BEFORE moving sp back onto the Host stack. */
     ldr x18, [x20, #120]
     ldp x10, x11, [x20, #192]
-    mrs x12, fpcr
-    mrs x13, fpsr
     cmp x10, x12
     b.eq .Lfast_int_skip_fpcr
     msr fpcr, x10
@@ -93,8 +97,6 @@ gw_arm64_fast_callin_int:
 .Lfast_int_skip_fpsr:
     mov sp, x29
 
-    mov x2, x0
-    mov x0, x19
     add x1, sp, #96
     bl gw_fast_callin_leave
 
@@ -122,9 +124,21 @@ gw_arm64_fast_callin_int:
 .type gw_arm64_guest_slot_dispatch, %function
 gw_arm64_guest_slot_dispatch:
     hint #34
+    mov x15, xzr
+    b .Ldispatch_slot
+.size gw_arm64_guest_slot_dispatch, .-gw_arm64_guest_slot_dispatch
+
+/* Only a v2 wrapper supplies a JavaThread-owned TLS cache slot in x15. */
+.balign 16
+.global gw_arm64_guest_tls_dispatch
+.hidden gw_arm64_guest_tls_dispatch
+.type gw_arm64_guest_tls_dispatch, %function
+gw_arm64_guest_tls_dispatch:
+    hint #34
+.Ldispatch_slot:
     ldr x17, [x17]
     tbz x17, #0, gw_arm64_fast_callin_int
-.size gw_arm64_guest_slot_dispatch, .-gw_arm64_guest_slot_dispatch
+.size gw_arm64_guest_tls_dispatch, .-gw_arm64_guest_tls_dispatch
 .Lfast_fp_entry:
     bic x17, x17, #1
 gw_arm64_fast_callin:
@@ -150,7 +164,8 @@ gw_arm64_fast_callin:
     stp d4, d5, [sp, #128]
     stp d6, d7, [sp, #144]
 
-    /* void *gw_fast_callin_enter(b, env, xregs, &state) */
+    /* void *gw_fast_callin_enter(b, env, xregs, &state, cache) */
+    mov x4, x15
     mov x1, x0
     mov x0, x19
     add x2, sp, #32
@@ -158,14 +173,14 @@ gw_arm64_fast_callin:
     bl gw_fast_callin_enter
     cbz x0, .Lfast_abort
 
+    mrs x11, fpsr
+    mrs x10, fpcr
     mov x16, x0
     ldr x20, [sp, #176]             /* state.domain_ctx */
 
     /* Publish Host stack, x18 and FP control for signals and callouts. */
     str x29, [x20, #0]               /* ctx->exchange.host.sp */
     str x18, [x20, #120]            /* ctx->exchange.host.saved[12] */
-    mrs x10, fpcr
-    mrs x11, fpsr
     stp x10, x11, [x20, #192]       /* ctx->exchange.host.saved[21..22] */
 
     /* Load Guest JNIEnv* into x0 and encoded/passthrough args into x1..x7, d0..d7. */
@@ -182,11 +197,13 @@ gw_arm64_fast_callin:
     mov sp, x9
     blr x16
 
+    mrs x13, fpsr
+    mrs x12, fpcr
+    mov x2, x0
+    mov x0, x19
     /* Restore Host x18 BEFORE moving sp back onto the Host stack. */
     ldr x18, [x20, #120]
     ldp x10, x11, [x20, #192]
-    mrs x12, fpcr
-    mrs x13, fpsr
     cmp x10, x12
     b.eq .Lfast_skip_fpcr
     msr fpcr, x10
@@ -199,8 +216,6 @@ gw_arm64_fast_callin:
 
     /* Preserve integer/pointer return (x0) and FP return (d0) across leave. */
     str d0, [sp, #96]
-    mov x2, x0
-    mov x0, x19
     add x1, sp, #160
     bl gw_fast_callin_leave
 

@@ -3,6 +3,7 @@
 #include "loader_backend.h"
 
 #define GW_JNI_VM_ADAPTER_V1 1u
+#define GW_JNI_GUEST_STUBS_V3 3u
 
 /* Optional VM-specific integration. Register before gw_host_runtime_start; the
  * table must remain alive until process exit. Public JNI needs no adapter. */
@@ -24,6 +25,32 @@ struct gw_jni_guest_stubs_v1 {
   const void *dispatch;
 };
 
+/* Optional ARM64 inline call-in ABI. A JavaThread owns one zeroed carrier.
+ * The first word is the v2 cache. The other two describe the innermost
+ * active inline call only, never a stack to reuse after leave. Only the
+ * carrier thread may access these words. They are not GC roots. */
+struct gw_jni_guest_carrier_v3 {
+  void *tls;
+  uintptr_t guest_sp;
+  void *domain;
+};
+
+/* With version=3, dispatch remains a v2 fallback. For a live untagged
+ * non-FP binding with no stack arguments the VM may spill the live
+ * arguments from x1..x7 into xregs[1..7] and
+ * pass a 16-byte-aligned 608-byte scratch frame to enter. On success its
+ * first three words are Guest JNIEnv*, aligned sp and domain. Call leave
+ * exactly once after restoring the Host stack, x18, FPCR and FPSR.
+ * A NULL result from enter means return zero without calling leave.
+ * The VM owns the native invocation's local reference scope. It must
+ * preserve it through nested callbacks and reclaim it on native return. */
+struct gw_jni_guest_stubs_v3 {
+  struct gw_jni_guest_stubs_v1 base;
+  void *(*enter)(void *binding, JNIEnv *, uint64_t *xregs, void *frame,
+                 struct gw_jni_guest_carrier_v3 *);
+  uint64_t (*leave)(void *binding, void *frame, uint64_t result);
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -32,6 +59,14 @@ extern "C" {
 int gw_jni_register_vm_adapter(const struct gw_jni_vm_adapter_v1 *);
 /* NULL on targets and configurations without the register fast path. */
 const struct gw_jni_guest_stubs_v1 *gw_jni_get_guest_stubs_v1(void);
+
+/* Same layout, version 2. In addition to x17, the compiled wrapper passes
+ * x15 = &cache, a zero-initialized void * owned by the current JavaThread.
+ * It follows the native carrier (never a virtual thread), is accessed only
+ * by that pthread, and must be discarded when the JavaThread detaches.
+ * The bridge itself remains mapped for the life of the VM. */
+const struct gw_jni_guest_stubs_v1 *gw_jni_get_guest_stubs_v2(void);
+const struct gw_jni_guest_stubs_v3 *gw_jni_get_guest_stubs_v3(void);
 #ifdef __cplusplus
 }
 #endif

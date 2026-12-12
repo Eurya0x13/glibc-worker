@@ -67,6 +67,12 @@ int gw_host_runtime_start(JNIEnv *env, const struct gw_host_runtime_config *);
  * selected VM. Calling on the lifecycle thread leaves its control lane live. */
 int gw_host_runtime_release_thread(void);
 
+/* Optional VM callback before detaching a native pthread. Pass its current
+ * JNIEnv while JNI is still valid. No context, the owner and Guest-origin
+ * attachments require no action. On failure keep the thread attached.
+ * EBUSY permits a retry after the active call or lifecycle operation. */
+int gw_host_runtime_detach_v1(JNIEnv *env);
+
 /* Signal-handler diagnostic on an active ARM64 borrowed carrier. After
  * interrupting Guest execution, returns the suspended Host register selected
  * for entry into its native action. Async-signal-safe and does not set errno.

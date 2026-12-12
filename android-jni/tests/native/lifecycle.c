@@ -16,16 +16,22 @@
 #include "dlopen_backend.h"
 
 static int mode, created, deleted, loader_busy;
+static void wait_for_peer(void);
+static int release_attempts;
 
 int gw_domain_context_start(struct host_context *ctx) {
-  (void)ctx;
-  abort();
+  assert(!mode && ctx->id > 0);
+  return JNI_OK;
 }
 
 int gw_domain_context_stop(struct host_context *ctx, int exiting) {
-  (void)ctx;
-  (void)exiting;
-  abort();
+  assert(!mode && ctx == gw_host_current && !exiting);
+  if (++release_attempts == 1) {
+    wait_for_peer(); /* Owner attempts shutdown while release is active. */
+    wait_for_peer();
+    return EBUSY;
+  }
+  return 0;
 }
 
 static JavaVM target_vm;
@@ -66,6 +72,10 @@ int __wrap_pthread_join(pthread_t t, void **p) {
 int __real_gw_loader_stop(struct gw_loader_error *);
 
 int __wrap_gw_loader_stop(struct gw_loader_error *error) {
+  if (loader_busy == 2) {
+    wait_for_peer(); /* Caller attempts release while shutdown is active. */
+    wait_for_peer();
+  }
   return loader_busy ? gw_dlopen_fail(error, GW_E_BUSY, "injected loader busy")
                      : __real_gw_loader_stop(error);
 }
@@ -201,6 +211,52 @@ struct registration_attempt {
 static void wait_for_peer(void) {
   int rc = pthread_barrier_wait(&start_barrier);
   assert(!rc || rc == PTHREAD_BARRIER_SERIAL_THREAD);
+}
+
+static void *release_application(void *unused) {
+  (void)unused;
+  JNIEnv other = &vm;
+  assert(!fh_release_application_context(&env));
+  struct host_context *c = fh_context(&env, NULL);
+  assert(c && c->id > 0);
+  assert(fh_release_application_context(&other) == EINVAL);
+  c->critical = 1;
+  assert(fh_release_application_context(&env) == EBUSY);
+  c->critical = 0;
+  c->depth = 1;
+  assert(fh_release_application_context(&env) == EBUSY);
+  c->depth = 0;
+  wait_for_peer();
+  wait_for_peer();
+  assert(fh_release_application_context(&env) == EBUSY);
+  assert(gw_host_current == c && !release_attempts);
+  wait_for_peer();
+  wait_for_peer();
+  assert(fh_release_application_context(&env) == EBUSY);
+  assert(gw_host_current == c && release_attempts == 1);
+  assert(!fh_release_application_context(&env));
+  assert(!gw_host_current && release_attempts == 2);
+  assert(!fh_release_application_context(&env));
+  return NULL;
+}
+
+static void race_detach(void) {
+  pthread_t t;
+  assert(!fh_release_application_context(&env));
+  assert(gw_host_current && !gw_host_current->id);
+  assert(!pthread_barrier_init(&start_barrier, NULL, 2));
+  assert(!pthread_create(&t, NULL, release_application, NULL));
+  wait_for_peer();
+  loader_busy = 2;
+  assert(full_host_shutdown() == JNI_ERR);
+  loader_busy = 0;
+  wait_for_peer();
+  wait_for_peer();
+  assert(full_host_shutdown() == JNI_ERR);
+  wait_for_peer();
+  assert(!pthread_join(t, NULL));
+  assert(!pthread_barrier_destroy(&start_barrier));
+  assert(full_host_state() == GW_HOST_READY && !deleted);
 }
 
 static void *race_registration(void *opaque) {
@@ -347,6 +403,9 @@ static void run_case(void) {
       assert(ready == JNI_OK && full_host_state() == GW_HOST_READY);
       assert(full_host_ready(&boot) == JNI_ERR);
       if (!mode) {
+        race_detach();
+        assert(atomic_load(&gw_host_bridge->ctx[1].state) == FB_FREE);
+        fb_context_reset(&gw_host_bridge->ctx[1]);
         atomic_store(&gw_host_bridge->ctx[1].state, FB_RUNNING);
         atomic_store(&gw_host_bridge->ctx[1].call[0].request, 1);
         assert(full_host_shutdown() == JNI_ERR);
@@ -421,6 +480,7 @@ int main(void) {
       "\"concurrent_adapter_registration\":true,\"concurrent_private_slot\":"
       "true,"
       "\"busy_shutdown_retry\":true,"
+      "\"concurrent_detach_excluded\":true,"
       "\"owner_thread\":true,\"terminal_shutdown\":true,"
       "\"startup_failure_retained\":true,\"unsafe_shutdown_retained\":true}");
 }

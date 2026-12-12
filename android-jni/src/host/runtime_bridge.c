@@ -283,7 +283,11 @@ int gw_host_runtime_start(JNIEnv *env, const struct gw_host_runtime_config *c) {
 }
 
 int gw_host_runtime_release_thread(void) {
-  return gw_domain_release_context();
+  return fh_release_application_context(NULL);
+}
+
+int gw_host_runtime_detach_v1(JNIEnv *env) {
+  return env ? fh_release_application_context(env) : EINVAL;
 }
 
 int gw_host_runtime_borrowed_signal_x18(uintptr_t *saved) {
