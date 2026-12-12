@@ -149,6 +149,15 @@ live direct buffers and checks the JNI error string. ARM64 enables the
 SDK's x18 guard for this image. Twenty simultaneous streams exercise carrier
 growth, compression, decompression and close, then retire their carriers.
 
+Pass `--sqlite PATH` with the original Xerial sqlite-jdbc 3.41.2.2 JAR for
+a functional run. The fixture temporarily sets `java.runtime.name` to
+`OpenJDK Runtime Environment` so the driver extracts its GNU Linux library.
+It restores the property after each run. Two independent class loaders
+exercise transactions, rollback after a duplicate key, UTF-8 text and
+blobs from one byte through 1 MiB. A Java SQL function reenters JNI and
+requests GC. Each loader deregisters its driver, then the test checks
+Guest handle retirement and image removal before loading again.
+
 For ARM64, pass `--snappy PATH` pointing to the pinned Snappy Java 1.1.10.12
 JAR. The APK enables `GW_HOST_BORROWED_X18` on the installed SDK and records
 ART's actual kernel entry before runtime startup and after shutdown. Tagged

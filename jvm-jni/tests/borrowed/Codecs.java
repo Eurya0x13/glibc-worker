@@ -56,15 +56,23 @@ final class Codecs {
       input[i] = (byte) ((i / 15) ^ i);
     }
 
-    // Snappy maps any runtime name containing Android to its 32-bit ARM
-    // resource. Select its Linux branch and leave extraction to the JAR.
+    // Snappy and SQLite use the runtime name to select Android resources.
+    // Exercise their GNU builds and leave extraction to the original JARs.
     boolean snappy = "snappy".equals(codec);
+    boolean sqlite = "sqlite".equals(codec);
+    URL[] urls = sqlite
+        ? new URL[] {jar.resolveSibling("methods.jar").toUri().toURL(), jar.toUri().toURL()}
+        : new URL[] {jar.toUri().toURL()};
     String runtime = System.getProperty("java.runtime.name");
-    if (snappy) {
+    if (snappy || sqlite) {
       System.setProperty("java.runtime.name", "OpenJDK Runtime Environment");
     }
-    try (URLClassLoader loader =
-             new URLClassLoader(new URL[] {jar.toUri().toURL()}, Codecs.class.getClassLoader())) {
+    try (URLClassLoader loader = new URLClassLoader(urls, Codecs.class.getClassLoader())) {
+      if (sqlite) {
+        loader.loadClass("probe.borrowed.SqliteProbe").getMethod("verify").invoke(null);
+        if (!Payload.mappedImage(image)) throw new AssertionError("Missing Guest SQLite");
+        return new WeakReference<>(loader);
+      }
       if (!Arrays.equals(input, roundTrip(loader, codec, input)) || !Payload.mappedImage(image)) {
         throw new AssertionError("Original JNI image did not round-trip " + codec);
       }
@@ -81,7 +89,7 @@ final class Codecs {
       }
       return new WeakReference<>(loader);
     } finally {
-      if (snappy) {
+      if (snappy || sqlite) {
         if (runtime == null) {
           System.clearProperty("java.runtime.name");
         } else {
@@ -578,7 +586,7 @@ final class Codecs {
   }
 
   static void run(Path files) throws Exception {
-    for (String codec : new String[] {"snappy", "lz4", "zstd"}) {
+    for (String codec : new String[] {"snappy", "lz4", "zstd", "sqlite"}) {
       Path jar = files.resolve(codec + ".jar");
       if (!Files.isRegularFile(jar)) {
         continue;

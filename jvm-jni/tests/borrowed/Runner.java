@@ -70,7 +70,8 @@ public final class Runner extends Instrumentation {
     int pid = Process.myPid();
     int tid = Process.myTid();
     String[] assets = context.getAssets().list("");
-    if (shellForeground || Arrays.asList(assets).contains("snappy.jar")
+    if (shellForeground || Arrays.asList(assets).contains("sqlite.jar")
+        || Arrays.asList(assets).contains("snappy.jar")
         || Arrays.asList(assets).contains("zstd.jar") || Arrays.asList(assets).contains("boundary-cost")) {
       if (!shellForeground) {
         context.startActivity(
@@ -86,9 +87,13 @@ public final class Runner extends Instrumentation {
     for (String asset : new String[] {"launcher.jar", "methods.jar", "helpers.jar", "images.tsv"}) {
       RuntimeFiles.extract(context, asset);
     }
-    for (String asset : assets) {
-      if ("snappy.jar".equals(asset) || "lz4.jar".equals(asset) || "zstd.jar".equals(asset)) {
+    for (String asset : new String[] {"snappy.jar", "lz4.jar", "zstd.jar", "sqlite.jar"}) {
+      if (Arrays.asList(assets).contains(asset)) {
         RuntimeFiles.extract(context, asset);
+      } else {
+        // Reinstalling the test APK retains files from the previous selection.
+        File stale = new File(files, asset);
+        if (stale.exists() && !stale.delete()) throw new IllegalStateException("Stale " + asset);
       }
     }
 

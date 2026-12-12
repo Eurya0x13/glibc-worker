@@ -74,7 +74,7 @@ def bamboo_profile(path, abi):
     return profile
 
 
-def compile_java(java, tools, android, workspace, helpers, boundary_cost):
+def compile_java(java, tools, android, workspace, helpers, boundary_cost, sqlite):
     launcher = workspace / "launcher"
     methods = workspace / "methods"
     art = workspace / "art"
@@ -83,6 +83,8 @@ def compile_java(java, tools, android, workspace, helpers, boundary_cost):
         directory.mkdir()
 
     probe_classes = []
+    if sqlite:
+        probe_classes.append(HERE / "SqliteProbe.java")
     if boundary_cost == "handles":
         run(sys.executable, HERE.parent / "scripts/gen-fixture.py", "--output", workspace)
         run(sys.executable, HERE / "gen-stack-args.py", workspace)
@@ -106,7 +108,7 @@ def compile_java(java, tools, android, workspace, helpers, boundary_cost):
         "--release",
         "8",
         "-cp",
-        launcher,
+        os.pathsep.join((str(launcher), str(sqlite))) if sqlite else launcher,
         "-d",
         methods,
         HERE / "NativeMethods.java",
@@ -280,6 +282,11 @@ def stage_native(args, workspace, lib, target, profile, ndk):
                 "Expected matching DEBUG-instrumented Zstd JNI ELF"
             )
         (lib / "libtrial_zstd.so").write_bytes(image)
+    if args.sqlite:
+        arch = "aarch64" if args.abi == "arm64-v8a" else "x86_64"
+        with zipfile.ZipFile(args.sqlite) as jar:
+            image = jar.read(f"org/sqlite/native/Linux/{arch}/libsqlitejdbc.so")
+        (lib / "libtrial_sqlite.so").write_bytes(image)
     images.extend(sorted(lib.glob("libtrial_*.so")))
 
     (workspace / "images.tsv").write_text(
@@ -351,7 +358,7 @@ def stage_native(args, workspace, lib, target, profile, ndk):
         ),
         *(
             ["-DGW_TEST_BORROWED_X18"]
-            if (snappy or zstd or args.boundary_cost)
+            if (snappy or zstd or args.sqlite or args.boundary_cost)
             and args.abi == "arm64-v8a"
             else []
         ),
@@ -389,6 +396,7 @@ def main():
     parser.add_argument(
         "--snappy", type=Path, help="pinned original Snappy JAR"
     )
+    parser.add_argument("--sqlite", type=Path, help="pinned original Xerial sqlite-jdbc JAR")
     parser.add_argument("--zstd", type=Path, help="pinned original Zstd JAR")
     parser.add_argument(
         "--zstd-debug-elf",
@@ -409,6 +417,13 @@ def main():
                         help="probe live JNI table replacement using the matched JDK jvmti.h")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.sqlite:
+        if args.boundary_cost:
+            parser.error("--sqlite requires the functional run")
+        if hashlib.sha256(args.sqlite.read_bytes()).hexdigest() != (
+            "0cdab410947e04b6743df99cf1543267ddd107357d6f76948d145be590fd497d"
+        ):
+            parser.error("--sqlite requires the original sqlite-jdbc 3.41.2.2 JAR")
     if args.jvmti_header and args.boundary_cost != "handles":
         parser.error("--jvmti-header needs --boundary-cost handles")
     if args.boundary_cost == "zstd" and not args.zstd:
@@ -464,7 +479,7 @@ def main():
             adapter = "dev/glibc/worker/JvmAdapter.class" in jar.namelist()
         if adapter == bool(profile.get("guest_runtime")):
             parser.error("Select android-jni SDK for guest_runtime=1, jvm-jni SDK otherwise")
-        compile_java(java, tools, android, work, helpers, args.boundary_cost)
+        compile_java(java, tools, android, work, helpers, args.boundary_cost, args.sqlite)
         stage_native(args, work, lib, target, profile, ndk)
         assets = {
             name: work / name
@@ -482,6 +497,8 @@ def main():
                 (name, args.codecs / name)
                 for name in ("snappy.jar", "lz4.jar", "zstd.jar")
             )
+        if args.sqlite:
+            assets["sqlite.jar"] = args.sqlite
         if args.snappy:
             assets["snappy.jar"] = args.snappy
         if args.zstd:
