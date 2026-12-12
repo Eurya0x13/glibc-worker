@@ -275,6 +275,18 @@ static inline JNIEnv host_jni(struct host_context *c) {
   return *c->env;
 }
 
+static jvalue invoke_vm(struct host_context *c, int api, const jvalue *args) {
+  JNIEnv *env = c->env;
+  jvalue result = {0};
+  switch (api) {
+#include "generated/host-invocations.inc"
+    default:
+      c->marshal_error = FB_FAILURE_ARGUMENT;
+      break;
+  }
+  return result;
+}
+
 static void dispatch(struct jni_callback *call) {
   struct host_context *c = call->context;
   struct fb_rpc *r = call->request;
@@ -341,6 +353,43 @@ static void co_generic_rpc(void *opaque, struct fb_rpc *frame) {
   fh_service_direct((struct host_context *)opaque, frame);
 }
 
+/* Match gw_host_direct_callback without allocating or copying a transport
+   frame. The current Guest module may differ from that of the outer call. */
+struct direct_callback_state {
+  struct callback_state parent;
+  int host_errno;
+};
+
+static inline struct direct_callback_state begin_direct_callback(
+    struct host_context *c, uint64_t module) {
+  struct direct_callback_state saved = {
+      {c->module, c->marshal_error, c->emergency}, errno};
+  c->module = module;
+  c->marshal_error = 0;
+  return saved;
+}
+
+static inline int end_direct_callback(struct host_context *c,
+                                      struct direct_callback_state saved) {
+  int failed = c->marshal_error;
+  c->marshal_error = saved.parent.marshal_error;
+  c->emergency = saved.parent.emergency;
+  if (__builtin_expect(failed, 0)) {
+    direct_failure(c);
+  }
+  c->module = saved.parent.module;
+  errno = saved.host_errno;
+  return failed;
+}
+
+static jvalue co_invoke(void *opaque, uint64_t module, int api,
+                        const jvalue *args) {
+  struct host_context *c = opaque;
+  struct direct_callback_state saved = begin_direct_callback(c, module);
+  jvalue result = invoke_vm(c, api, args);
+  return end_direct_callback(c, saved) ? (jvalue){0} : result;
+}
+
 static jint co_GetVersion(void *opaque) {
   (void)opaque;
   return gw_host_jni_version;
@@ -402,12 +451,7 @@ static __attribute__((noinline)) jint call_int_decoded(struct host_context *c,
 static jint co_CallIntMethodA(void *opaque, jobject obj, jmethodID method,
                               const jvalue *args, uint64_t module) {
   struct host_context *c = opaque;
-  /* Match the generic direct handoff across nested Java -> Guest calls.
-     The Guest stack stays live until this synchronous callback returns. */
-  int saved_errno = errno;
-  struct callback_state saved = {c->module, c->marshal_error, c->emergency};
-  c->module = module;
-  c->marshal_error = 0;
+  struct direct_callback_state saved = begin_direct_callback(c, module);
   jmethodID mid = gw_vm_handles ? method :
       fh_cached_primitive_method(c, (jobject)method, args);
   jobject receiver;
@@ -417,16 +461,7 @@ static jint co_CallIntMethodA(void *opaque, jobject obj, jmethodID method,
   } else {
     result = call_int_decoded(c, obj, method, args);
   }
-  int failed = c->marshal_error;
-  c->marshal_error = saved.marshal_error;
-  c->emergency = saved.emergency;
-  if (__builtin_expect(failed, 0)) {
-    direct_failure(c);
-    result = 0;
-  }
-  c->module = saved.module;
-  errno = saved_errno;
-  return result;
+  return end_direct_callback(c, saved) ? 0 : result;
 }
 
 static inline int co_field_id_try_fast(struct host_context *c, jfieldID fid,
@@ -883,6 +918,7 @@ const struct gw_host_callout_table gw_host_callout_table = {
     .PopLocalFrame = co_PopLocalFrame,
     .GetObjectClass = co_GetObjectClass,
     .CallIntMethodA = co_CallIntMethodA,
+    .invoke = co_invoke,
 };
 #endif
 

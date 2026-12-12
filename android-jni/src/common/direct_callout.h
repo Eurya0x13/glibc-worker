@@ -58,6 +58,7 @@ struct gw_host_callout_table {
   jclass (*GetObjectClass)(void *c, jobject obj);
   jint (*CallIntMethodA)(void *c, jobject obj, jmethodID method,
                          const jvalue *args, uint64_t module);
+  jvalue (*invoke)(void *c, uint64_t module, int api, const jvalue *args);
 };
 
 _Static_assert(offsetof(struct domain, sp) == 0 &&
@@ -81,6 +82,8 @@ uintptr_t gw_host_callout(struct jni_domain_context *ctx, uintptr_t a1,
 typedef uintptr_t (*gw_callout_fn)(struct jni_domain_context *ctx, uintptr_t a1,
                                    uintptr_t a2, uintptr_t a3, uintptr_t a4,
                                    const void *host_fn);
+typedef jvalue (*gw_invoke_fn)(struct jni_domain_context *, uint64_t, int,
+                               const jvalue *, uintptr_t, const void *);
 typedef jfloat (*gw_callout_f_fn)(struct jni_domain_context *ctx, uintptr_t a1,
                                   uintptr_t a2, uintptr_t a3, uintptr_t a4,
                                   const void *host_fn);

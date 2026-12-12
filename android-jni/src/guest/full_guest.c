@@ -141,6 +141,26 @@ static int metrics_connect(void) {
   return 0;
 }
 #endif
+/* A synchronous callback keeps the Guest argument array (or va_copy) live
+   until the VM returns. Paired GNU threads, token mode and instrumentation
+   still use the ordinary transport. */
+static inline jvalue fg_invoke(JNIEnv *env, int api, const jvalue *args,
+                               unsigned count) {
+#if GW_DIRECT_HANDOFF && defined(__aarch64__) && !FB_TRACK_JNI_HITS
+  if (env && *env == &fg_table.base) {
+    const struct gw_guest_env_box *ge = (const struct gw_guest_env_box *)env;
+    const struct gw_host_callout_table *co = ge->callout;
+    if (co && ge->depth >= 0 && ge->owner_tp == gw_guest_tp() &&
+        ge->dctx->vm_callout) {
+      struct jni_domain_context *ctx = ge->dctx;
+      return ((gw_invoke_fn)co->callout)(ctx, *ctx->guest_module, api, args,
+                                         0, co->invoke);
+    }
+  }
+#endif
+  return fg_rpc(env, api, args, count);
+}
+
 #include "generated/guest-jni.inc"
 
 static int version_ok(jint v) {
