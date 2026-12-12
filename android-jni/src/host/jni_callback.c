@@ -372,6 +372,52 @@ static inline jobject co_ref(struct host_context *c, jobject ref) {
   return fh_ref(c, ref);
 }
 
+static __attribute__((noinline)) jint call_int_decoded(struct host_context *c,
+                                                       jobject obj,
+                                                       jmethodID method,
+                                                       const jvalue *args) {
+  jvalue values[FB_ARGS];
+  jmethodID mid =
+      fh_decode_method(c, (jobject)method, (jobject)args, 'A', values);
+  if (!mid) {
+    return 0;
+  }
+  jobject receiver = co_ref(c, obj);
+  if (c->marshal_error) {
+    return 0;
+  }
+  return (*c->env)->CallIntMethodA(c->env, receiver, mid, values);
+}
+
+static jint co_CallIntMethodA(void *opaque, jobject obj, jmethodID method,
+                              const jvalue *args, uint64_t module) {
+  struct host_context *c = opaque;
+  /* Match the generic direct handoff across nested Java -> Guest calls.
+     The Guest stack stays live until this synchronous callback returns. */
+  int saved_errno = errno;
+  struct callback_state saved = {c->module, c->marshal_error, c->emergency};
+  c->module = module;
+  c->marshal_error = 0;
+  jmethodID mid = fh_cached_primitive_method(c, (jobject)method, args);
+  jobject receiver;
+  jint result;
+  if (__builtin_expect(mid && co_ref_try_fast(c, obj, &receiver), 1)) {
+    result = (*c->env)->CallIntMethodA(c->env, receiver, mid, args);
+  } else {
+    result = call_int_decoded(c, obj, method, args);
+  }
+  int failed = c->marshal_error;
+  c->marshal_error = saved.marshal_error;
+  c->emergency = saved.emergency;
+  if (__builtin_expect(failed, 0)) {
+    direct_failure(c);
+    result = 0;
+  }
+  c->module = saved.module;
+  errno = saved_errno;
+  return result;
+}
+
 static inline int co_field_id_try_fast(struct host_context *c, jfieldID fid,
                                        jfieldID *out) {
   jobject tok = (jobject)fid;
@@ -823,6 +869,7 @@ const struct gw_host_callout_table gw_host_callout_table = {
     .PushLocalFrame = co_PushLocalFrame,
     .PopLocalFrame = co_PopLocalFrame,
     .GetObjectClass = co_GetObjectClass,
+    .CallIntMethodA = co_CallIntMethodA,
 };
 #endif
 

@@ -14,6 +14,9 @@
 #include "full_bridge.h"
 #include "guest_internal.h"
 #include "jni_capabilities.h"
+#if GW_DIRECT_HANDOFF
+#include "domain_transport.h"
+#endif
 
 struct full_bridge *G;
 __thread int gid = -1;

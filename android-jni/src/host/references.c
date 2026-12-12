@@ -463,6 +463,40 @@ jobject fh_ref(struct host_context *c, jobject token) {
   return value;
 }
 
+static void cache_method(struct method_cache_entry *entry, jobject token,
+                         jmethodID mid,
+                         const struct method_parameters *params) {
+  int count = params ? params->count : -1;
+  entry->token = token;
+  entry->value = mid;
+  entry->primitive_only = 0;
+  if (count < 0 || count > GW_METHOD_CACHE_MAX_ARGS) {
+    entry->count = -2; /* Valid methodID, parameter list too wide/invalid. */
+    return;
+  }
+  entry->count = count;
+  if (count) {
+    memcpy(entry->types, params->types, (size_t)count);
+  }
+  entry->primitive_only = !memchr(entry->types, 'L', (size_t)count);
+}
+
+/* Only primitive arguments may be passed to the VM without translating
+   Guest reference tokens. A miss goes through the ordinary decoder. */
+jmethodID fh_cached_primitive_method(struct host_context *c, jobject token,
+                                     const jvalue *args) {
+  uint64_t epoch = atomic_load_explicit(&method_epoch, memory_order_acquire);
+  if (epoch == UINT64_MAX || epoch != c->method_cache_epoch) {
+    return NULL;
+  }
+  const struct method_cache_entry *entry =
+      &c->method_cache[token_cache_index(token, GW_METHOD_CACHE_SLOTS)];
+  return entry->token == token && entry->primitive_only &&
+                 (args || !entry->count)
+             ? entry->value
+             : NULL;
+}
+
 /* Token -> interned method/field pointer, requiring the exact kind; a
    mismatched or stale token yields NULL plus an error count. */
 void *fh_id(struct host_context *c, jobject t, int kind) {
@@ -509,18 +543,7 @@ void *fh_id(struct host_context *c, jobject t, int kind) {
   } else if (method_entry && v &&
              c->method_cache_epoch ==
                  atomic_load_explicit(&method_epoch, memory_order_relaxed)) {
-    int count = h->parameters ? h->parameters->count : -1;
-    method_entry->token = t;
-    method_entry->value = (jmethodID)v;
-    if (count >= 0 && count <= GW_METHOD_CACHE_MAX_ARGS) {
-      method_entry->count = count;
-      if (count > 0) {
-        memcpy(method_entry->types, h->parameters->types, (size_t)count);
-      }
-    } else {
-      method_entry->count =
-          -2; /* Valid methodID, parameter list too wide/invalid. */
-    }
+    cache_method(method_entry, t, (jmethodID)v, h->parameters);
   }
   pthread_mutex_unlock(&handles_lock);
 
@@ -676,12 +699,7 @@ static jmethodID decode_method_impl(struct host_context *c, jobject id,
       if (method_entry && n >= 0 && n <= GW_METHOD_CACHE_MAX_ARGS &&
           c->method_cache_epoch ==
               atomic_load_explicit(&method_epoch, memory_order_relaxed)) {
-        method_entry->token = id;
-        method_entry->value = mid;
-        method_entry->count = n;
-        if (n > 0) {
-          memcpy(method_entry->types, types, (size_t)n);
-        }
+        cache_method(method_entry, id, mid, h->parameters);
       }
     }
     pthread_mutex_unlock(&handles_lock);

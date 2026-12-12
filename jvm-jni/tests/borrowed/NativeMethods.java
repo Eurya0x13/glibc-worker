@@ -97,15 +97,18 @@ public final class NativeMethods {
       throw new AssertionError("Entry reference token was reused");
     }
 
-    try {
-      reenterWithReference(-1);
-      throw new AssertionError("JNI swallowed the callback exception");
-    } catch (IllegalArgumentException expected) {
-      if (!"Exception from reentrant JNI callback".equals(expected.getMessage())) {
-        throw expected;
+    // Repeat after the first CallIntMethodA has populated the method cache.
+    for (int pass = 0; pass < 2; pass++) {
+      try {
+        reenterWithReference(-1);
+        throw new AssertionError("JNI swallowed the callback exception");
+      } catch (IllegalArgumentException expected) {
+        if (!"Exception from reentrant JNI callback".equals(expected.getMessage())) {
+          throw expected;
+        }
       }
+      expectStaleReference();
     }
-    expectStaleReference();
 
     if (reenterWithReference(6) != 7 || !retainThroughLocalFrame()) {
       throw new AssertionError("An outer entry reference did not survive nested JNI");

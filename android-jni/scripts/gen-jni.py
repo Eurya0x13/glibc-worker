@@ -103,6 +103,7 @@ callout_apis = {
     "PushLocalFrame",
     "PopLocalFrame",
     "GetObjectClass",
+    "CallIntMethodA",
 }
 
 
@@ -175,6 +176,9 @@ for i, (ret, name, ts) in enumerate(api):
                 fp_arg = (t, f"a{k + 1}")
             else:
                 int_args.append(f"(uintptr_t)a{k + 1}")
+        if name == "CallIntMethodA":
+            # The carrier already holds the address of this thread's gmodule.
+            int_args.append("*dctx->guest_module")
         while len(int_args) < 4:
             int_args.append("0")
         call_args = ", ".join(["co", "dctx", *int_args, f"co->{name}"])

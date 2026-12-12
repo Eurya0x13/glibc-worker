@@ -468,6 +468,9 @@ static void references(void) {
   contexts[0].marshal_error = 0;
   assert(fh_decode(&contexts[0], method, (jobject)args, 'A', decoded));
   assert(decoded[0].i == 37);
+  assert(fh_cached_primitive_method(&contexts[0], method, args) ==
+         (jmethodID)(uintptr_t)17);
+  assert(!fh_cached_primitive_method(&contexts[0], method, NULL));
   assert(same_calls == comparisons);
   assert(method && fh_add_id(&contexts[1], (void *)(uintptr_t)17, H_METHOD,
                              "(I)I", (jclass)&alias) == method);
@@ -495,6 +498,7 @@ static void references(void) {
   comparisons = same_calls;
   sweep_ids(&env, 0);
   assert(same_calls == comparisons + 3);
+  assert(!fh_cached_primitive_method(&contexts[0], method, args));
   assert(weak_count == 1 && !fh_id(&contexts[0], method, H_METHOD));
   assert(!fh_id(&contexts[0], field, H_FIELD));
   assert(!fh_id(&contexts[1], field, H_FIELD));
@@ -547,9 +551,14 @@ static void method_parameters(void) {
     args[i].i = i + 1;
   }
   assert(id && fh_decode(&c, id, (jobject)args, 'A', decoded));
+  assert(!fh_cached_primitive_method(&c, id, args));
   for (int i = 0; i < FB_ARGS; i++) {
     assert(decoded[i].i == args[i].i);
   }
+
+  id = fh_add_id(&c, (void *)(uintptr_t)49, H_METHOD, "()I", (jclass)&clazz);
+  assert(id && fh_id(&c, id, H_METHOD));
+  assert(fh_cached_primitive_method(&c, id, NULL) == (jmethodID)(uintptr_t)49);
 
   /* The VM identity may still be needed for reflection even if the
      descriptor is unavailable or cannot be used to marshal a call. */
@@ -559,6 +568,7 @@ static void method_parameters(void) {
     void *value = (void *)(uintptr_t)(51 + i);
     id = fh_add_id(&c, value, H_METHOD, invalid[i], (jclass)&clazz);
     assert(id && fh_id(&c, id, H_METHOD) == value);
+    assert(!fh_cached_primitive_method(&c, id, args));
     assert(!fh_decode(&c, id, (jobject)args, 'A', decoded));
     assert(c.marshal_error == FB_FAILURE_ARGUMENT);
     c.marshal_error = pending_exception = 0;
@@ -597,6 +607,7 @@ static void decode_references(void) {
                                       (jobject)NULL, global, weak, local)
                      : fh_decode(&owner, method, (jobject)args, 'A', out);
     assert(ok && out[0].l == value && out[1].i == 19 && !out[2].l);
+    assert(!fh_cached_primitive_method(&owner, method, args));
     assert(out[3].l == value && out[4].l == value && out[5].l == value);
   }
 

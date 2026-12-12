@@ -56,6 +56,8 @@ struct gw_host_callout_table {
   jint (*PushLocalFrame)(void *c, jint capacity);
   jobject (*PopLocalFrame)(void *c, jobject result);
   jclass (*GetObjectClass)(void *c, jobject obj);
+  jint (*CallIntMethodA)(void *c, jobject obj, jmethodID method,
+                         const jvalue *args, uint64_t module);
 };
 
 _Static_assert(offsetof(struct domain, sp) == 0 &&

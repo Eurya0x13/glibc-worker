@@ -46,6 +46,7 @@ struct method_cache_entry {
   jmethodID value;
   int count;
   char types[GW_METHOD_CACHE_MAX_ARGS];
+  int primitive_only;
 };
 
 struct host_context {
@@ -126,6 +127,8 @@ jclass fh_declaring_class(struct host_context *, jobject);
 jobject fh_add_reflected_method(struct host_context *, jmethodID, jobject,
                                 jclass);
 int fh_decode(struct host_context *, jobject, jobject, char, jvalue *);
+jmethodID fh_cached_primitive_method(struct host_context *, jobject,
+                                     const jvalue *);
 jmethodID fh_decode_method(struct host_context *, jobject, jobject, char,
                            jvalue *);
 void fh_service(struct host_context *, struct fb_rpc *);
