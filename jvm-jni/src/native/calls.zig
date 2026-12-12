@@ -36,6 +36,7 @@ fn raiseFailure(env: *jni.Env, diagnostic: *const loader.Diagnostic) void {
 }
 
 fn forget(env: *jni.Env, handle: u64) void {
+    if (runtime.forget == null) return;
     const args = [_]jni.Value{.{ .long = handleAsLong(handle) }};
     jni.gw_jvm_static_void(env, runtime.helper.?, runtime.forget.?, &args);
 }
@@ -53,7 +54,7 @@ fn rollback(env: *jni.Env, handle: u64) void {
 
 fn publish(env: *jni.Env, impl: jni.Reference, library: loader.Library) bool {
     if (jni.hasException(env)) return false;
-    {
+    if (runtime.remember != null) {
         const from = jni.gw_jvm_object_field(env, impl, runtime.from.?);
         defer if (from) |local| jni.gw_jvm_drop_local(env, local);
         if (jni.hasException(env)) return false;
@@ -135,7 +136,7 @@ fn resolve(env: *jni.Env, handle: u64, name: jni.Reference, descriptor: *jni.Obj
     return runtime.backend.?.find(env, handle, symbol, signature, entry, diagnostic);
 }
 
-fn findGuest(env: *jni.Env, handle: u64, name: jni.Reference) i64 {
+pub fn findGuest(env: *jni.Env, handle: u64, name: jni.Reference, vm_descriptor: jni.Reference) i64 {
     var diagnostic: loader.Diagnostic = .{};
     if (runtime.backend.?.module_state(handle) != .live) {
         diagnostic.set(.handle, "Guest library is stale or closing");
@@ -144,12 +145,18 @@ fn findGuest(env: *jni.Env, handle: u64, name: jni.Reference) i64 {
     }
 
     const args = [_]jni.Value{ .{ .reference = name }, .{ .long = handleAsLong(handle) } };
-    const descriptor = jni.gw_jvm_static_object(env, runtime.helper.?, runtime.signature.?, &args);
-    defer if (descriptor) |local| jni.gw_jvm_drop_local(env, local);
-    if (jni.hasException(env)) return 0;
+    // BambooJDK supplies a borrowed local reference from the current Method.
+    // Only the legacy adapter owns a descriptor returned by reflection.
+    const reflected = if (vm_descriptor == null)
+        jni.gw_jvm_static_object(env, runtime.helper.?, runtime.signature.?, &args)
+    else
+        null;
+    defer if (reflected) |local| jni.gw_jvm_drop_local(env, local);
+    if (vm_descriptor == null and jni.hasException(env)) return 0;
+    const descriptor = vm_descriptor orelse reflected orelse return 0;
 
     var entry: ?*anyopaque = null;
-    return switch (resolve(env, handle, name, descriptor orelse return 0, &entry, &diagnostic)) {
+    return switch (resolve(env, handle, name, descriptor, &entry, &diagnostic)) {
         .ok => @bitCast(@as(u64, @intFromPtr(entry))),
         .failed => failure: {
             raiseFailure(env, &diagnostic);
@@ -163,5 +170,5 @@ pub fn find(env: *jni.Env, handle: u64, name: jni.Reference) Lookup {
     // The backend also recognizes stale Guest tags. Never pass those ids
     // into the original HotSpot lookup as if they were dlopen handles.
     if (runtime.backend.?.owns_handle(handle) == 0) return .platform;
-    return .{ .guest = findGuest(env, handle, name) };
+    return .{ .guest = findGuest(env, handle, name, null) };
 }

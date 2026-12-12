@@ -1,4 +1,4 @@
-# HotSpot 私有装载适配器
+# HotSpot 装载适配器
 
 [English](../en/ADAPTER.md) | [简体中文](../zh/ADAPTER.md)
 
@@ -48,11 +48,11 @@ v1 profile 的 ABI/大小明确拒绝，不自动补齐新增散列。调用者�
 
 加载 `libgw_jvm_jni.so` 的构造函数只注册适配器；需要时也可显式调用 `gw_jvm_jni_register`。注册必须在公共 bridge 初始化前完成。宿主通过配置请求 `GW_HOST_VM_ADAPTER` 后才执行 install，shutdown 时执行 restore。
 
-install 分为辅助类解析、libjava 散列校验、已驻留映像/目标 VM 归属及其 libjvm 散列确认、字段解析、三个原方法完整解析及注册。只接受已经驻留的 libjava，不为探测而加载另一套 libjava/JVM；枚举入口和目标 JavaVM 的 GetEnv 必须属于同一 VM 映像，枚举出的实例必须与当前 JNIEnv 的目标相同。三个原方法导出必须来自所校验的 libjava 文件，不能从依赖库借同名符号。全部验证完成前不修改 VM。RegisterNatives 失败时尝试恢复全部原函数；若回滚仍失败，保留句柄和全局引用，阻止重配 profile，宿主必须丢弃进程。真实 JRE8/11/17/21/25 的独立测试进程已覆盖注册部分失败和恢复再次失败。
+旧版适配器的 install 分为辅助类解析、libjava 散列校验、已驻留映像/目标 VM 归属及其 libjvm 散列确认、字段解析、三个原方法完整解析及注册。只接受已经驻留的 libjava，不为探测而加载另一套 libjava/JVM；枚举入口和目标 JavaVM 的 GetEnv 必须属于同一 VM 映像，枚举出的实例必须与当前 JNIEnv 的目标相同。三个原方法导出必须来自所校验的 libjava 文件，不能从依赖库借同名符号。全部验证完成前不修改 VM。RegisterNatives 失败时尝试恢复全部原函数；若回滚仍失败，保留句柄和全局引用，阻止重配 profile，宿主必须丢弃进程。真实 JRE8/11/17/21/25 的独立测试进程已覆盖注册部分失败和恢复再次失败。
 
 设置 profile、install 和 restore 均须在没有并发装卸载及调用的状态下进行。互斥锁保护配置事务，不替调用方暂停 VM 的其他线程。restore 前关闭所有 Guest 模块并停止调用，恢复后才可释放桥；公共 Host shutdown 已遵循这个顺序。
 
-Zig 持有已安装钩子依赖的驻留映像和 JNI 全局引用。恢复会尝试写回每个原始入口，
+Zig 持有已安装钩子依赖的驻留映像和 JNI 全局引用。旧版适配器恢复时会尝试写回每个原始入口，
 并保留第一个待处理异常。显式恢复未完成时，适配器继续持有映像和引用，
 供 Host 重试恢复。
 
@@ -60,11 +60,32 @@ GNU 分支整体委托给后端处理 JNI_OnLoad/OnUnload；原 VM 路径不得�
 
 带 throwExceptionIfFail 的接口只把该标志用于装载失败策略；JNI_OnLoad 拒绝、版本错误和已有 Java 异常仍保留失败语义。builtin 及旧接口中的非 JNI 装载继续调用原函数。
 
-## 方法签名与后续源码接入
+## BambooJDK 21 与方法签名
 
-JNI 跳板必须知道完整方法描述符。当前私有适配器包含反射签名解析，多个重载共享短 JNI 导出等情况仍有限制。源码集成应在 VM 持有真实 method metadata 的位置把描述符显式传入后端 `find`，不能只替换 dlopen/dlsym 并猜函数原型。
+校验两个驻留映像和目标 VM 后，适配器在该 libjava 中查找
+`BambooJDK_ExchangeGuestLoaderV1`。带补丁的接口族 6 运行时通过一张只读表
+处理装载、句柄归属、查找和卸载。已有其他所有者时安装失败，仅允许原所有者
+移除表。此路径跳过对私有方法的 RegisterNatives 替换和签名反射。
+宿主仍需在安装及移除时暂停并发装卸载和调用。
 
-19+ 查找入口只传 handle，不再传库对象。辅助类在装载提交时将 handle 关联到调用方 Class 的弱引用，按其 ClassLoader 解析签名；卸载和失败回滚时删除关联。不能使用强引用，否则会阻止 ClassLoader 回收和自动卸载。测试通过两个完整的回收、卸载、再次加载周期验证此约束。
+HotSpot 在每次 ClassLoader.findNative 调用期间保存当前 Method 和 JNI 名称，
+嵌套查找返回后恢复外层上下文。对 Guest 句柄，libjava 将真实方法描述符传入
+查找后端，缺少对应上下文时返回未找到。多个重载共用短 JNI 符号时仍需兼容的
+C 调用约定。
+
+在 Android ARM64 上，适配器还会在已校验的 libjvm 中查找
+`JVM_BambooExchangeGuestStubsV1`。启用直接切换时，HotSpot 在生成 JNI
+包装代码时识别仅用寄存器传参的快捷跳板，通过 x17 把绑定槽地址传给桥。
+桥读取当前绑定，沿用原有的整数或浮点入口。解释器、平台 JNI 和其他签名
+沿用原路径。
+
+包装入口已有所有者时，安装会回滚装载表。恢复时先移除跳板表，再移除装载表。
+已编译的包装代码仍引用绑定槽和分发代码，桥接库须常驻至 VM 退出。VM 计数器
+记录包装代码的生成次数，包括重新生成，同一个入口多次调用不会重复计数。
+
+缺少此导出的运行时保留旧版适配器。19+ 的旧路径将 handle 关联到调用方 Class 的
+弱引用，按其 ClassLoader 反射解析签名，卸载和回滚时删除关联。多个重载共享
+短 JNI 符号时反射可能无法消除歧义。
 
 OpenJDK 8–25 的装载接口可分为若干版本族，且维护分支存在参数回移植，见 [JRE 兼容性契约](JRE_COMPATIBILITY.md)。不能把固定旧制品的钩子直接套到其他 JRE。该项目没有宣称已实现通用 JRE 源码补丁或 ART 私有接口。
 

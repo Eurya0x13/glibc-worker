@@ -113,7 +113,18 @@ gw_arm64_fast_callin_int:
     ret
     .cfi_endproc
 
+/* A compiled BambooJDK wrapper already knows the slot address. Like the
+ * indexed path, read its live tagged value on every call. No additional
+ * frame: return directly to the wrapper's native_return and OopMap. */
 .balign 16
+.global gw_arm64_guest_slot_dispatch
+.hidden gw_arm64_guest_slot_dispatch
+.type gw_arm64_guest_slot_dispatch, %function
+gw_arm64_guest_slot_dispatch:
+    hint #34
+    ldr x17, [x17]
+    tbz x17, #0, gw_arm64_fast_callin_int
+.size gw_arm64_guest_slot_dispatch, .-gw_arm64_guest_slot_dispatch
 .Lfast_fp_entry:
     bic x17, x17, #1
 gw_arm64_fast_callin:

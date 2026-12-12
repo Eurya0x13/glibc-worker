@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "host_internal.h"
+#include "jni_vm_adapter.h"
 #include "jni_signature.h"
 #include "typed_native.h"
 #include "binding_table.h"
@@ -326,9 +327,19 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
 enum { GW_ARM64_FAST_SLOTS = 2048, GW_ARM64_FAST_STUB_STRIDE = 16 };
 
 extern const char gw_arm64_fast_stubs[];
+extern const char gw_arm64_guest_slot_dispatch[];
 __attribute__((visibility(
     "hidden"))) struct binding *gw_arm64_fast_bindings[GW_ARM64_FAST_SLOTS];
 static _Atomic uint64_t fast_slot_bits[GW_ARM64_FAST_SLOTS / 64];
+
+_Static_assert(sizeof(struct gw_jni_guest_stubs_v1) == 32 &&
+                   GW_ARM64_FAST_SLOTS == 2048 &&
+                   GW_ARM64_FAST_STUB_STRIDE == 16 &&
+                   sizeof(gw_arm64_fast_bindings[0]) == 8,
+               "Guest wrapper ABI v1");
+static const struct gw_jni_guest_stubs_v1 guest_stubs = {
+    1, sizeof guest_stubs, gw_arm64_fast_stubs, gw_arm64_fast_bindings,
+    gw_arm64_guest_slot_dispatch};
 
 static int alloc_fast_slot(struct binding *b, int has_fp) {
   for (int w = 0; w < GW_ARM64_FAST_SLOTS / 64; w++) {
@@ -671,6 +682,15 @@ __attribute__((visibility("hidden"))) uint64_t gw_fast_callin_leave(
   return out;
 }
 #endif
+
+const struct gw_jni_guest_stubs_v1 *gw_jni_get_guest_stubs_v1(void) {
+#if defined(__ANDROID__) && defined(__aarch64__) && GW_DIRECT_HANDOFF && \
+    GW_ENTRY_LOCAL_REFERENCES
+  return &guest_stubs;
+#else
+  return NULL;
+#endif
+}
 
 /* Called by the Zig Host store. The registry supplies stable,
    zero-initialized storage and publishes it only after preparation succeeds. */

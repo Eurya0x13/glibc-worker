@@ -1,4 +1,4 @@
-# Private HotSpot loading adapter
+# HotSpot loading adapter
 
 [English](../en/ADAPTER.md) | [简体中文](../zh/ADAPTER.md)
 
@@ -44,12 +44,12 @@ See the [project guide](README.md). Java helpers compile against installed andro
 
 The libgw_jvm_jni.so constructor only registers the adapter; gw_jvm_jni_register is also explicit. Register before public bridge initialization. Install occurs only when the embedder requests GW_HOST_VM_ADAPTER; shutdown restores.
 
-Install resolves helpers, validates libjava, confirms resident image/target VM ownership and its libjvm hash, resolves fields and all three original methods, then registers. Only resident libjava is accepted; do not load another libjava/JVM for probing. Enumeration entrypoint and target JavaVM GetEnv must belong to the same VM image, and the enumerated instance must match current JNIEnv. Original exports must come from the validated libjava, not identically named dependencies. Do not modify VM before all checks finish. Failed RegisterNatives attempts full restoration. If rollback also fails, retain handles/global references, block profile changes and require process disposal. Separate real JRE8/11/17/21/25 processes cover partial registration and failed recovery.
+The legacy install path resolves helpers, validates libjava, confirms resident image/target VM ownership and its libjvm hash, resolves fields and all three original methods, then registers. Only resident libjava is accepted; do not load another libjava/JVM for probing. Enumeration entrypoint and target JavaVM GetEnv must belong to the same VM image, and the enumerated instance must match current JNIEnv. Original exports must come from the validated libjava, not identically named dependencies. Do not modify VM before all checks finish. Failed RegisterNatives attempts full restoration. If rollback also fails, retain handles/global references, block profile changes and require process disposal. Separate real JRE8/11/17/21/25 processes cover partial registration and failed recovery.
 
 Set-profile/install/restore require no concurrent loading/unloading/calls. The mutex protects configuration transactions, not other VM threads. Close Guest modules and stop calls before restore; release bridge only afterward. Public Host shutdown follows this order.
 
 Zig owns the pinned image and the JNI global references used by the
-installed hooks. Restoration attempts every original entry and preserves
+installed hooks. Legacy restoration attempts every original entry and preserves
 the first pending exception. After an incomplete explicit restore, the
 adapter retains the image and references so the Host can retry restoration.
 
@@ -57,11 +57,38 @@ The GNU branch delegates JNI_OnLoad/OnUnload completely to the backend. The orig
 
 throwExceptionIfFail governs loading-failure policy only; OnLoad rejection, version errors and existing exceptions remain failures. Builtins and legacy non-JNI loads use original functions.
 
-## Descriptors and source integration
+## BambooJDK 21 and method descriptors
 
-Trampolines require complete method descriptors. The current private adapter uses reflection and still has limits when overloaded methods share a short JNI export. Source integration should pass actual method metadata explicitly to backend find; replacing dlopen/dlsym alone cannot infer prototypes.
+After verifying both resident images and the target VM, the adapter looks
+for `BambooJDK_ExchangeGuestLoaderV1` in that libjava. The patched family 6
+runtime installs one immutable table for load, ownership, lookup and unload.
+An occupied slot fails installation. Only its owner can remove it. This
+path skips private RegisterNatives hooks and the reflection helper. The
+host must still quiesce calls during install and removal.
 
-19+ lookup receives a handle rather than library object. On load commit, helpers associate the handle with a weak calling-Class reference and resolve signatures through its ClassLoader. Unload/rollback removes it. Strong references would prevent collection/automatic unload; tests cover two complete collect/unload/reload cycles.
+HotSpot scopes the current Method and the JNI name to each invocation of
+ClassLoader.findNative. Nested lookups restore the outer scope. For Guest
+handles libjava passes the exact descriptor to the resolver. A missing
+lookup context returns no entry. Short JNI symbols shared by overloads
+still require a compatible C ABI.
+
+On Android ARM64 the adapter also looks for `JVM_BambooExchangeGuestStubsV1`
+in the verified libjvm. With the direct handoff backend, HotSpot recognizes
+the register-only stubs while generating JNI wrappers. It passes the slot
+address in x17 to the bridge, which loads the current binding and uses the
+same integer or floating-point entry as the indexed stub. The interpreter,
+platform JNI and other signatures keep their existing call paths.
+
+An occupied wrapper registry rolls back loader installation. Removal
+withdraws the stub table before the loader. Already compiled wrappers
+still refer to the slot array and dispatch code, so keep the bridge
+resident until the VM exits. The VM counter measures wrapper generation,
+including regeneration. It does not count calls.
+
+Runtimes without this export retain the legacy adapter. On 19+ it associates
+the handle with a weak calling-Class reference and resolves signatures
+through the ClassLoader. Unload and rollback remove the association.
+Reflection can leave a shared short JNI name ambiguous.
 
 OpenJDK8–25 has multiple interface families and maintenance backports; never apply a pinned old hook to arbitrary JREs. No universal JRE source patch or ART private adapter is claimed.
 

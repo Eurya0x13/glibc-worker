@@ -32,7 +32,7 @@ add_custom_command(OUTPUT "${adapter_object}"
     -Dtarget=${zig_target} -Dcpu=baseline
   DEPENDS build.zig src/native/jvm_adapter.zig src/native/families.zig
     src/native/profiles.zig src/native/lifecycle.zig src/native/backend.zig
-    src/native/jni.zig src/native/calls.zig src/native/proxies.zig
+    src/native/jni.zig src/native/calls.zig src/native/proxies.zig src/native/bamboo.zig
   VERBATIM)
 set_source_files_properties("${adapter_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
 add_custom_target(jvm_jni_adapter_object DEPENDS "${adapter_object}")

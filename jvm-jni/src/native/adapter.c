@@ -101,6 +101,9 @@ int gw_jvm_adapter_restore(JNIEnv *env, struct gw_loader_error *error) {
 }
 
 void gw_jvm_log_installed(const struct gw_jvm_profile_v2 *profile) {
+  if (gw_jvm.signature == NULL) {
+    printf("BAMBOO_GUEST_LOADER abi=1 descriptor=hotspot\n");
+  }
   printf(
       "JVM_ARTIFACT {\"family\":%u,\"libjava_sha256\":\"%s\","
       "\"libjvm_sha256\":\"%s\",\"resident\":true,\"vm_bound\":true}\n",

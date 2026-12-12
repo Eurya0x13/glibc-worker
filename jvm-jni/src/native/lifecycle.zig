@@ -3,6 +3,7 @@ const std = @import("std");
 const jni = @import("jni.zig");
 const families = @import("families.zig");
 const profiles = @import("profiles.zig");
+const bamboo = @import("bamboo.zig");
 
 const Env = jni.Env;
 const Backend = @import("backend.zig").Backend;
@@ -44,6 +45,8 @@ pub const Runtime = extern struct {
 const Prepared = struct {
     runtime: Runtime = .{},
     image: ?*Image = null,
+    exchange: ?bamboo.Exchange = null,
+    wrappers: ?bamboo.Wrappers = null,
 
     fn release(self: *Prepared, env: *Env) void {
         self.runtime.release(env);
@@ -60,9 +63,6 @@ const Prepared = struct {
 
         const methods = .{
             .{ "verify", "verifyLibrary", "([BLjava/lang/String;)Z" },
-            .{ "remember", "remember", "(JLjava/lang/Class;)V" },
-            .{ "forget", "forget", "(J)V" },
-            .{ "signature", "nativeSignature", "(Ljava/lang/String;J)Ljava/lang/String;" },
             .{ "encode_path", "encodePath", "(Ljava/lang/String;)[B" },
             .{ "load_error", "loadError", "([B)Ljava/lang/UnsatisfiedLinkError;" },
         };
@@ -80,10 +80,22 @@ const Prepared = struct {
         if (gw_jvm_check_digest(env, helper, verify, vm_image, @ptrCast(&profile.libjvm_sha256)) == 0)
             return error.WrongVm;
 
-        try self.resolveHooks(env, image, path);
+        var identity: Identity = undefined;
+        if (gw_jvm_identify_image(path, &identity) == 0) return error.Hooks;
+        if (gw_jvm_original(image, bamboo.symbol, &identity)) |address| {
+            if (family != .native_libraries_19) return error.Hooks;
+            self.exchange = @ptrCast(@alignCast(address));
+            // libjava depends on the resident libjvm. Accept the optional
+            // wrapper hook only from the VM whose identity we just verified.
+            var vm_identity: Identity = undefined;
+            if (gw_jvm_identify_image(vm_image, &vm_identity) == 0) return error.WrongVm;
+            if (gw_jvm_original(image, bamboo.Wrappers.symbol_name, &vm_identity)) |swap|
+                self.wrappers = bamboo.Wrappers.prepare(swap);
+        }
+        try self.resolveHooks(env, image, &identity);
     }
 
-    fn resolveHooks(self: *Prepared, env: *Env, image: *Image, path: Path) PrepareError!void {
+    fn resolveHooks(self: *Prepared, env: *Env, image: *Image, identity: *const Identity) PrepareError!void {
         const shape = self.runtime.shape.?;
         {
             const impl = gw_jvm_get_class(env, shape.implementation) orelse return error.Hooks;
@@ -91,6 +103,7 @@ const Prepared = struct {
 
             self.runtime.handle = gw_jvm_field(env, impl, "handle", "J") orelse return error.Hooks;
             self.runtime.version = gw_jvm_field(env, impl, "jniVersion", "I") orelse return error.Hooks;
+            if (self.exchange != null) return;
             self.runtime.from = gw_jvm_field(env, impl, "fromClass", "Ljava/lang/Class;") orelse
                 return error.Hooks;
             if (shape.has_loaded_field != 0) {
@@ -98,10 +111,12 @@ const Prepared = struct {
             }
         }
 
-        var identity: Identity = undefined;
-        if (gw_jvm_identify_image(path, &identity) == 0) return error.Hooks;
+        const helper = self.runtime.helper.?;
+        self.runtime.remember = gw_jvm_method(env, helper, "remember", "(JLjava/lang/Class;)V", 1) orelse return error.Helpers;
+        self.runtime.forget = gw_jvm_method(env, helper, "forget", "(J)V", 1) orelse return error.Helpers;
+        self.runtime.signature = gw_jvm_method(env, helper, "nativeSignature", "(Ljava/lang/String;J)Ljava/lang/String;", 1) orelse return error.Helpers;
         for (&self.runtime.hooks, &shape.hooks) |*hook, *recipe| {
-            hook.original = gw_jvm_original(image, recipe.symbol, &identity) orelse return error.Hooks;
+            hook.original = gw_jvm_original(image, recipe.symbol, identity) orelse return error.Hooks;
             const owner = gw_jvm_pin_class(env, recipe.owner) orelse return error.Hooks;
             hook.owner = owner;
             _ = gw_jvm_method(env, owner, recipe.name, recipe.descriptor, @intFromEnum(recipe.receiver)) orelse
@@ -110,8 +125,24 @@ const Prepared = struct {
     }
 };
 
+const Integrated = struct {
+    image: *Image,
+    exchange: bamboo.Exchange,
+    wrappers: ?bamboo.Wrappers = null,
+
+    fn remove(self: *Integrated) bool {
+        if (self.wrappers) |wrappers| {
+            if (!wrappers.remove()) return false;
+            // A subsequent loader removal may need a retry.
+            self.wrappers = null;
+        }
+        return self.exchange(&bamboo.table, null) == 0;
+    }
+};
+
 const State = union(enum) {
     idle,
+    integrated: Integrated,
     live: *Image,
     retained: *Image,
 };
@@ -223,6 +254,33 @@ pub fn install(raw_env: ?*Env, directory: ?Path, library: ?Path) callconv(.c) St
     // after the complete recipe is available, and retain it unless rollback
     // proves no proxy is left registered.
     runtime = prepared.runtime;
+    if (prepared.exchange) |exchange| {
+        // A busy or incompatible dispatch slot must never fall through to
+        // RegisterNatives. Exchange is atomic and leaves no partial install.
+        if (exchange(null, &bamboo.table) != 0) {
+            runtime = .{};
+            return .hooks;
+        }
+        var active: Integrated = .{ .image = prepared.image.?, .exchange = exchange };
+        if (prepared.wrappers) |wrappers| {
+            if (!wrappers.install()) {
+                const restored = active.remove();
+                gw_jvm_log_restore(1, @intFromBool(restored));
+                if (restored) {
+                    runtime = .{};
+                    return .rolled_back;
+                }
+                state = .{ .integrated = active };
+                prepared = .{};
+                return .retained;
+            }
+            active.wrappers = wrappers;
+        }
+        state = .{ .integrated = active };
+        prepared = .{};
+        gw_jvm_log_installed(profile);
+        return .ready;
+    }
     if (!registerReplacements(env)) {
         const restored = restoreOriginals(env);
         gw_jvm_log_restore(1, @intFromBool(restored));
@@ -247,13 +305,17 @@ pub fn restore(raw_env: ?*Env) callconv(.c) Status {
     defer gw_jvm_unlock();
     const image = switch (state) {
         .idle => return .ready,
+        .integrated => |active| active.image,
         .live, .retained => |image| image,
     };
 
-    const restored = restoreOriginals(env);
+    const restored = switch (state) {
+        .integrated => |*active| active.remove(),
+        else => restoreOriginals(env),
+    };
     gw_jvm_log_restore(0, @intFromBool(restored));
     if (!restored) {
-        state = .{ .retained = image };
+        if (state != .integrated) state = .{ .retained = image };
         return .restore_failed;
     }
 
