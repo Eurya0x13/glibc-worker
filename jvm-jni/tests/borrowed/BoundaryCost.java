@@ -6,6 +6,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Phaser;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntBinaryOperator;
 import java.util.function.IntToLongFunction;
 
 public final class BoundaryCost {
@@ -14,6 +15,7 @@ public final class BoundaryCost {
   private static native boolean virtualThread(Thread thread);
   private static native int checkMatrix();
   private static native int registerEcho(Class<?> owner, boolean register);
+  private static native int registerTargets(Class<?> owner, boolean register);
   private static native Object classModule();
   private static native boolean monitorPair(Object lock, boolean fail);
   private static native Throwable capture(Throwable value);
@@ -601,6 +603,51 @@ public final class BoundaryCost {
         side, peer, receivers[0].expectedGroup != null);
     if (environment() != env) {
       throw new AssertionError("JNIEnv changed on the same carrier");
+    }
+  }
+
+  public static void measureBindings(String image, String side) throws Exception {
+    System.load(image);
+    verifyThread(side);
+    sample(side, "int", i -> scalar(i), i -> i + 1, false, true);
+    // The generated class exists only in this probe. Resolve it before timing.
+    IntBinaryOperator target = Class.forName("probe.borrowed.BindingTargets")
+        .asSubclass(IntBinaryOperator.class).getDeclaredConstructor().newInstance();
+    Class<?> owner = target.getClass();
+    int count = registerTargets(null, false);
+    if (count != 2112) throw new AssertionError("Unexpected target count " + count);
+    long[] before = new long[3], after = new long[3];
+    for (int pass = 0; pass < 2; ++pass) {
+      long low = Payload.bionicAllocated();
+      Payload.boundaryUsage(before);
+      long wall = System.nanoTime();
+      if (registerTargets(owner, true) != 0) throw new AssertionError("RegisterNatives");
+      wall = System.nanoTime() - wall;
+      Payload.boundaryUsage(after);
+      long high = Payload.bionicAllocated();
+      for (int i = 0; i < count; ++i) {
+        if (target.applyAsInt(i, i) != 2 * i + 17) {
+          throw new AssertionError("Wrong native target " + i);
+        }
+      }
+      if (pass == 0) {
+        for (int width : new int[] {1, 16, 64, 256, 1024, 1984}) {
+          // Coprime stride visits every target in each working set.
+          sample(side, "bank_" + width, i -> target.applyAsInt((i * 733) % width, i),
+              i -> i + 17 + (i * 733) % width, false, true);
+        }
+        sample(side, "overflow", i -> target.applyAsInt(2048 + (i & 63), i),
+            i -> i + 17 + 2048 + (i & 63), false, true);
+      }
+      if (registerTargets(owner, false) != 0) throw new AssertionError("UnregisterNatives");
+      try {
+        target.applyAsInt(0, 2);
+        throw new AssertionError("Method still bound after unregister");
+      } catch (UnsatisfiedLinkError expected) {
+        // The second pass must be able to register the same class again.
+      }
+      System.out.printf("BANK,%s,%d,%d,%d,%d,%d,%d,%d%n", side, pass, count, low, high,
+          Payload.bionicAllocated(), wall, after[0] - before[0]);
     }
   }
 

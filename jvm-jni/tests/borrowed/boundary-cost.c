@@ -23,6 +23,21 @@ static jlong worker_values[3];
 
 #define BENCH(name) Java_probe_borrowed_BoundaryCost_##name
 
+#ifdef GW_TEST_BOUNDARY_BINDINGS
+#include "binding-targets.inc"
+
+JNIEXPORT jint JNICALL BENCH(registerTargets)(JNIEnv *env, jclass cls,
+                                              jclass owner, jboolean add) {
+  (void)cls;
+  const jint count = sizeof(targets) / sizeof(*targets);
+  if (!owner) {
+    return count;
+  }
+  return add ? (*env)->RegisterNatives(env, owner, targets, count)
+             : (*env)->UnregisterNatives(env, owner);
+}
+#endif
+
 #ifdef GW_TEST_BOUNDARY_MATRIX
 #define C(expr) do { if (!(expr)) return __LINE__; } while (0)
 #define E() C(!(*e)->ExceptionCheck(e))

@@ -229,6 +229,17 @@ back. Divide the wall time and the sum of worker CPU times by the total
 call count to distinguish throughput from CPU cost. Thread startup,
 attachment and teardown happen outside the timed trials.
 
+Use `--boundary-cost bindings` to register 2,112 different native functions
+on one class, verify every target, unregister and repeat. The generated
+class and C table are included only in this probe. The first pass times
+calls across 1 to 1,984 targets and the last 64 entries beyond the ARM64
+stub capacity. Both sides execute the same Java switches. Each `BANK` row
+contains the side, zero-based pass, method count, Bionic allocator bytes
+before registration, after registration and after the pass, then elapsed
+and calling-thread CPU nanoseconds for registration. These allocator readings
+cover the whole process and do not measure resident memory. The last reading
+also includes allocations made while executing the methods.
+
 Use `--boundary-cost signatures` to separate native dispatch from Java
 callbacks. The first four cases return a double, mix argument types, fill
 the ARM64 argument registers or return the last reference. The remaining

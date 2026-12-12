@@ -86,6 +86,9 @@ def compile_java(java, tools, android, workspace, helpers, boundary_cost):
     if boundary_cost == "handles":
         run(sys.executable, HERE.parent / "scripts/gen-fixture.py", "--output", workspace)
         matrix_classes = [workspace / "java/conformance" / name for name in ("Box.java", "Child.java")]
+    elif boundary_cost == "bindings":
+        run(sys.executable, HERE / "gen-bindings.py", workspace)
+        matrix_classes = [workspace / "BindingTargets.java"]
 
     run(
         java / "javac",
@@ -235,6 +238,7 @@ def stage_native(args, workspace, lib, target, profile, ndk):
                 "-fPIC",
                 *compile_flags,
                 *(["-DGW_TEST_BOUNDARY_MATRIX"] if args.boundary_cost == "handles" else []),
+                *(["-DGW_TEST_BOUNDARY_BINDINGS"] if args.boundary_cost == "bindings" else []),
                 "-I" + str(workspace),
                 "-shared",
                 "-Wl,-z,now,-z,defs",
@@ -376,7 +380,8 @@ def main():
         "--boundary-cost",
         nargs="?",
         const="serial",
-        choices=("serial", "parallel", "switch", "stages", "data", "elements", "signatures", "handles", "zstd"),
+        choices=("serial", "parallel", "switch", "stages", "data", "elements",
+                 "signatures", "handles", "bindings", "zstd"),
         help="run a JNI boundary probe or measure the original Guest Zstd streams",
     )
     parser.add_argument(

@@ -4,6 +4,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
+#ifdef GW_TEST_BOUNDARY_BINDINGS
+#include <malloc.h>
+#endif
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -323,6 +326,14 @@ static jboolean JNICALL matches_host_env(JNIEnv *env, jclass cls, jlong candidat
   return (uintptr_t)env == (uintptr_t)candidate;
 }
 
+#ifdef GW_TEST_BOUNDARY_BINDINGS
+static jlong JNICALL bionic_allocated(JNIEnv *env, jclass cls) {
+  (void)env;
+  (void)cls;
+  return (jlong)mallinfo().uordblks;
+}
+#endif
+
 #ifdef GW_TEST_BOUNDARY_COST
 static void JNICALL boundary_usage(JNIEnv *env, jclass cls, jlongArray result) {
   (void)cls;
@@ -619,6 +630,9 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
       {"pointerAuditEnabled", "()Z", pointer_audit_enabled},
 #ifdef GW_TEST_BOUNDARY_COST
       {"boundaryUsage", "([J)V", boundary_usage},
+#ifdef GW_TEST_BOUNDARY_BINDINGS
+      {"bionicAllocated", "()J", bionic_allocated},
+#endif
       {"boundaryMetrics", "(Ljava/lang/String;Ljava/lang/String;Z)Z",
        boundary_metrics},
 #endif
@@ -648,6 +662,8 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
                                 "runBoundarySwitch",
 #elif defined(GW_TEST_BOUNDARY_STAGES)
                                 "runBoundaryStages",
+#elif defined(GW_TEST_BOUNDARY_BINDINGS)
+                                "runBoundaryBindings",
 #elif defined(GW_TEST_BOUNDARY_DATA)
                                 "runBoundaryData",
 #elif defined(GW_TEST_BOUNDARY_ELEMENTS)

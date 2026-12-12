@@ -33,6 +33,7 @@ public final class Payload {
   static native boolean retiredGuestHandle(long handle);
   static native int snappySignal(boolean start);
   public static native void boundaryUsage(long[] result);
+  public static native long bionicAllocated();
   public static native boolean boundaryMetrics(String side, String operation, boolean begin);
   private static native int retireCarrier();
   private static native int checkReattach(Class<?> methods);
@@ -355,6 +356,10 @@ public final class Payload {
 
   public static void runBoundaryStages(String jar, String image) throws Throwable {
     runBoundaryOnCarrier(jar, image, "measureStages");
+  }
+
+  public static void runBoundaryBindings(String jar, String image) throws Throwable {
+    runBoundaryOnCarrier(jar, image, "measureBindings");
   }
 
   public static void runBoundaryData(String jar, String image) throws Throwable {
