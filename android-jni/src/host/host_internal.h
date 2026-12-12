@@ -80,20 +80,28 @@ struct host_context {
   char diagnostic[512];
 };
 
-struct binding {
-  ffi_cif cif;
-  ffi_type *args[FB_ARGS + 2];
+/* Only libffi entries need the full signature plan. Its CIF borrows the
+ * argument vector until the closure has been retired. */
+struct binding_ffi {
   ffi_closure *closure;
-  void *code;
+  ffi_cif cif;
+  struct gw_jni_plan plan;
+  ffi_type *args[];
+};
+
+struct binding {
+  /* Keep the target, provider and scope in one read-only ARM64 line. */
   uintptr_t guest;
   uint64_t module;
   struct fb_code_origin origin;
 #if defined(__ANDROID__) && defined(__aarch64__)
   struct gw_dlopen_scope_plan scope;
 #endif
+  void *code;
   const char *sig;
-  struct gw_jni_plan plan;
+  struct binding_ffi *ffi;
   uint32_t native_shape;
+  char result;
 #if GW_ENTRY_LOCAL_REFERENCES
   int entry_local;
 #if defined(__aarch64__)
@@ -104,7 +112,7 @@ struct binding {
 #endif
 #endif
 #if defined(__ANDROID__) && defined(__aarch64__)
-  /* Entry and exit write this counter on every call. Keep those writes off
+  /* The counter fallback writes on entry and exit. Keep those writes off
      the cache lines the other carriers read to marshal calls. */
   _Alignas(64) _Atomic int active;
 #else

@@ -63,6 +63,39 @@ int __wrap_posix_memalign(void **p, size_t alignment, size_t size) {
   return memory_failure ? 12 : __real_posix_memalign(p, alignment, size);
 }
 
+static int fail_metadata, fail_cif, fail_closure_setup;
+
+void *__real_malloc(size_t);
+
+void *__wrap_malloc(size_t size) {
+  if (fail_metadata) {
+    fail_metadata = 0;
+    return NULL;
+  }
+  return __real_malloc(size);
+}
+
+ffi_status __real_ffi_prep_cif(ffi_cif *, ffi_abi, unsigned, ffi_type *,
+                               ffi_type **);
+
+ffi_status __wrap_ffi_prep_cif(ffi_cif *c, ffi_abi abi, unsigned n,
+                               ffi_type *result, ffi_type **args) {
+  return fail_cif ? FFI_BAD_TYPEDEF
+                  : __real_ffi_prep_cif(c, abi, n, result, args);
+}
+
+typedef void (*closure_entry)(ffi_cif *, void *, void **, void *);
+ffi_status __real_ffi_prep_closure_loc(ffi_closure *, ffi_cif *, closure_entry,
+                                       void *, void *);
+
+ffi_status __wrap_ffi_prep_closure_loc(ffi_closure *cl, ffi_cif *c,
+                                       closure_entry entry, void *user,
+                                       void *code) {
+  return fail_closure_setup
+             ? FFI_BAD_ABI
+             : __real_ffi_prep_closure_loc(cl, c, entry, user, code);
+}
+
 void *__real_ffi_closure_alloc(size_t, void **);
 
 void *__wrap_ffi_closure_alloc(size_t size, void **code) {
@@ -322,7 +355,9 @@ static void invoke(struct binding *b) {
   jlong argument = 123, result = 0;
   void *values[] = {&environment, &receiver, &argument};
 
-  ffi_call(&b->cif, FFI_FN(b->code), &result, values);
+  assert(b->ffi && b->ffi->cif.arg_types == b->ffi->args);
+  assert(b->ffi->cif.nargs == 3 && b->ffi->plan.count == 1);
+  ffi_call(&b->ffi->cif, FFI_FN(b->code), &result, values);
 
   assert(result == argument + (jlong)b->guest + (jlong)b->module);
 }
@@ -1091,6 +1126,33 @@ static void descriptor_slot_limits(void) {
   signature[GW_JNI_MAX_ARGS] = 'I';
   assert(gw_jni_parse(signature, &plan) == GW_JNI_VALID);
   assert(plan.count == GW_JNI_MAX_ARGS && plan.result == 'V');
+  struct binding b = {0};
+  assert(fh_binding_prepare(&b, 1, 1, signature) == GW_BINDING_OK);
+  assert(b.ffi->cif.nargs == GW_JNI_MAX_ARGS + 2);
+  assert(b.ffi->args[GW_JNI_MAX_ARGS + 1] == &ffi_type_sint32);
+  assert(b.ffi->cif.arg_types == b.ffi->args);
+  assert(fh_binding_retire(&b) && !b.ffi);
+}
+
+static void fallback_setup(void) {
+  for (int i = 0; i < 4; ++i) {
+    struct binding b = {0};
+    fail_metadata = i == 0;
+    fail_cif = i == 1;
+    closure_failure = i == 2 ? 0 : -1;
+    fail_closure_setup = i == 3;
+    int status = fh_binding_prepare(&b, 1, 1, "()V");
+    assert(status == (i % 2 ? GW_BINDING_FFI : GW_BINDING_MEMORY));
+    assert(!b.ffi && !b.code && !atomic_load(&counters.live_closures));
+    assert(!fail_metadata);
+    fail_cif = fail_closure_setup = 0;
+    closure_failure = -1;
+    assert(fh_binding_prepare(&b, 1, 1, "()V") == GW_BINDING_OK);
+    assert(b.ffi->cif.nargs == 2 && b.ffi->cif.arg_types == b.ffi->args);
+    assert(b.ffi->args[0] == &ffi_type_pointer &&
+           b.ffi->args[1] == &ffi_type_pointer);
+    assert(fh_binding_retire(&b) && !b.ffi);
+  }
 }
 
 static void guest_plans(void) {
@@ -1251,6 +1313,7 @@ int main(void) {
   guest_plan_publication();
   typed_native_shapes();
   descriptor_slot_limits();
+  fallback_setup();
   guest_plans();
   assert(!gw_binding_store_create(NULL));
 

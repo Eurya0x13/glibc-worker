@@ -274,6 +274,7 @@ jvalue fh_command(struct host_context *c, int op, uintptr_t fn, const char *sig,
 jvalue fh_native_command(struct host_context *c, const struct binding *b,
                          const jvalue *args) {
   int op = b->native_shape == GW_NATIVE_FFI ? FB_NATIVE : FB_NATIVE_TYPED;
-  return run_command(c, op, b->guest, NULL, &b->plan, args,
-                     (size_t)b->plan.count + 1, b->native_shape);
+  const struct gw_jni_plan *plan = &b->ffi->plan;
+  return run_command(c, op, b->guest, NULL, plan, args,
+                     (size_t)plan->count + 1, b->native_shape);
 }

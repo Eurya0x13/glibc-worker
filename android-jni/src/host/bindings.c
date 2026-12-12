@@ -28,10 +28,10 @@ static pthread_mutex_t registrations_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct gw_slot_store *registrations;
 
 static void zero_native_result(const struct binding *binding, void *result) {
-  if (result && binding->plan.result != 'V') {
-    size_t size = binding->plan.result == 'F'   ? sizeof(jfloat)
-                  : binding->plan.result == 'D' ? sizeof(jdouble)
-                                                : sizeof(ffi_arg);
+  if (result && binding->result != 'V') {
+    size_t size = binding->result == 'F'   ? sizeof(jfloat)
+                  : binding->result == 'D' ? sizeof(jdouble)
+                                           : sizeof(ffi_arg);
     memset(result, 0, size);
   }
 }
@@ -47,10 +47,10 @@ static void pack_native_arguments(struct host_context *c,
     slots[count++] = 0;
   }
 
-  for (int i = 0; i < b->plan.count; i++) {
+  for (int i = 0; i < b->ffi->plan.count; i++) {
     jvalue *arg = &args[i + 1];
     const void *value = values[i + 2];
-    switch (b->plan.types[i]) {
+    switch (b->ffi->plan.types[i]) {
       case 'Z':
         *arg = (jvalue){.z = *(const jboolean *)value};
         break;
@@ -108,7 +108,7 @@ static void finish_native_frame(void *context, void *opaque, int depth,
   struct host_context *c = context;
   const struct binding *b = opaque;
   JNIEnv *env = c->env;
-  jobject ref = b->plan.result == 'L' ? fh_ref(c, out->l) : NULL;
+  jobject ref = b->result == 'L' ? fh_ref(c, out->l) : NULL;
 #if GW_ENTRY_LOCAL_REFERENCES
   if (c->entry_vm_frame_pushed) {
     ref = (*env)->PopLocalFrame(env, ref);
@@ -118,15 +118,15 @@ static void finish_native_frame(void *context, void *opaque, int depth,
 #endif
   fh_drop_locals(c, depth);
 
-  if (b->plan.result == 'L') {
+  if (b->result == 'L') {
     out->l = ref;
   }
-  if (b->plan.result != 'V') {
+  if (b->result != 'V') {
     /* libffi returns sub-word integers in a word-sized slot. */
     memcpy(result, out,
-           b->plan.result == 'F'   ? sizeof(jfloat)
-           : b->plan.result == 'D' ? sizeof(jdouble)
-                                   : sizeof(ffi_arg));
+           b->result == 'F'   ? sizeof(jfloat)
+           : b->result == 'D' ? sizeof(jdouble)
+                              : sizeof(ffi_arg));
   }
 }
 
@@ -334,6 +334,10 @@ __attribute__((visibility(
     "hidden"))) struct binding *gw_arm64_fast_bindings[GW_ARM64_FAST_SLOTS];
 static _Atomic uint64_t fast_slot_bits[GW_ARM64_FAST_SLOTS / 64];
 
+_Static_assert(offsetof(struct binding, scope) +
+                       sizeof(struct gw_dlopen_scope_plan) <=
+                   64,
+               "ARM64 binding target and scope must fit one cache line");
 _Static_assert(sizeof(struct gw_jni_guest_stubs_v1) == 32 &&
                    GW_ARM64_FAST_SLOTS == 2048 &&
                    GW_ARM64_FAST_STUB_STRIDE == 16 &&
@@ -644,7 +648,7 @@ static __attribute__((noinline, cold)) uint64_t fast_callin_leave_ref_slow(
     struct gw_fast_callin_state *state, uint64_t raw_ret) {
   JNIEnv *env = c->env;
   jobject ref = NULL;
-  if (b->plan.result == 'L' && raw_ret) {
+  if (b->result == 'L' && raw_ret) {
     jobject tok = (jobject)(uintptr_t)raw_ret;
     if (gw_entry_ref_tagged(tok)) {
       ref = gw_entry_ref_fast_resolve(c->entry_ref, tok);
@@ -666,7 +670,7 @@ static __attribute__((noinline, cold)) uint64_t fast_callin_leave_ref_slow(
 #else
   fh_drop_locals(c, state->saved_local_depth + 1);
 #endif
-  return b->plan.result == 'L' ? (uint64_t)(uintptr_t)ref : raw_ret;
+  return b->result == 'L' ? (uint64_t)(uintptr_t)ref : raw_ret;
 }
 
 static inline __attribute__((always_inline)) uint64_t fast_callin_leave(
@@ -686,13 +690,13 @@ static inline __attribute__((always_inline)) uint64_t fast_callin_leave(
   if (native_handles) {
     /* Only a non-VM wrapper can have pushed an extra lazy JNI frame. */
     if (kind == SDK_FRAME && c->entry_vm_frame_pushed) {
-      jobject ref = b->plan.result == 'L' ? (jobject)(uintptr_t)raw_ret : NULL;
+      jobject ref = b->result == 'L' ? (jobject)(uintptr_t)raw_ret : NULL;
       ref = (*c->env)->PopLocalFrame(c->env, ref);
-      if (b->plan.result == 'L') out = (uint64_t)(uintptr_t)ref;
+      if (b->result == 'L') out = (uint64_t)(uintptr_t)ref;
     }
   } else
 #ifndef GW_TEST_LOCAL_REF_COUNTS
-  if (__builtin_expect(b->plan.result != 'L' && !c->entry_vm_frame_pushed &&
+  if (__builtin_expect(b->result != 'L' && !c->entry_vm_frame_pushed &&
                            c->entry_ref == &state->entry_ref &&
                            !state->entry_ref.has_table_refs &&
                            !state->entry_ref.overflow,
@@ -858,31 +862,20 @@ const struct gw_jni_guest_stubs_v3 *gw_jni_get_guest_stubs_v5(void) {
    zero-initialized storage and publishes it only after preparation succeeds. */
 int fh_binding_prepare(struct binding *b, uint64_t module, uintptr_t guest,
                        const char *sig) {
-  int status = gw_jni_parse(sig, &b->plan);
+  struct gw_jni_plan plan = {0};
+  int status = gw_jni_parse(sig, &plan);
   if (status != GW_JNI_VALID) {
     return status == GW_JNI_CAPACITY ? GW_BINDING_LIMIT : GW_BINDING_ARGUMENT;
   }
 
+  b->result = plan.result;
   b->sig = sig;
   b->guest = guest;
   b->module = module;
-#ifndef GW_DOMAIN_NONLOCAL
-  b->native_shape =
-      gw_native_shape(b->plan.count, b->plan.types, b->plan.result);
-#endif
 #if GW_ENTRY_LOCAL_REFERENCES
   b->entry_local = gw_domain_borrowed();
 #endif
   atomic_init(&b->active, 0);
-  b->args[0] = b->args[1] = &ffi_type_pointer;
-  for (int j = 0; j < b->plan.count; j++) {
-    b->args[j + 2] = jni_ffi_type(b->plan.types[j]);
-  }
-
-  if (ffi_prep_cif(&b->cif, FFI_DEFAULT_ABI, b->plan.count + 2,
-                   jni_ffi_type(b->plan.result), b->args) != FFI_OK) {
-    return GW_BINDING_FFI;
-  }
 
 #if defined(__ANDROID__) && defined(__aarch64__) && GW_DIRECT_HANDOFF && \
     GW_ENTRY_LOCAL_REFERENCES
@@ -890,8 +883,8 @@ int fh_binding_prepare(struct binding *b, uint64_t module, uintptr_t guest,
     int int_regs = 0;
     int fp_regs = 0;
     uint8_t ref_mask = 1U; /* bit 0 = x1 (receiver) */
-    for (int j = 0; j < b->plan.count; j++) {
-      char kind = b->plan.types[j];
+    for (int j = 0; j < plan.count; j++) {
+      char kind = plan.types[j];
       if (kind == 'F' || kind == 'D') {
         fp_regs++;
       } else {
@@ -904,13 +897,12 @@ int fh_binding_prepare(struct binding *b, uint64_t module, uintptr_t guest,
     if (int_regs <= 6 && fp_regs <= 8) {
       if (gw_vm_handles) gw_dlopen_prepare_scope(module, &b->scope);
       int has_fp =
-          fp_regs > 0 || b->plan.result == 'F' || b->plan.result == 'D';
+          fp_regs > 0 || plan.result == 'F' || plan.result == 'D';
       int slot = alloc_fast_slot(b, has_fp);
       if (slot >= 0) {
         b->fast_ref_mask = ref_mask;
         b->fast_callin = has_fp ? 1 : 2;
         b->fast_slot = (uint16_t)slot;
-        b->closure = NULL;
         b->code = (void *)(gw_arm64_fast_stubs +
                            (size_t)slot * GW_ARM64_FAST_STUB_STRIDE);
         atomic_fetch_add(&gw_host_bridge->live_closures, 1);
@@ -920,18 +912,43 @@ int fh_binding_prepare(struct binding *b, uint64_t module, uintptr_t guest,
   }
 #endif
 
-  b->closure = ffi_closure_alloc(sizeof(ffi_closure), &b->code);
-  if (!b->closure) {
+  /* JNI parsing limits count to GW_JNI_MAX_ARGS. Only the fallback keeps
+     a CIF and exactly the pointer slots for this signature, including
+     JNIEnv and the receiver. The registry publishes after setup succeeds. */
+  size_t count = (size_t)plan.count + 2;
+  struct binding_ffi *ffi = malloc(sizeof(*ffi) + count * sizeof(*ffi->args));
+  if (!ffi) {
     return GW_BINDING_MEMORY;
   }
-
-  if (ffi_prep_closure_loc(b->closure, &b->cif, ffi_native, b, b->code) !=
-      FFI_OK) {
-    ffi_closure_free(b->closure);
-    b->closure = NULL;
+  ffi->plan = plan;
+  ffi->args[0] = ffi->args[1] = &ffi_type_pointer;
+  for (int j = 0; j < plan.count; ++j) {
+    ffi->args[j + 2] = jni_ffi_type(plan.types[j]);
+  }
+  if (ffi_prep_cif(&ffi->cif, FFI_DEFAULT_ABI, (unsigned)count,
+                   jni_ffi_type(plan.result), ffi->args) != FFI_OK) {
+    free(ffi);
     return GW_BINDING_FFI;
   }
 
+  void *code;
+  ffi->closure = ffi_closure_alloc(sizeof(ffi_closure), &code);
+  if (!ffi->closure) {
+    free(ffi);
+    return GW_BINDING_MEMORY;
+  }
+
+  if (ffi_prep_closure_loc(ffi->closure, &ffi->cif, ffi_native, b, code) !=
+      FFI_OK) {
+    ffi_closure_free(ffi->closure);
+    free(ffi);
+    return GW_BINDING_FFI;
+  }
+#ifndef GW_DOMAIN_NONLOCAL
+  b->native_shape = gw_native_shape(plan.count, plan.types, plan.result);
+#endif
+  b->ffi = ffi;
+  b->code = code;
   atomic_fetch_add(&gw_host_bridge->live_closures, 1);
   return GW_BINDING_OK;
 }
@@ -953,7 +970,9 @@ int fh_binding_retire(struct binding *b) {
     return 1;
   }
 #endif
-  ffi_closure_free(b->closure);
+  ffi_closure_free(b->ffi->closure);
+  free(b->ffi);
+  b->ffi = NULL;
   atomic_fetch_sub(&gw_host_bridge->live_closures, 1);
   return 1;
 }
