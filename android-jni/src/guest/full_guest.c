@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include "full_bridge.h"
 #include "guest_internal.h"
+#include "jni_vm_adapter.h"
 #include "jni_capabilities.h"
 #if GW_DIRECT_HANDOFF
 #include "domain_transport.h"
@@ -145,7 +146,7 @@ static int metrics_connect(void) {
    until the VM returns. Paired GNU threads, token mode and instrumentation
    still use the ordinary transport. */
 static inline jvalue fg_invoke(JNIEnv *env, int api, const jvalue *args,
-                               unsigned count) {
+                               unsigned count, size_t slot, char result) {
 #if GW_DIRECT_HANDOFF && defined(__aarch64__) && !FB_TRACK_JNI_HITS
   if (env && *env == &fg_table.base) {
     const struct gw_guest_env_box *ge = (const struct gw_guest_env_box *)env;
@@ -153,10 +154,23 @@ static inline jvalue fg_invoke(JNIEnv *env, int api, const jvalue *args,
     if (co && ge->depth >= 0 && ge->owner_tp == gw_guest_tp() &&
         ge->dctx->vm_callout) {
       struct jni_domain_context *ctx = ge->dctx;
-      return ((gw_invoke_fn)co->callout)(ctx, *ctx->guest_module, api, args,
-                                         0, co->invoke);
+      /* Keep va_start on the original stack. AAPCS64 passes a va_list
+         indirectly, so its address can occupy the final argument register
+         just like a jvalue pointer. Use the same typed V/A adapter as the VM. */
+      const void *fn = (const void *)co->vm_slots[slot].arg5;
+      uintptr_t a = (uintptr_t)args[0].l, b = (uintptr_t)args[1].l;
+      uintptr_t c = (uintptr_t)args[2].l;
+      uintptr_t d = count == 4 ? (uintptr_t)args[3].l : 0;
+      if (result == 'f')
+        return (jvalue){.f = gw_call_host_f(co, ctx, a, b, c, d, fn)};
+      if (result == 'd')
+        return (jvalue){.d = gw_call_host_d(co, ctx, a, b, c, d, fn)};
+      return (jvalue){.j = (jlong)gw_call_host(co, ctx, a, b, c, d, fn)};
     }
   }
+#else
+  (void)slot;
+  (void)result;
 #endif
   return fg_rpc(env, api, args, count);
 }

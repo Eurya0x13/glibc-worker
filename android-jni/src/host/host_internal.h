@@ -66,6 +66,11 @@ struct host_context {
 #endif
   uint64_t unloading_module;
   int unload_unbind_failed;
+#if GW_ENTRY_LOCAL_REFERENCES && defined(__aarch64__) && !GW_RPC_PROFILE
+  /* The GNU carrier changes its current module on each nested entry. */
+  const uint64_t *guest_module;
+  int *host_errno;
+#endif
   uint64_t field_cache_epoch;
   uint64_t ref_cache_epoch;
   uint64_t method_cache_epoch;

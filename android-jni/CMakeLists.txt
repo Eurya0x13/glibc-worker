@@ -20,6 +20,7 @@ file(GLOB_RECURSE boot_identity_inputs CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/../bionic-dlopen/include/*")
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/host-jni.inc
                           ${CMAKE_CURRENT_BINARY_DIR}/generated/host-invocations.inc
+                          ${CMAKE_CURRENT_BINARY_DIR}/generated/host-methods.inc
                           ${CMAKE_CURRENT_BINARY_DIR}/generated/host-routes.inc
                           ${CMAKE_CURRENT_BINARY_DIR}/generated/guest-jni.inc
                           ${CMAKE_CURRENT_BINARY_DIR}/generated/bootstrap-identity.inc
@@ -30,6 +31,7 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/host-jni.inc
   DEPENDS scripts/gen-jni.py ${GW_JNI_INCLUDE_DIR}/jni.h ${boot_identity_inputs} VERBATIM)
 add_custom_target(jni_tables DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/generated/host-jni.inc
                                     ${CMAKE_CURRENT_BINARY_DIR}/generated/host-invocations.inc
+                                    ${CMAKE_CURRENT_BINARY_DIR}/generated/host-methods.inc
                                     ${CMAKE_CURRENT_BINARY_DIR}/generated/host-routes.inc
                                     ${CMAKE_CURRENT_BINARY_DIR}/generated/guest-jni.inc
                                     ${CMAKE_CURRENT_BINARY_DIR}/generated/guest-policy.inc

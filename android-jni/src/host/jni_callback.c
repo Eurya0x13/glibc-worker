@@ -358,13 +358,14 @@ static void co_generic_rpc(void *opaque, struct fb_rpc *frame) {
    frame. The current Guest module may differ from that of the outer call. */
 struct direct_callback_state {
   struct callback_state parent;
+  int *errno_location;
   int host_errno;
 };
 
 static inline struct direct_callback_state begin_direct_callback(
-    struct host_context *c, uint64_t module) {
+    struct host_context *c, uint64_t module, int *errno_location) {
   struct direct_callback_state saved = {
-      {c->module, c->marshal_error, c->emergency}, errno};
+      {c->module, c->marshal_error, c->emergency}, errno_location, *errno_location};
   c->module = module;
   c->marshal_error = 0;
   return saved;
@@ -379,16 +380,8 @@ static inline int end_direct_callback(struct host_context *c,
     direct_failure(c);
   }
   c->module = saved.parent.module;
-  errno = saved.host_errno;
+  *saved.errno_location = saved.host_errno;
   return failed;
-}
-
-static jvalue co_invoke(void *opaque, uint64_t module, int api,
-                        const jvalue *args) {
-  struct host_context *c = opaque;
-  struct direct_callback_state saved = begin_direct_callback(c, module);
-  jvalue result = invoke_vm(c, api, args);
-  return end_direct_callback(c, saved) ? (jvalue){0} : result;
 }
 
 static jint co_GetVersion(void *opaque) {
@@ -452,7 +445,7 @@ static __attribute__((noinline)) jint call_int_decoded(struct host_context *c,
 static jint co_CallIntMethodA(void *opaque, jobject obj, jmethodID method,
                               const jvalue *args, uint64_t module) {
   struct host_context *c = opaque;
-  struct direct_callback_state saved = begin_direct_callback(c, module);
+  struct direct_callback_state saved = begin_direct_callback(c, module, &errno);
   jmethodID mid = gw_vm_handles ? method :
       fh_cached_primitive_method(c, (jobject)method, args);
   jobject receiver;
@@ -880,6 +873,8 @@ static jclass co_GetObjectClass(void *opaque, jobject obj) {
 }
 
 #if defined(__ANDROID__) && defined(__aarch64__)
+#include "generated/host-methods.inc"
+
 /* The VM only supplies the validated carrier and the registered fifth
    argument. The leaf trampoline loads a live VM table entry. Typed calls
    still run the same array, critical and local-reference bookkeeping. */
@@ -891,10 +886,13 @@ _Static_assert(sizeof(struct gw_jni_route_slot_v1) == 16 &&
   [GW_SLOT_INDEX(name)] = {gw_host_vm_callout, offsetof(struct JNINativeInterface, name)}
 #define GW_ROUTE_TYPED(name)                                                  \
   [GW_SLOT_INDEX(name)] = {(const void *)gw_host_callout, (uintptr_t)co_##name}
+#define GW_ROUTE_METHOD(name)                                                 \
+  [GW_SLOT_INDEX(name)] = {(const void *)gw_host_callout, (uintptr_t)slot_##name}
 __attribute__((visibility("hidden")))
 const struct gw_jni_route_slot_v1 gw_host_vm_slots[235] = {
 #include "generated/host-routes.inc"
 };
+#undef GW_ROUTE_METHOD
 #undef GW_ROUTE_TYPED
 #undef GW_ROUTE_LEAF
 #undef GW_SLOT_INDEX
@@ -940,7 +938,9 @@ const struct gw_host_callout_table gw_host_callout_table = {
     .PopLocalFrame = co_PopLocalFrame,
     .GetObjectClass = co_GetObjectClass,
     .CallIntMethodA = co_CallIntMethodA,
-    .invoke = co_invoke,
+#if defined(__ANDROID__) && defined(__aarch64__)
+    .vm_slots = gw_host_vm_slots,
+#endif
 };
 #endif
 

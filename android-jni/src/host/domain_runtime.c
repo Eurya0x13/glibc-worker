@@ -826,6 +826,9 @@ int gw_domain_context_start(struct host_context *host) {
       return JNI_ERR;
     }
     host->host_functions = functions;
+    host->guest_module = c->guest_module;
+    /* The route and both TLS addresses belong to this OS thread. */
+    host->host_errno = &errno;
     c->guest_env = host->env;
   }
 #endif
@@ -934,6 +937,8 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
   current = NULL;
 #if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
   host->host_functions = NULL;
+  host->guest_module = NULL;
+  host->host_errno = NULL;
   gw_carrier_tls.host = NULL;
   gw_carrier_tls.domain = NULL;
   gw_carrier_tls.platform_tp_slot = NULL;
