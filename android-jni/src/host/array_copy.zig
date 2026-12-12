@@ -178,6 +178,9 @@ const Pool = struct {
         for (&self.slots) |*slot| {
             if (slot.* == .leased or slot.* == .reserving) result.active += 1;
         }
+        for (&small_slots) |*slot| {
+            result.active += @intFromBool(slot.length.load(.acquire) != 0);
+        }
         return result;
     }
 
@@ -197,6 +200,34 @@ const Pool = struct {
 };
 
 var pool: Pool = .{};
+
+// Separate storage so a burst of tiny copies cannot evict a large lease.
+// A positive length reserves the slot through the final Release, including
+// across JNI_COMMIT or a synchronized handoff to another thread.
+const small_limit = 1024;
+const SmallSlot = struct {
+    length: std.atomic.Value(i32) = .init(0),
+    bytes: [small_limit]u8 align(64) = undefined,
+
+    fn acquire(env: Env, length: i32) ?*SmallSlot {
+        const hash = @intFromPtr(env) >> 6;
+        for (0..small_slots.len) |step| {
+            const slot = &small_slots[(hash + step) % small_slots.len];
+            if (slot.length.load(.monotonic) == 0 and
+                slot.length.cmpxchgStrong(0, length, .acquire, .monotonic) == null) return slot;
+        }
+        return null;
+    }
+
+    fn fromPointer(pointer: ?*const anyopaque) ?*SmallSlot {
+        const offset = @intFromPtr(pointer) -% @intFromPtr(&small_slots[0].bytes);
+        if (offset >= @sizeOf(@TypeOf(small_slots)) or offset % @sizeOf(SmallSlot) != 0) return null;
+        return &small_slots[offset / @sizeOf(SmallSlot)];
+    }
+};
+
+var small_slots: [16]SmallSlot = @splat(.{});
+var small_enabled: std.atomic.Value(bool) = .init(false);
 
 // These JNI indices are checked against both Host JNI headers by array_copy_abi.h.
 const Env = *const [*]const *align(1) const anyopaque;
@@ -225,23 +256,33 @@ fn Elements(comptime kind: Primitive) type {
     const T = kind.element();
     const index: usize = @intFromEnum(kind);
     return struct {
+        inline fn fill(env: Env, array: Object, length: i32, pointer: [*]T, copy: ?*u8) bool {
+            method(env, get_region + index, fn (Env, Object, i32, i32, [*]T) callconv(.c) void)(env, array, 0, length, pointer);
+            if (hasException(env)) return false;
+            if (copy) |result| result.* = 1;
+            return true;
+        }
+
         fn get(env: Env, array: Object, copy: ?*u8) callconv(.c) ?[*]T {
             if (pool.enabled.load(.acquire)) {
                 const length = method(env, array_length, fn (Env, Object) callconv(.c) i32)(env, array);
-                // A positive length for a valid array is unambiguous. Small
-                // arrays go straight to the VM without another JNI transition.
-                // Keep the exception check for zero and before cache checkout.
+                // A positive length for a valid array is unambiguous. Keep
+                // the check for zero and before large-buffer allocation.
                 const small = length > 0 and length < minimum / @sizeOf(T);
                 if (!small and hasException(env)) return null;
-                if (pool.checkout(.{ .kind = kind, .length = length }, @sizeOf(T))) |owned| {
-                    const pointer: [*]T = @ptrCast(owned.lease.bytes.ptr);
-                    method(env, get_region + index, fn (Env, Object, i32, i32, [*]T) callconv(.c) void)(env, array, 0, length, pointer);
-                    if (hasException(env)) {
-                        pool.recycle(owned);
+                if (kind == .byte and small and length <= small_limit and small_enabled.load(.monotonic)) {
+                    if (SmallSlot.acquire(env, length)) |slot| {
+                        const pointer: [*]T = @ptrCast(&slot.bytes);
+                        if (fill(env, array, length, pointer, copy)) return pointer;
+                        slot.length.store(0, .release);
                         return null;
                     }
-                    if (copy) |result| result.* = 1;
-                    return pointer;
+                }
+                if (pool.checkout(.{ .kind = kind, .length = length }, @sizeOf(T))) |owned| {
+                    const pointer: [*]T = @ptrCast(owned.lease.bytes.ptr);
+                    if (fill(env, array, length, pointer, copy)) return pointer;
+                    pool.recycle(owned);
+                    return null;
                 }
             }
 
@@ -263,6 +304,14 @@ fn Elements(comptime kind: Primitive) type {
         }
 
         fn release(env: Env, array: Object, pointer: ?[*]T, mode: i32) callconv(.c) void {
+            if (kind == .byte) {
+                if (SmallSlot.fromPointer(pointer)) |slot| {
+                    const length = slot.length.load(.acquire);
+                    if (length != 0 and mode != 2) copyBack(env, array, length, pointer.?);
+                    if (mode != 1) slot.length.store(0, .release);
+                    return;
+                }
+            }
             if (pool.find(pointer, kind)) |entry| {
                 // COMMIT keeps the lease; ABORT discards the modified copy.
                 if (mode != 2) copyBack(env, array, entry.lease.request.length, pointer.?);
@@ -274,9 +323,10 @@ fn Elements(comptime kind: Primitive) type {
     };
 }
 
-fn start(use_cache: c_int) callconv(.c) void {
+fn start(use_cache: c_int, use_small: c_int) callconv(.c) void {
+    small_enabled.store(use_small != 0, .monotonic);
     pool.enabled.store(use_cache != 0, .release);
-    _ = c.printf("ARRAY_COPY_CACHE enabled=%d min_bytes=%u max_bytes=%u budget_bytes=%u slots=%d\n", use_cache, @as(c_uint, minimum), @as(c_uint, maximum), @as(c_uint, budget), @as(c_int, slot_count));
+    _ = c.printf("ARRAY_COPY_CACHE enabled=%d min_bytes=%u max_bytes=%u budget_bytes=%u slots=%d small_bytes=%d\n", use_cache, @as(c_uint, minimum), @as(c_uint, maximum), @as(c_uint, budget), @as(c_int, slot_count), use_small);
 }
 
 fn finish() callconv(.c) void {

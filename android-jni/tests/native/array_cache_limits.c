@@ -17,8 +17,8 @@ struct array {
 
 static _Atomic unsigned fallback_gets, fallback_releases;
 static _Atomic unsigned locks;
-static unsigned exception_checks;
-static jthrowable pending;
+static _Atomic unsigned exception_checks;
+static _Thread_local jthrowable pending;
 static int fail_region;
 static int fail_cache_allocation;
 
@@ -145,12 +145,76 @@ static void *release_thread(void *arg) {
   return NULL;
 }
 
+static void small_bytes(void) {
+  struct array a = make_array(1025);
+  unsigned before = fallback_gets;
+  fh_array_copy_start(1, 0);
+  a.length = 128;
+  jbyte *p = fh_get_byte_elements(&vm, (jbyteArray)&a, NULL);
+  assert(p && fallback_gets == before + 1);
+  fh_release_byte_elements(&vm, (jbyteArray)&a, p, JNI_ABORT);
+  fh_array_copy_start(1, 1);
+  a.length = 1025;
+  p = fh_get_byte_elements(&vm, (jbyteArray)&a, NULL);
+  assert(p && fallback_gets == before + 2);
+  fh_release_byte_elements(&vm, (jbyteArray)&a, p, JNI_ABORT);
+
+  a.length = 1024;
+  fail_region = 1;
+  assert(!fh_get_byte_elements(&vm, (jbyteArray)&a, NULL));
+  assert(pending && !stats().active);
+  fail_region = 0;
+  pending = NULL;
+
+  unsigned old_locks = locks;
+  jboolean copy = JNI_FALSE;
+  p = fh_get_byte_elements(&vm, (jbyteArray)&a, &copy);
+  assert(p && copy && fallback_gets == before + 2);
+  p[1023] = 17;
+  pending = (jthrowable)2;
+  fh_release_byte_elements(&vm, (jbyteArray)&a, p, JNI_COMMIT);
+  assert(pending == (jthrowable)2 && a.data[1023] == 17);
+  pending = NULL;
+  p[1023] = 28;
+  fh_release_byte_elements(&vm, (jbyteArray)&a, p, JNI_ABORT);
+  assert(a.data[1023] == 17 && locks == old_locks && !stats().active);
+
+  struct array arrays[17];
+  pthread_t threads[17];
+  struct release_arg args[17];
+  for (int i = 0; i < 17; i++) {
+    arrays[i] = make_array(i + 1);
+    jbyte *q = fh_get_byte_elements(&vm, (jbyteArray)&arrays[i], NULL);
+    assert(q);
+    for (int j = 0; j < i; j++) {
+      assert(args[j].p != q);
+    }
+    q[i] = (jbyte)(i + 1);
+    args[i] = (struct release_arg){&arrays[i], q};
+  }
+  assert(stats().active == 16 && fallback_gets == before + 3);
+  fh_array_copy_finish();
+  assert(stats().active == 16 && !stats().retained_bytes);
+  for (int i = 0; i < 17; i++) {
+    assert(!pthread_create(&threads[i], NULL, release_thread, &args[i]));
+  }
+  for (int i = 0; i < 17; i++) {
+    assert(!pthread_join(threads[i], NULL));
+    assert(arrays[i].data[i] == i + 1);
+    free(arrays[i].data);
+  }
+  assert(!stats().active && fallback_gets == fallback_releases);
+  free(a.data);
+}
+
 int main(void) {
-  assert(fh_array_copy_enabled(&vm, 0));
-  assert(fh_array_copy_enabled(&vm, GW_HOST_ARRAY_COPY_CACHE));
-  assert(!fh_array_copy_enabled(
-      &vm, GW_HOST_ARRAY_COPY_CACHE | GW_HOST_DISABLE_ARRAY_COPY_CACHE));
-  fh_array_copy_start(1);
+  assert(fh_array_copy_policy(&vm, 0).cache);
+  assert(!fh_array_copy_policy(&vm, 0).small_bytes);
+  assert(fh_array_copy_policy(&vm, GW_HOST_ARRAY_COPY_CACHE).cache);
+  assert(!fh_array_copy_policy(
+              &vm, GW_HOST_ARRAY_COPY_CACHE | GW_HOST_DISABLE_ARRAY_COPY_CACHE)
+              .cache);
+  fh_array_copy_start(1, 1);
   struct array a = make_array(1048576);
   jboolean copy = JNI_FALSE;
   jbyte *p = fh_get_byte_elements(&vm, (jbyteArray)&a, &copy);
@@ -255,6 +319,7 @@ int main(void) {
   free(a.data);
   fh_array_copy_finish();
   assert(!stats().retained_bytes);
+  small_bytes();
   puts(
       "ARRAY_CACHE_LIMITS result=PASS threshold=1048576 slots=8 "
       "budget=33554432");

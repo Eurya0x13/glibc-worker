@@ -153,7 +153,7 @@ int fh_transport_find(JNIEnv *, uint64_t, const char *, const char *, void **,
                       struct gw_loader_error *);
 jint fh_register(struct host_context *, jclass, const JNINativeMethod *, jint);
 jint fh_unregister(struct host_context *, jclass);
-void fh_array_copy_start(int);
+void fh_array_copy_start(int, int);
 void fh_array_copy_finish(void);
 // clang-format off
 #define ARRAY_COPY_DECL(type) \

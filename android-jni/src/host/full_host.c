@@ -653,7 +653,8 @@ static int start_bridge(struct full_bridge **bridge, JNIEnv *env,
                         const struct gw_host_bridge_config *options) {
   const char *dir = options->native_directory;
   use_vm_adapter = (options->flags & GW_HOST_VM_ADAPTER) != 0;
-  fh_array_copy_start(fh_array_copy_enabled(env, options->flags));
+  struct fh_array_policy arrays = fh_array_copy_policy(env, options->flags);
+  fh_array_copy_start(arrays.cache, arrays.small_bytes);
   printf("BINDING_REGISTRY backend=%s\n", fh_binding_backend());
 
   gw_host_bridge = mmap(NULL, sizeof *gw_host_bridge, PROT_READ | PROT_WRITE,

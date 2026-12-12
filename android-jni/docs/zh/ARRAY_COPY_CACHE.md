@@ -8,11 +8,13 @@
 
 ## 选择策略
 
-按数组总字节数选择 1 MiB 至 8 MiB 的数组，包含两个边界。最多 8 槽、32 MiB 数据容量，按需分配；预算不包含 malloc 元数据、JVM 堆和回退给 JVM 的临时副本。小数组、超大数组、槽或预算不足以及缓存分配失败均使用真实 JVM 的原始 Elements 路径。
+大数组缓存按总字节数选择 1 MiB 至 8 MiB 的数组，包含两个边界。最多 8 槽、32 MiB 数据容量，按需分配；预算不包含 malloc 元数据、JVM 堆和回退给 JVM 的临时副本。不满足任一缓存条件、槽或预算不足以及缓存分配失败时，均使用真实 JVM 的原始 Elements 路径。
 
-Android 宿主启动时，检查当前 JNI 表中 `GetByteArrayElements` 所属的动态库。识别到 `libart.so` 或 `libartd.so` 时，默认交给 ART 处理全部大小的数组，让 ART 自行决定是否复制。HotSpot 和无法识别的实现默认沿用上述大小策略。即使同一进程加载了两种 VM，也只依据当前表选择。
+Android 宿主启动时，检查当前 JNI 表中 `GetByteArrayElements` 所属的动态库。识别到 `libart.so` 或 `libartd.so` 时，默认交给 ART 处理全部大小的数组，让 ART 自行决定是否复制。HotSpot 和无法识别的实现默认启用大数组缓存。即使同一进程加载了两种 VM，也只依据当前表选择。
 
-`GW_HOST_ARRAY_COPY_CACHE` 强制使用大小策略。`GW_HOST_DISABLE_ARRAY_COPY_CACHE` 强制使用 VM 的 Elements 接口，两个标记同时设置时关闭优先。
+当动态库名为 `libjvm.so` 时，另为 1 到 1024 字节的 `byte[]` 提供 16 个独立的静态缓冲区。每槽 1024 字节，另有状态和对齐开销。空数组和其他基本类型不使用这些槽。原子操作保留槽位直到最终释放，槽满时交给 VM，期间不会占用或驱逐大数组缓存。诊断中的 `small_bytes=1` 表示该策略开启。`active` 包含两类槽，`hits`、`misses`、`fallback`、`retained_bytes` 只统计大数组缓存。
+
+`GW_HOST_ARRAY_COPY_CACHE` 强制开启大数组策略。`GW_HOST_DISABLE_ARRAY_COPY_CACHE` 强制使用 VM 的 Elements 接口，两个标记同时设置时关闭优先。
 
 缓存持有的是仍处于分配状态的原生缓冲区。Android 分配器可能在 `free` 后保留虚拟地址却归还物理页；再次写入临时副本会触发轻微缺页。复用活跃分配避开这条释放／重新触页路径，不需要更改进程级 allocator 策略或锁定物理页。首次使用仍需分配和触页，实际数组内容仍按 JNI 语义复制。
 
@@ -20,7 +22,7 @@ Android 宿主启动时，检查当前 JNI 表中 `GetByteArrayElements` 所属�
 
 ## 所有权与释放
 
-Host 用自己的 allocator 创建缓冲区，通过真实 JNI GetArrayRegion 填充，返回 `isCopy=JNI_TRUE`。缓冲区只能交回相应 Release 接口，Guest 不能用 free 释放。
+Host 从静态槽或动态分配的缓存获取缓冲区，通过真实 JNI GetArrayRegion 填充，返回 `isCopy=JNI_TRUE`。缓冲区只能交回相应 Release 接口，Guest 不能用 free 释放。
 
 | Release mode | 行为 |
 | --- | --- |
@@ -30,7 +32,7 @@ Host 用自己的 allocator 创建缓冲区，通过真实 JNI GetArrayRegion �
 
 覆盖八种基本类型。释放时通过活跃指针和类型识别所有权，允许有效的跨调用、跨线程释放。缓存不保留 JNIEnv、类加载器或 JNI 对象引用；调用方仍须保证传入数组引用有效。持缓存锁时不调用 JVM。没有借出的缓存副本时，Release 跳过缓存锁。跨线程传递副本时，调用方须同步指针的交接。
 
-存在 pending exception 时，回写阶段保存并恢复原异常对象。shutdown 在 Host helper 静止后释放空闲容量；未归还的活跃副本保留并输出诊断，不能强行释放后留下悬空指针。正常退出要求 `active=0 retained_bytes=0`。
+存在 pending exception 时，回写阶段保存并恢复原异常对象。shutdown 在 Host helper 静止后释放动态分配的空闲容量；未归还的活跃副本保留并输出诊断，不能强行释放后留下悬空指针。正常退出要求 `active=0 retained_bytes=0`。
 
 ## 宿主使用与验证
 

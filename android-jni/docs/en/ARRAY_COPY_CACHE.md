@@ -8,11 +8,13 @@ The C ABI check verifies the JNI table slots against the Host header.
 
 ## Selection
 
-Arrays totaling 1 MiB through 8 MiB, inclusive, qualify. At most eight slots and 32 MiB of data capacity are allocated on demand; this excludes malloc metadata, JVM heap and fallback VM copies. Smaller/larger arrays, slot/budget exhaustion and allocation failure use the real JVM Elements path.
+The large buffer cache accepts arrays totaling 1 MiB through 8 MiB, inclusive. At most eight slots and 32 MiB of data capacity are allocated on demand; this excludes malloc metadata, JVM heap and fallback VM copies. Arrays outside both policies, slot or budget exhaustion and allocation failure use the original VM Elements path.
 
-On Android, startup checks which library provides `GetByteArrayElements` in the selected JNI table. If it resolves to `libart.so` or `libartd.so`, ART handles every size and decides when a copy is necessary. HotSpot and unidentified providers retain the size policy above. This works when both VMs share a process.
+On Android, startup checks which library provides `GetByteArrayElements` in the selected JNI table. If it resolves to `libart.so` or `libartd.so`, ART handles every size and decides when a copy is necessary. HotSpot and unidentified providers enable the large buffer cache by default. This works when both VMs share a process.
 
-`GW_HOST_ARRAY_COPY_CACHE` forces the size policy. `GW_HOST_DISABLE_ARRAY_COPY_CACHE` forces the VM Elements path and takes precedence when both flags are set.
+When the provider is `libjvm.so`, a separate pool serves `byte[]` of 1 through 1024 bytes. It reserves 16 static buffers of 1024 bytes each, plus metadata and alignment. Empty arrays and other primitive types skip this pool. Atomic reservation holds each slot through final release. Exhaustion falls back to the VM without consuming or evicting large buffers. The startup log shows `small_bytes=1` when enabled. The `active` count includes both pools. Only large buffers contribute to `hits`, `misses`, `fallback` and `retained_bytes`.
+
+`GW_HOST_ARRAY_COPY_CACHE` forces the large buffer policy. `GW_HOST_DISABLE_ARRAY_COPY_CACHE` forces the VM Elements path and takes precedence when both flags are set.
 
 Buffers remain actively allocated. Android allocators may retain virtual addresses after free while returning physical pages; rewriting later temporary copies causes minor faults. Reusing live allocations avoids repeated free/page-touch without changing process allocator policy or locking physical pages. First use still allocates/touches memory and JNI content copying remains.
 
@@ -20,7 +22,7 @@ One MiB is 1,048,576 bytes. Thresholds use bytes, not element count: 262,144 int
 
 ## Ownership and release
 
-Host allocates with its own allocator, fills via real GetArrayRegion and reports isCopy=JNI_TRUE. Return buffers only through matching Release; Guest must not free them.
+Host takes a static or dynamically allocated buffer, fills it via the VM GetArrayRegion and reports isCopy=JNI_TRUE. Return buffers only through matching Release; Guest must not free them.
 
 | Mode | Behavior |
 | --- | --- |
@@ -30,7 +32,7 @@ Host allocates with its own allocator, fills via real GetArrayRegion and reports
 
 All eight primitive types are covered. Active pointer/type identify ownership, supporting valid cross-call/cross-thread release. The cache holds no JNIEnv, ClassLoader or JNI object references; callers keep array references valid. No VM call occurs under the cache lock. Release skips the lock when there are no outstanding cache leases. Synchronize pointer handoffs between threads.
 
-Copy-back preserves an existing pending exception's identity. Shutdown frees idle capacity after Host helpers quiesce; outstanding active copies are retained with diagnostics rather than freed into dangling pointers. Normal exit requires `active=0 retained_bytes=0`.
+Copy-back preserves an existing pending exception's identity. Shutdown frees dynamically allocated idle capacity after Host helpers quiesce; outstanding active copies are retained with diagnostics rather than freed into dangling pointers. Normal exit requires `active=0 retained_bytes=0`.
 
 ## Use and validation
 

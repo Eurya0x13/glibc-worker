@@ -6,27 +6,32 @@
 #include <dlfcn.h>
 #endif
 
-static inline int fh_array_copy_enabled(JNIEnv *env, uint32_t flags) {
+struct fh_array_policy {
+  int cache, small_bytes;
+};
+
+static inline struct fh_array_policy fh_array_copy_policy(JNIEnv *env,
+                                                          uint32_t flags) {
   if (flags & GW_HOST_DISABLE_ARRAY_COPY_CACHE) {
-    return 0;
-  }
-  if (flags & GW_HOST_ARRAY_COPY_CACHE) {
-    return 1;
+    return (struct fh_array_policy){0, 0};
   }
 #ifdef __ANDROID__
-  /* ART may return a direct pointer for large arrays. Inspect the selected
-     VM's table once: ART and an embedded HotSpot can share this process. */
+  /* Inspect the selected VM's table. ART and HotSpot can share a process.
+     Only opt known HotSpot copies into the small byte buffer pool. */
   Dl_info info;
   if (dladdr((const void *)(*env)->GetByteArrayElements, &info) &&
       info.dli_fname) {
     const char *slash = strrchr(info.dli_fname, '/');
     const char *name = slash ? slash + 1 : info.dli_fname;
+    if (!strcmp(name, "libjvm.so")) {
+      return (struct fh_array_policy){1, 1};
+    }
     if (!strcmp(name, "libart.so") || !strcmp(name, "libartd.so")) {
-      return 0;
+      return (struct fh_array_policy){!!(flags & GW_HOST_ARRAY_COPY_CACHE), 0};
     }
   }
 #else
   (void)env;
 #endif
-  return 1;
+  return (struct fh_array_policy){1, 0};
 }
