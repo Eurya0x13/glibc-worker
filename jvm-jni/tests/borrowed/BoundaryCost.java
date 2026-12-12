@@ -48,6 +48,8 @@ public final class BoundaryCost {
   private static native void writeRegion(int[] dst, int value);
   private static native int intElements(int[] src);
   private static native boolean editInts(int[] dst, int last, int value);
+  private static native long holdInts(int[] array, int value);
+  private static native int returnInts(int[] array, long pointer, boolean abort, Throwable pending);
   private static native Object readObject(Object[] src);
   private static native void writeObject(Object[] dst, Object value);
   private static native int textLength(String text);
@@ -379,6 +381,43 @@ public final class BoundaryCost {
     return j;
   }
 
+  // The original thread and its native frame are gone before final release.
+  // A copy survives JNI_COMMIT and is independent of all other live copies.
+  private static void transferCopies(int count, int bytes) throws Exception {
+    int[] array = new int[bytes / Integer.BYTES];
+    long[] copies = new long[count];
+    Throwable[] failure = new Throwable[1];
+    Thread producer = new Thread(() -> {
+      try {
+        for (int i = 0; i < count; i++) {
+          copies[i] = holdInts(array, i + 1);
+          if (copies[i] == 0 || array[0] != i + 1) throw new AssertionError("Failed JNI_COMMIT");
+          for (int j = 0; j < i; j++) {
+            if (copies[i] == copies[j]) throw new AssertionError("Live copies aliased");
+          }
+        }
+      } catch (Throwable t) {
+        failure[0] = t;
+      }
+    }, "array-owner");
+    producer.start();
+    producer.join();
+    if (failure[0] != null) throw new AssertionError(failure[0]);
+    System.gc();
+    RuntimeException marker = new IllegalStateException("Release with exception");
+    for (int i = count - 1; i >= 0; --i) {
+      boolean abort = (i & 1) != 0;
+      int expected = abort ? array[0] : -(i + 1);
+      try {
+        int value = returnInts(array, copies[i], abort, i == 0 ? marker : null);
+        if (i == 0 || value != -(i + 1)) throw new AssertionError("Copy changed");
+      } catch (RuntimeException t) {
+        if (i != 0 || t != marker) throw t;
+      }
+      if (array[0] != expected) throw new AssertionError("Wrong release mode");
+    }
+  }
+
   public static void measureHandles(String image, String side) throws Exception {
     System.load(image);
     verifyThread(side);
@@ -402,6 +441,9 @@ public final class BoundaryCost {
     if (failedLine != 0) throw new AssertionError("JNI matrix failed at line " + failedLine);
     verifyData();
     System.out.printf("BOUNDARY_MATRIX,%s,methods=90,constructors=3,fields=18,arrays=8%n", side);
+    transferCopies(17, 1024);
+    transferCopies(9, 1 << 20);
+    System.out.printf("BOUNDARY_COPIES,%s,small=17,large=9,detached=true%n", side);
     if (!receivers[0].verifyInvocations(receivers[1])) {
       throw new AssertionError("Reflected method or mixed JNI invocation failed");
     }
@@ -459,7 +501,7 @@ public final class BoundaryCost {
     if (watch == 0) {
       try {
         if (receivers[0].readField() != 73 || staticCall(7) != 0x100000007L
-            || staticCallV(9) != 0x100000009L) {
+            || staticCallV(9) != 0x100000009L || intElements(new int[] {71}) != 71) {
           throw new AssertionError("JVMTI callback result");
         }
       } finally {
@@ -473,7 +515,7 @@ public final class BoundaryCost {
       throw new AssertionError("JVMTI installation failed");
     }
     if (receivers[0].readField() != 73 || staticCall(7) != 0x100000007L
-        || staticCallV(9) != 0x100000009L) {
+        || staticCallV(9) != 0x100000009L || intElements(new int[] {71}) != 71) {
       throw new AssertionError("JNI dispatch after restore");
     }
     boolean peer = bionic || (Payload.guestCapabilities() & Payload.PEER_ROUTER) != 0;

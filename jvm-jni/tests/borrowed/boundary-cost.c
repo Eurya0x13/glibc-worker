@@ -418,6 +418,33 @@ JNIEXPORT jboolean JNICALL BENCH(editInts)(JNIEnv *env, jclass cls, jintArray ds
   return copy;
 }
 
+JNIEXPORT jlong JNICALL BENCH(holdInts)(JNIEnv *env, jclass cls, jintArray array,
+                                        jint value) {
+  (void)cls;
+  jboolean copy = JNI_FALSE;
+  jint *p = (*env)->GetIntArrayElements(env, array, &copy);
+  if (!p) return 0;
+  if (!copy) {
+    (*env)->ReleaseIntArrayElements(env, array, p, JNI_ABORT);
+    return 0;
+  }
+  p[0] = value;
+  (*env)->ReleaseIntArrayElements(env, array, p, JNI_COMMIT);
+  p[0] = -value;
+  return (jlong)(uintptr_t)p;
+}
+
+JNIEXPORT jint JNICALL BENCH(returnInts)(JNIEnv *env, jclass cls, jintArray array,
+                                         jlong pointer, jboolean abort,
+                                         jthrowable pending) {
+  (void)cls;
+  jint *p = (jint *)(uintptr_t)pointer;
+  jint value = p[0];
+  if (pending) (*env)->Throw(env, pending);
+  (*env)->ReleaseIntArrayElements(env, array, p, abort ? JNI_ABORT : 0);
+  return value;
+}
+
 JNIEXPORT jobject JNICALL BENCH(readObject)(JNIEnv *env, jclass cls,
                                             jobjectArray src) {
   (void)cls;

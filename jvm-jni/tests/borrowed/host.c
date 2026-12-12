@@ -192,7 +192,19 @@ static jniNativeInterface *saved_jni;
 static jlong (JNICALL *original_read)(JNIEnv *, jobject, jfieldID);
 static jlong (JNICALL *original_a)(JNIEnv *, jclass, jmethodID, const jvalue *);
 static jlong (JNICALL *original_v)(JNIEnv *, jclass, jmethodID, va_list);
-static _Thread_local unsigned field_calls, a_calls, v_calls;
+static jint *(JNICALL *original_get_ints)(JNIEnv *, jintArray, jboolean *);
+static void (JNICALL *original_release_ints)(JNIEnv *, jintArray, jint *, jint);
+static _Thread_local unsigned field_calls, a_calls, v_calls, array_gets, array_releases;
+
+static jint *JNICALL watched_get_ints(JNIEnv *env, jintArray array, jboolean *copy) {
+  array_gets++;
+  return original_get_ints(env, array, copy);
+}
+
+static void JNICALL watched_release_ints(JNIEnv *env, jintArray array, jint *p, jint mode) {
+  array_releases++;
+  original_release_ints(env, array, p, mode);
+}
 
 static jlong JNICALL watched_read(JNIEnv *env, jobject obj, jfieldID field) {
   field_calls++;
@@ -217,9 +229,9 @@ static jint JNICALL watch_dispatch(JNIEnv *env, jclass cls, jboolean enable) {
     if (!saved_jni || (*tool)->SetJNIFunctionTable(tool, saved_jni)) return -2;
     (*tool)->Deallocate(tool, (unsigned char *)saved_jni);
     saved_jni = NULL;
-    printf("BOUNDARY_JVMTI calls=%u restored=1 static_a=%u static_v=%u\n",
-           field_calls, a_calls, v_calls);
-    if (field_calls != 1 || a_calls + v_calls != 2) return -2;
+    printf("BOUNDARY_JVMTI calls=%u restored=1 static_a=%u static_v=%u get=%u release=%u\n",
+           field_calls, a_calls, v_calls, array_gets, array_releases);
+    if (field_calls != 1 || a_calls + v_calls != 2 || array_gets != 1 || array_releases != 1) return -2;
     return (jint)v_calls;
   }
   JavaVM *vm = NULL;
@@ -232,11 +244,17 @@ static jint JNICALL watch_dispatch(JNIEnv *env, jclass cls, jboolean enable) {
   original_read = slots->GetLongField;
   original_a = slots->CallStaticLongMethodA;
   original_v = slots->CallStaticLongMethodV;
-  field_calls = a_calls = v_calls = 0;
+  original_get_ints = slots->GetIntArrayElements;
+  original_release_ints = slots->ReleaseIntArrayElements;
+  field_calls = a_calls = v_calls = array_gets = array_releases = 0;
+  slots->GetIntArrayElements = watched_get_ints;
+  slots->ReleaseIntArrayElements = watched_release_ints;
   slots->GetLongField = watched_read;
   slots->CallStaticLongMethodA = watched_a;
   slots->CallStaticLongMethodV = watched_v;
   jvmtiError rc = (*tool)->SetJNIFunctionTable(tool, saved_jni);
+  slots->GetIntArrayElements = original_get_ints;
+  slots->ReleaseIntArrayElements = original_release_ints;
   slots->GetLongField = original_read;
   slots->CallStaticLongMethodA = original_a;
   slots->CallStaticLongMethodV = original_v;
