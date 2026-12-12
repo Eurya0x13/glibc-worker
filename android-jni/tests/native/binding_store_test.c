@@ -282,25 +282,39 @@ void fh_drop_locals(struct host_context *c, int depth) {
   (void)depth;
 }
 
-jvalue fh_command(struct host_context *c, int op, uintptr_t guest,
-                  const char *signature, jvalue *arguments) {
-  (void)signature;
-  rpc_calls++;
-  assert(op == FB_CODE_ORIGIN && arguments[0].l);
-  struct fb_code_origin *origin = (struct fb_code_origin *)arguments[0].l;
+static int origin_requests, origin_targets, origin_failure = -1;
+
+static struct fb_code_origin test_origin(struct host_context *c,
+                                         uintptr_t guest) {
   if (scope_trace) {
     assert(c->module == scope_trace->owner && guest >= 1 && guest <= 3);
-    *origin =
-        (struct fb_code_origin){.serial = guest,
-                                .module = scope_trace->providers[guest - 1],
-                                .retention = FB_CODE_INDEPENDENT};
-    return (jvalue){0};
+    return (struct fb_code_origin){.serial = guest,
+                                   .module = scope_trace->providers[guest - 1],
+                                   .retention = FB_CODE_INDEPENDENT};
   }
 
-  *origin = (struct fb_code_origin){
+  return (struct fb_code_origin){
       .serial = guest,
       .module = c->module ? c->module : (guest < 4 ? reverse_owner[guest] : 0),
       .retention = c->module ? FB_CODE_DEPENDENCY : FB_CODE_INDEPENDENT};
+}
+
+jvalue fh_command(struct host_context *c, int op, uintptr_t guest,
+                  const char *signature, jvalue *arguments) {
+  assert(op == FB_REGISTRATION_ORIGINS && !guest && !signature);
+  const struct fb_registration_origins *query =
+      (const struct fb_registration_origins *)arguments[0].l;
+  assert(query && query->methods && query->origins && query->count > 0);
+  rpc_calls++;
+  origin_requests++;
+  c->command_error = origin_failure == query->count;
+  for (jint i = 0; i < query->count; ++i) {
+    if (origin_failure == i) {
+      break;
+    }
+    origin_targets++;
+    query->origins[i] = test_origin(c, (uintptr_t)query->methods[i].fnPtr);
+  }
   return (jvalue){0};
 }
 
@@ -913,6 +927,19 @@ static void production_backend(void) {
   JNINativeMethod methods[] = {{"a", "(J)J", (void *)(uintptr_t)1},
                                {"b", "(J)J", (void *)(uintptr_t)2},
                                {"c", "(J)J", (void *)(uintptr_t)3}};
+  /* An unknown provider at any position or a failed command after filling
+     the array must fail the whole registration before VM publication. */
+  origin_requests = origin_targets = 0;
+  assert(fh_register(&context, (jclass)(uintptr_t)7, NULL, 0) == JNI_OK);
+  assert(!origin_requests);
+  for (origin_failure = 0; origin_failure <= 3; ++origin_failure) {
+    assert(fh_register(&context, (jclass)(uintptr_t)7, methods, 3) == JNI_ERR);
+    assert(exception_pending && !registration_weaks && !register_calls);
+    assert(!atomic_load(&counters.live_closures));
+    exception_pending = 0;
+  }
+  assert(origin_requests == 4 && origin_targets == 6);
+  origin_failure = -1;
   memory_failure = 1;
   assert(fh_register(&context, (jclass)(uintptr_t)7, methods, 3) == JNI_ERR &&
          exception_pending);
@@ -931,7 +958,12 @@ static void production_backend(void) {
   exception_pending = 0;
   /* A preparation failure must release class ownership too. */
   context.module = 23;
+  origin_requests = origin_targets = 0;
   assert(fh_register(&context, (jclass)(uintptr_t)7, methods, 3) == JNI_OK);
+  assert(origin_requests == 1 && origin_targets == 3);
+  for (int i = 0; i < 3; ++i) {
+    assert(methods[i].fnPtr == (void *)(uintptr_t)(i + 1));
+  }
   release_registrations(&env, 23);
   release_bindings(23);
   context.module = 22;

@@ -281,7 +281,7 @@ enum {
   FB_OWNER,
   FB_PREPARE_UNLOAD,
   FB_NATIVE_TYPED,
-  FB_CODE_ORIGIN
+  FB_REGISTRATION_ORIGINS
 };
 
 enum fb_code_retention {
@@ -296,6 +296,14 @@ struct fb_code_origin {
   uint64_t serial;
   uint64_t module;
   int retention;
+};
+
+/* One synchronous RegisterNatives invocation owns both arrays. The GNU
+   owner reads the same target addresses that the Host will bind. */
+struct fb_registration_origins {
+  const JNINativeMethod *methods;
+  struct fb_code_origin *origins;
+  jint count;
 };
 
 static inline int fb_mutates_guest_tls(int op) {

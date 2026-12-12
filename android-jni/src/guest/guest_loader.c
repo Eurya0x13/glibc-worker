@@ -314,14 +314,25 @@ void fg_elf_operation(struct fb_call *cmd) {
     cmd->result.j = (jlong)resolve_origin(NULL, cmd->function).module;
     return;
   }
-  if (cmd->op == FB_CODE_ORIGIN) {
-    struct fb_code_origin *out = (struct fb_code_origin *)cmd->args[0].l;
+  if (cmd->op == FB_REGISTRATION_ORIGINS) {
+    const struct fb_registration_origins *request =
+        (const struct fb_registration_origins *)cmd->args[0].l;
     void *owner = NULL;
-    if (!out || (cmd->module && !image_handle(cmd->module, &owner))) {
+    if (!request || !request->methods || !request->origins ||
+        request->count <= 0 || request->count > GW_JNI_REGISTRATION_MAX ||
+        (cmd->module && !image_handle(cmd->module, &owner))) {
       cmd->error = EINVAL;
       return;
     }
-    *out = resolve_origin(owner, cmd->function);
+    /* Resolve every target separately under the dynamic loader lock.
+       Adjacent methods can come from different providers. */
+    for (jint i = 0; i < request->count; ++i) {
+      struct fb_code_origin *out = &request->origins[i];
+      *out = resolve_origin(owner, (uintptr_t)request->methods[i].fnPtr);
+      if (out->retention == FB_CODE_UNKNOWN) {
+        break;
+      }
+    }
     return;
   }
 
@@ -389,7 +400,7 @@ static void execute_call_body(struct fb_call *cmd) {
   uint64_t previous = gmodule;
   gmodule = cmd->module;
 
-  if (cmd->op == FB_OWNER || cmd->op == FB_CODE_ORIGIN) {
+  if (cmd->op == FB_OWNER || cmd->op == FB_REGISTRATION_ORIGINS) {
     run_elf_operation(cmd);
     goto done;
   }

@@ -8,17 +8,15 @@ pub const Origin = extern struct {
 
 const Refusal = enum(c_int) { no_owner, provider_retiring };
 const Ops = extern struct {
-    discover: *const fn (*anyopaque, usize, *Origin) callconv(.c) c_int,
     enter: *const fn (u64) callconv(.c) c_int,
     leave: *const fn (u64) callconv(.c) c_int,
     publish: *const fn (*anyopaque, u64) callconv(.c) c_int,
     refuse: *const fn (*anyopaque, Refusal) callconv(.c) c_int,
 };
 
-fn resolveOwner(context: *anyopaque, active: u64, origins: []Origin, discover: @FieldType(Ops, "discover")) ?u64 {
+fn resolveOwner(active: u64, origins: []Origin) ?u64 {
     var owner = active;
-    for (origins, 0..) |*origin, index| {
-        if (discover(context, index, origin) == 0) return null;
+    for (origins) |*origin| {
         switch (origin.retention) {
             .dependency => {},
             .independent => if (origin.module == 0) return null,
@@ -58,7 +56,7 @@ const ProviderScopes = struct {
 
 fn register(context: *anyopaque, active: u64, entries: [*]Origin, count: usize, ops: *const Ops) callconv(.c) c_int {
     const origins = entries[0..count];
-    const owner = resolveOwner(context, active, origins, ops.discover) orelse return ops.refuse(context, .no_owner);
+    const owner = resolveOwner(active, origins) orelse return ops.refuse(context, .no_owner);
     if (ops.enter(owner) == 0) return ops.refuse(context, .no_owner);
     defer _ = ops.leave(owner);
 

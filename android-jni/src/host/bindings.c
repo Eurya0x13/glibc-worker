@@ -1230,7 +1230,6 @@ jint fh_unregister(struct host_context *c, jclass cls) {
    code provider's scope through publication. The VM receives a copy with
    trampoline addresses, and one module owns the class registration. */
 static jint register_owned(struct host_context *c, jclass cls,
-                           const JNINativeMethod *methods,
                            struct gw_registration_batch *batch, jint n,
                            uint64_t owner) {
   enum fb_failure failure;
@@ -1243,7 +1242,7 @@ static jint register_owned(struct host_context *c, jclass cls,
     return JNI_ERR;
   }
 
-  JNINativeMethod *copy = batch->methods;
+  JNINativeMethod *methods = batch->methods;
   struct binding **fresh = batch->bindings;
   int fresh_count = 0;
   pthread_mutex_lock(&bindings_lock);
@@ -1281,15 +1280,14 @@ static jint register_owned(struct host_context *c, jclass cls,
     if (created) {
       fresh[fresh_count++] = b;
     }
-    copy[i] = methods[i];
-    copy[i].fnPtr = b->code;
+    methods[i].fnPtr = b->code;
   }
   binding_expose(owner);
   pthread_mutex_unlock(&bindings_lock);
 
   /* A VM may install a prefix before reporting failure. Once passed to the
      VM these closures stay owned by the module, even on JNI_ERR. */
-  jint result = (*c->env)->RegisterNatives(c->env, cls, copy, n);
+  jint result = (*c->env)->RegisterNatives(c->env, cls, methods, n);
   finish_registration(c->env, registration, 1);
   if (result != JNI_OK) {
     fh_throw(c->env, FB_FAILURE_STATE, "VM rejected native registration");
@@ -1300,25 +1298,14 @@ static jint register_owned(struct host_context *c, jclass cls,
 struct registration_code_request {
   struct host_context *context;
   jclass cls;
-  const JNINativeMethod *methods;
   struct gw_registration_batch *batch;
   jint count;
 };
 
-static int discover_registration_origin(void *payload, size_t index,
-                                        struct fb_code_origin *origin) {
-  struct registration_code_request *request = payload;
-  struct host_context *context = request->context;
-  jvalue args[] = {{.l = (jobject)origin}};
-  fh_command(context, FB_CODE_ORIGIN, (uintptr_t)request->methods[index].fnPtr,
-             NULL, args);
-  return !context->command_error;
-}
-
 static jint publish_registration(void *payload, uint64_t owner) {
   struct registration_code_request *request = payload;
-  return register_owned(request->context, request->cls, request->methods,
-                        request->batch, request->count, owner);
+  return register_owned(request->context, request->cls, request->batch,
+                        request->count, owner);
 }
 
 static jint refuse_registration(void *payload,
@@ -1333,7 +1320,6 @@ static jint refuse_registration(void *payload,
 }
 
 static const struct gw_registration_code_ops registration_code_ops = {
-    .discover = discover_registration_origin,
     .enter = gw_loader_scope_enter,
     .leave = gw_loader_scope_leave,
     .publish = publish_registration,
@@ -1372,9 +1358,18 @@ jint fh_register(struct host_context *c, jclass cls,
     return JNI_OK;
   }
 
-  struct registration_code_request request = {c, cls, methods, &batch, n};
-  jint result = gw_registration_with_code_scopes(
-      &request, c->module, batch.origins, (size_t)n, &registration_code_ops);
+  /* Snapshot once, then reuse this table for the VM trampolines. No
+     binding is published before all owner and provider checks succeed. */
+  memcpy(batch.methods, methods, (size_t)n * sizeof(*methods));
+  struct fb_registration_origins query = {batch.methods, batch.origins, n};
+  jvalue args[] = {{.l = (jobject)&query}};
+  struct registration_code_request request = {c, cls, &batch, n};
+  fh_command(c, FB_REGISTRATION_ORIGINS, 0, NULL, args);
+  jint result = c->command_error
+                    ? refuse_registration(&request, GW_REGISTRATION_NO_OWNER)
+                    : gw_registration_with_code_scopes(
+                          &request, c->module, batch.origins, (size_t)n,
+                          &registration_code_ops);
   free(batch.origins);
   return result;
 }

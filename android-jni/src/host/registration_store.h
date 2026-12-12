@@ -32,7 +32,6 @@ enum gw_registration_code_refusal {
 };
 
 struct gw_registration_code_ops {
-  int (*discover)(void *, size_t, struct fb_code_origin *);
   int (*enter)(uint64_t);
   int (*leave)(uint64_t);
   jint (*publish)(void *, uint64_t);
