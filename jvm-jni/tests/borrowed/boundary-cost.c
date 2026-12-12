@@ -67,7 +67,43 @@ JNIEXPORT jboolean JNICALL BENCH(verifyInvocations)(JNIEnv *env, jobject self,
   jobject a = (*env)->CallObjectMethod(env, self, mid, wide, value, -2.25, -777);
   if ((*env)->ExceptionCheck(env) || !(*env)->IsSameObject(env, a, value)) return JNI_FALSE;
   jobject b = invoke_v(env, self, reflected, wide, value, -2.25, -777);
-  return !(*env)->ExceptionCheck(env) && (*env)->IsSameObject(env, b, value);
+  if ((*env)->ExceptionCheck(env) || !(*env)->IsSameObject(env, b, value)) return JNI_FALSE;
+  jvalue mixed[] = {{.j = wide}, {.l = value}, {.d = -2.25}, {.i = -777}};
+  jobject other = (*env)->CallNonvirtualObjectMethodA(env, self, cls, mid, mixed);
+  if ((*env)->ExceptionCheck(env) || !(*env)->IsSameObject(env, other, value)) return JNI_FALSE;
+
+  jmethodID many = (*env)->GetStaticMethodID(
+      env, cls, "longCallback", "(ZBCSIJFDLjava/lang/Object;IIIIIIII)J");
+  if (!many) return JNI_FALSE;
+  jvalue args[] = {{.z = JNI_TRUE}, {.b = -119}, {.c = 0xffee}, {.s = -31000},
+                   {.i = -777}, {.j = wide}, {.f = 0.125f}, {.d = -2.25},
+                   {.l = value}, {.i = 0}, {.i = 1}, {.i = 2}, {.i = 3},
+                   {.i = 4}, {.i = 5}, {.i = 6}, {.i = 7}};
+  jlong result = (*env)->CallStaticLongMethodA(env, cls, many, args);
+  if ((*env)->ExceptionCheck(env) || result != wide) return JNI_FALSE;
+  result = (*env)->CallStaticLongMethod(env, cls, many, JNI_TRUE, -119, 0xffee,
+                                        -31000, -777, wide, 0.125, -2.25, value,
+                                        0, 1, 2, 3, 4, 5, 6, 7);
+  return !(*env)->ExceptionCheck(env) && result == wide;
+}
+
+JNIEXPORT jobject JNICALL BENCH(echoTail)(JNIEnv *env, jclass cls, jobject first,
+                                         jlong wide, jobject absent, jint value,
+                                         jbyteArray bytes, jobject last) {
+  if (!cls || !first || absent || value != -7 || wide != INT64_C(0x123456789abcdef)
+      || !bytes || (*env)->GetArrayLength(env, bytes) != 1) return first;
+  return last;
+}
+
+JNIEXPORT jdouble JNICALL BENCH(registerMix)(
+    JNIEnv *env, jobject self, jint i, jfloat a, jdouble b, jobject value,
+    jfloat c, jlong wide, jdouble d, jfloat e, jdouble f, jint j, jfloat g,
+    jdouble h, jobject absent, jobject last) {
+  if (!self || i != -5 || a != 1.5f || b != -2.25 || !value || c != 3.125f ||
+      wide != INT64_C(0x123456789abcdef) || d != -4.5 || e != 5.25f ||
+      f != -6.75 || j != -9 || g != 7.125f || h != -8.875 || absent ||
+      !(*env)->IsSameObject(env, value, last)) return 0;
+  return 0x1.0000000000001p0;
 }
 
 JNIEXPORT jboolean JNICALL BENCH(verifyCritical)(JNIEnv *env, jobject self,

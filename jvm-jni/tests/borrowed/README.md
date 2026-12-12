@@ -221,7 +221,10 @@ source at sizes from 1 byte to 1 MiB.
 
 The handles probe also checks all eight primitive field types, reflected
 IDs, cached slots across a separately attached GNU thread and virtual
-thread detection on routed JDK 21. Add `--jvmti-header /path/to/jvmti.h`
+thread detection on routed JDK 21. `BOUNDARY_ARGUMENTS` exercises all six
+explicit ARM64 integer registers and eight floating-point registers, null
+and non-null reference returns, and a 17-parameter Java callback using both
+an argument array and varargs. Add `--jvmti-header /path/to/jvmti.h`
 from the matching JDK to replace, chain and restore GetLongField on the
 live VM. Expect `BOUNDARY_JVMTI calls=1 restored=1` for each side.
 The same GNU pthread attaches in daemon and regular mode in successive

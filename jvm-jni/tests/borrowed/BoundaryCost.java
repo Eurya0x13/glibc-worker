@@ -12,6 +12,10 @@ public final class BoundaryCost {
   private static native boolean virtualThread(Thread thread);
   private native boolean verifyInvocations(Object value);
   private native boolean verifyCritical(byte[] source, byte[] destination);
+  private static native Object echoTail(Object first, long wide, Object absent, int value,
+      byte[] bytes, Object last);
+  private native double registerMix(int i, float a, double b, Object value, float c, long wide,
+      double d, float e, double f, int j, float g, double h, Object absent, Object last);
   private native long handleBits(boolean copy);
   private native Object roundTripHandles(Object value);
   private static native int scalar(int value);
@@ -318,6 +322,17 @@ public final class BoundaryCost {
     return value;
   }
 
+  // More parameters than HotSpot can encode in its compact fingerprint.
+  private static long longCallback(boolean z, byte b, char c, short s, int i, long j, float f,
+      double d, Object object, int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7) {
+    if (!z || b != -119 || c != 0xffee || s != -31000 || i != -777
+        || j != 0x123456789abcdefL || f != 0.125f || d != -2.25 || object == null
+        || a0 != 0 || a1 != 1 || a2 != 2 || a3 != 3 || a4 != 4 || a5 != 5 || a6 != 6 || a7 != 7) {
+      throw new AssertionError("Long JNI argument list changed");
+    }
+    return j;
+  }
+
   public static void measureHandles(String image, String side) throws Exception {
     System.load(image);
     verifyThread(side);
@@ -340,6 +355,17 @@ public final class BoundaryCost {
     if (!receivers[0].verifyInvocations(receivers[1])) {
       throw new AssertionError("Reflected method or mixed JNI invocation failed");
     }
+    byte[] bytes = {41};
+    for (int i = 0; i < 2048; ++i) {
+      Object tail = (i & 1) == 0 ? receivers[1] : null;
+      if (echoTail(receivers[0], 0x123456789abcdefL, null, -7, bytes, tail) != tail
+          || receivers[0].registerMix(-5, 1.5f, -2.25, receivers[1], 3.125f,
+              0x123456789abcdefL, -4.5, 5.25f, -6.75, -9, 7.125f, -8.875, null,
+              receivers[1]) != 0x1.0000000000001p0) {
+        throw new AssertionError("Register arguments or return value changed at " + i);
+      }
+    }
+    System.out.printf("BOUNDARY_ARGUMENTS,%s,registers=2048,overflow=true%n", side);
     if (receivers[0].roundTripHandles(receivers[1]) != receivers[1]) {
       throw new AssertionError("Handle identity lost across nested JNI and GC");
     }
