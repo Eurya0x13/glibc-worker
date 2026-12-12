@@ -31,7 +31,16 @@ public final class BoundaryCost {
   private native void writeField(long value);
   private native int criticalPair(byte[] src, byte[] dst, boolean positions);
   private native boolean initialize();
-  private native boolean startWorker();
+  private native boolean startWorker(boolean verify, ThreadGroup group);
+  private boolean expectPeer;
+  private ThreadGroup expectedGroup;
+
+  private boolean workerEnvironment(long candidate, boolean daemon) {
+    Thread current = Thread.currentThread();
+    return Payload.matchesHostEnv(candidate) == expectPeer
+        && current.isDaemon() == daemon && current.getName().equals("gw-peer")
+        && (expectedGroup == null || current.getThreadGroup() == expectedGroup);
+  }
   private native long[] finishWorker();
 
   private volatile boolean workerDone;
@@ -292,7 +301,15 @@ public final class BoundaryCost {
       throw new AssertionError("JVMTI installation failed");
     }
     if (receivers[0].readField() != 73) throw new AssertionError("Field after restore");
-    checkWorker(receivers[0], side);
+    boolean bionic = "bionic".equals(side);
+    boolean peer = bionic || (Payload.guestCapabilities() & Payload.PEER_ROUTER) != 0;
+    receivers[0].expectPeer = peer;
+    if (bionic || (peer && Payload.guestJniMode() == 17)) {
+      receivers[0].expectedGroup = new ThreadGroup("gw-peer-group");
+    }
+    checkWorker(receivers[0], side, true);
+    System.out.printf("BOUNDARY_PEER,%s,host_env=%b,group=%b,cycles=2%n",
+        side, peer, receivers[0].expectedGroup != null);
     if (environment() != env) {
       throw new AssertionError("JNIEnv changed on the same carrier");
     }
@@ -372,11 +389,12 @@ public final class BoundaryCost {
     sample(side, "callback", i -> fixture.reenter(1), i -> 2, false);
     sample(side, "reentry4", i -> fixture.reenter(4), i -> 5, false);
     sample(side, "reentry12", i -> fixture.reenter(12), i -> 13, false);
-    checkWorker(fixture, side);
+    checkWorker(fixture, side, false);
   }
 
-  private static void checkWorker(BoundaryCost fixture, String side) throws InterruptedException {
-    if (!fixture.startWorker()) {
+  private static void checkWorker(BoundaryCost fixture, String side, boolean verify)
+      throws InterruptedException {
+    if (!fixture.startWorker(verify, fixture.expectedGroup)) {
       throw new AssertionError("Could not start native callback thread");
     }
     long deadline = System.nanoTime() + 15000000000L;

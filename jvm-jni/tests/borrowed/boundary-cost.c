@@ -10,7 +10,8 @@ static _Thread_local volatile jint tls_value;
 static JavaVM *vm;
 static jmethodID callback, worker_callback;
 static jfieldID field_value, output_position;
-static jobject worker_receiver;
+static jobject worker_receiver, worker_group;
+static jmethodID worker_environment;
 static pthread_t worker;
 static int worker_started;
 static jboolean (JNICALL *carrier_same)(JNIEnv *, jobject, jobject);
@@ -288,8 +289,38 @@ static jlong now(clockid_t clock) {
              : (jlong)stamp.tv_sec * 1000000000 + stamp.tv_nsec;
 }
 
+static int verify_attachment(int daemon) {
+  void *current = (void *)vm;
+  JNIEnv *env = NULL, *again = NULL;
+  JavaVM *machine = NULL;
+  JavaVMAttachArgs args = {
+      .version = JNI_VERSION_1_6, .name = "gw-peer", .group = worker_group};
+  if ((*vm)->GetEnv(vm, &current, JNI_VERSION_1_6) != JNI_EDETACHED || current)
+    return 0;
+  jint rc = daemon ? (*vm)->AttachCurrentThreadAsDaemon(vm, &env, &args)
+                   : (*vm)->AttachCurrentThread(vm, &env, &args);
+  if (rc != JNI_OK || !env) return 0;
+  rc = daemon ? (*vm)->AttachCurrentThread(vm, &again, NULL)
+              : (*vm)->AttachCurrentThreadAsDaemon(vm, &again, NULL);
+  int ok = rc == JNI_OK && again == env &&
+           (*vm)->GetEnv(vm, &current, JNI_VERSION_1_6) == JNI_OK && current == env &&
+           (*env)->GetJavaVM(env, &machine) == JNI_OK && machine == vm;
+  if (ok) {
+    jvalue values[] = {{.j = (jlong)(uintptr_t)env}, {.z = (jboolean)daemon}};
+    ok = (*env)->CallBooleanMethodA(env, worker_receiver, worker_environment, values);
+    if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionDescribe(env);
+      ok = 0;
+    }
+  }
+  return (*vm)->DetachCurrentThread(vm) == JNI_OK && ok &&
+         (*vm)->GetEnv(vm, &current, JNI_VERSION_1_6) == JNI_EDETACHED && !current;
+}
+
 static void *call_from_worker(void *unused) {
   (void)unused;
+  if (worker_environment && (!verify_attachment(1) || !verify_attachment(0)))
+    return NULL;
   JNIEnv *env;
   if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) {
     return NULL;
@@ -322,14 +353,26 @@ static void *call_from_worker(void *unused) {
   return NULL;
 }
 
-JNIEXPORT jboolean JNICALL BENCH(startWorker)(JNIEnv *env, jobject self) {
+JNIEXPORT jboolean JNICALL BENCH(startWorker)(JNIEnv *env, jobject self,
+                                              jboolean verify, jobject group) {
+  worker_environment = NULL;
+  worker_group = NULL;
+  if (verify) {
+    jclass cls = (*env)->GetObjectClass(env, self);
+    if (!cls) return JNI_FALSE;
+    worker_environment = (*env)->GetMethodID(env, cls, "workerEnvironment", "(JZ)Z");
+    (*env)->DeleteLocalRef(env, cls);
+    if (!worker_environment) return JNI_FALSE;
+  }
   carrier_same = (*env)->IsSameObject;
   worker_same = NULL;
   worker_receiver = (*env)->NewGlobalRef(env, self);
   if (!worker_receiver) {
     return JNI_FALSE;
   }
-  if (pthread_create(&worker, NULL, call_from_worker, NULL)) {
+  if (group) worker_group = (*env)->NewGlobalRef(env, group);
+  if ((group && !worker_group) || pthread_create(&worker, NULL, call_from_worker, NULL)) {
+    if (worker_group) (*env)->DeleteGlobalRef(env, worker_group);
     (*env)->DeleteGlobalRef(env, worker_receiver);
     return JNI_FALSE;
   }
@@ -343,6 +386,7 @@ JNIEXPORT jlongArray JNICALL BENCH(finishWorker)(JNIEnv *env, jobject self) {
     return NULL;
   }
   worker_started = 0;
+  if (worker_group) (*env)->DeleteGlobalRef(env, worker_group);
   if (!worker_same || !worker_same(env, worker_receiver, self)) worker_values[2] = -1;
   (*env)->DeleteGlobalRef(env, worker_receiver);
   jlongArray result = (*env)->NewLongArray(env, 3);

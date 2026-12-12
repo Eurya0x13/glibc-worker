@@ -1,4 +1,4 @@
-/* Test-only V3 callbacks. The compiled wrapper calls these on the Host stack.
+/* Test-only V3 and V5 callbacks. The compiled wrapper calls these on the Host stack.
  * Keep the SDK's 608-byte scratch storage opaque and track nesting separately.
  * The timing build always uses the unmodified SDK table. */
 #include <stdatomic.h>
@@ -8,6 +8,8 @@ struct carrier_snapshot {
   void *frame;
   uintptr_t sp;
   void *domain;
+  uintptr_t active_sp;
+  void *active_domain;
 };
 
 static const struct gw_jni_guest_stubs_v3 *sdk_inline;
@@ -18,18 +20,32 @@ static _Atomic unsigned entered, left, nested, broken;
 
 static void *probe_enter(void *binding, JNIEnv *env, uint64_t *regs, void *frame,
                          struct gw_jni_guest_carrier_v3 *carrier) {
-  struct carrier_snapshot before = {carrier, frame, carrier->guest_sp, carrier->domain};
+  struct carrier_snapshot before = {
+      .carrier = carrier, .frame = frame, .sp = carrier->guest_sp,
+      .domain = carrier->domain};
   void *target = sdk_inline->enter(binding, env, regs, frame, carrier);
   if (!target) {
     if (before.sp != carrier->guest_sp || before.domain != carrier->domain) broken = 1;
     return NULL;
   }
-  if (!carrier->tls || !carrier->domain || !carrier->guest_sp ||
-      (carrier->guest_sp & 15) || ((uintptr_t)frame & 15) ||
+  /* V5 publishes the frame only after this callback returns. Validate the
+   * published pair at the next nested entry, and the restored pair on leave. */
+  memcpy(&before.active_sp, (char *)frame + 8, sizeof before.active_sp);
+  memcpy(&before.active_domain, (char *)frame + 16, sizeof before.active_domain);
+  if (sdk_inline->base.version == 5) {
+    if (carrier->guest_sp != before.sp || carrier->domain != before.domain) broken = 1;
+  } else if (carrier->guest_sp != before.active_sp ||
+             carrier->domain != before.active_domain) broken = 1;
+  if (!carrier->tls || !before.active_domain || !before.active_sp ||
+      (before.active_sp & 15) || ((uintptr_t)frame & 15) ||
       (nesting == 0 && (before.sp || before.domain))) broken = 1;
   if (nesting) {
-    if (nesting <= 64 && snapshots[nesting - 1].carrier != carrier) broken = 1;
-    if (!before.sp || !before.domain || before.sp == carrier->guest_sp) broken = 1;
+    if (nesting <= 64) {
+      const struct carrier_snapshot *outer = &snapshots[nesting - 1];
+      if (outer->carrier != carrier || outer->active_sp != before.sp ||
+          outer->active_domain != before.domain) broken = 1;
+    }
+    if (!before.sp || !before.domain || before.sp == before.active_sp) broken = 1;
     nested++;
   }
   if (nesting < 64) snapshots[nesting] = before;
@@ -40,6 +56,11 @@ static void *probe_enter(void *binding, JNIEnv *env, uint64_t *regs, void *frame
 }
 
 static uint64_t probe_leave(void *binding, void *frame, uint64_t result) {
+  if (sdk_inline->base.version == 5 && nesting && nesting <= 64) {
+    const struct carrier_snapshot *s = &snapshots[nesting - 1];
+    if (s->sp != s->carrier->guest_sp || s->domain != s->carrier->domain)
+      broken = 1;
+  }
   uint64_t value = sdk_inline->leave(binding, frame, result);
   if (!nesting) {
     broken = 1;

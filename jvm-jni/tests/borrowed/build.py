@@ -45,7 +45,8 @@ def bamboo_profile(path, abi):
     if "guest_owner" in spec and (spec["guest_owner"] != 1 or not spec.get("guest_runtime")):
         raise ValueError("Expected Guest owner v1 with runtime support")
     profile["guest_owner"] = spec.get("guest_owner", 0)
-    for capability in ("guest_detach", "guest_exit", "guest_hotspot_loader", "guest_env_router"):
+    for capability in ("guest_detach", "guest_exit", "guest_hotspot_loader", "guest_env_router",
+                       "guest_inline_v5", "guest_peer_router", "guest_process_init"):
         if capability in spec and (spec[capability] != 1 or not profile["guest_owner"]):
             raise ValueError(f"Expected {capability} v1 with a VM-owned runtime")
         profile[capability] = spec.get(capability, 0)
@@ -59,6 +60,10 @@ def bamboo_profile(path, abi):
     ):
         raise ValueError("Expected ARM64 inline wrappers with TLS and the HotSpot loader")
     profile["guest_inline"] = spec.get("guest_inline", 0)
+    if profile["guest_inline_v5"] and not profile["guest_inline"]:
+        raise ValueError("VM-owned Guest frames require inline entry support")
+    if profile["guest_peer_router"] and not profile["guest_env_router"]:
+        raise ValueError("Peer routing requires environment routing")
     if "guest_interpreter" in spec and (
         spec["guest_interpreter"] != 1 or not profile["guest_inline"]
     ):
@@ -305,6 +310,9 @@ def stage_native(args, workspace, lib, target, profile, ndk):
         *(["-DGW_TEST_BAMBOO_EXIT"] if profile.get("guest_exit") else []),
         *(["-DGW_TEST_BAMBOO_HOTSPOT_LOADER"] if profile.get("guest_hotspot_loader") else []),
         *(["-DGW_TEST_BAMBOO_INLINE"] if profile.get("guest_inline") else []),
+        *(["-DGW_TEST_INLINE_V5"] if profile.get("guest_inline_v5") else []),
+        *(["-DGW_TEST_PROCESS_INIT"] if profile.get("guest_process_init") else []),
+        *(["-DGW_TEST_PEER_ROUTER"] if profile.get("guest_peer_router") else []),
         *(["-DGW_TEST_BAMBOO_INTERPRETER"] if profile.get("guest_interpreter") else []),
         *(["-DGW_TEST_BAMBOO_TLS"] if profile.get("guest_tls") else []),
         *(["-DGW_TEST_BAMBOO_STUBS"] if profile.get("guest_stubs") and not

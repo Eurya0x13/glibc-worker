@@ -90,8 +90,10 @@ arms the one-shot stop request and checks that a second request returns
 `FULL_HOST_SHUTDOWN`, followed by `BAMBOO_GUEST_EXIT destroy=0 stopped=1`.
 The default run still checks explicit Stop and retry.
 
-With `guest_inline=1` and a V3 SDK, expect `BAMBOO_GUEST_DISPATCH version=3`.
-The functional build wraps the V3 callbacks to verify actual entries,
+With `guest_inline_v5=1` and a V5 SDK, expect `BAMBOO_GUEST_DISPATCH version=5`.
+Use `-e guestInline v3` to select SDK-managed carrier state in the same APK.
+With only `guest_inline=1` or a V3 SDK, expect version 3.
+The functional build wraps the V3 or V5 callbacks to verify actual entries,
 matching exits and restoration of the enclosing carrier. It fills all
 integer registers, reenters Java, checks exception identity and forces GC
 inside a nested call. `BAMBOO_INLINE_WRAPPERS` counts generated wrappers.
@@ -99,9 +101,9 @@ inside a nested call. `BAMBOO_INLINE_WRAPPERS` counts generated wrappers.
 the original SDK callbacks. Use `-e guestInline off` for V2 or `-e guestTls off`
 for V1, one option per fresh process.
 
-For `guest_interpreter=1` and a V3 SDK, pass `-e guestInterpreter on` to
+For `guest_interpreter=1` and a V3 or V5 SDK, pass `-e guestInterpreter on` to
 the functional build. This starts HotSpot with `-Xint -Xcheck:jni`.
-Expect no compiled Guest wrappers and positive nested V3 call counts.
+Expect no compiled Guest wrappers and positive nested inline call counts.
 
 For a manifest with `guest_tls=1` and an SDK with the V2 dispatch table,
 `BAMBOO_GUEST_DISPATCH version=2` confirms selection. Pass `-e guestTls off`
@@ -214,6 +216,13 @@ IDs, cached slots across a separately attached GNU thread and virtual
 thread detection on routed JDK 21. Add `--jvmti-header /path/to/jvmti.h`
 from the matching JDK to replace, chain and restore GetLongField on the
 live VM. Expect `BOUNDARY_JVMTI calls=1 restored=1` for each side.
+The same GNU pthread attaches in daemon and regular mode in successive
+cycles. Each cycle checks repeated attachment, thread name, daemon state,
+environment identity and detached GetEnv. With `guest_peer_router=1` on both
+sides and routing enabled, expect `BOUNDARY_PEER,guest,host_env=true`.
+Handle mode also checks the supplied thread group. On a VM advertising
+`guest_process_init=1`, the probe loads ProcessImpl after startup and then
+executes Guest JNI calls to check that the signal snapshot remains valid.
 Keep these checks separate from normal JIT timing with `--boundary-cost stages`.
 
 The normal SDK run records batch wall time, caller CPU time and scheduler

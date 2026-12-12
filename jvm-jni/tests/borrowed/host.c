@@ -107,6 +107,12 @@ static int prepare_wrappers(const struct trial *t) {
   const struct gw_jni_guest_stubs_v3 *(*v3)(void) =
       dlsym(bridge_dso, "gw_jni_get_guest_stubs_v3");
   if (v3) stubs = (StubTable)v3();
+#ifdef GW_TEST_INLINE_V5
+  StubTable legacy_inline = stubs;
+  const struct gw_jni_guest_stubs_v3 *(*v5)(void) =
+      dlsym(bridge_dso, "gw_jni_get_guest_stubs_v5");
+  if (v5) stubs = (StubTable)v5();
+#endif
   inline_count = dlsym(RTLD_DEFAULT, "JVM_BambooGuestInlineCountV1");
   if (!inline_count) return ENOSYS;
   initial_inline = inline_count();
@@ -119,9 +125,17 @@ static int prepare_wrappers(const struct trial *t) {
       exchange_stubs(&other, NULL) != JNI_ERR) return EPROTO;
   if (t->original_tls && (stubs == v1 || t->original_stubs)) return ENOTSUP;
   selected = t->original_stubs ? NULL : (t->original_tls ? v1 : stubs);
+#ifdef GW_TEST_INLINE_V5
+  if (getenv("GW_TEST_FORCE_V3")) {
+    if (selected != stubs || !legacy_inline || legacy_inline->version != 3)
+      return ENOTSUP;
+    selected = legacy_inline;
+  }
+#endif
   if (t->original_inline) {
 #ifdef GW_TEST_BAMBOO_INLINE
-    if (selected != stubs || stubs->version != 3 || !fallback ||
+    if (selected != stubs || (stubs->version != 3 && stubs->version != 5) ||
+        !fallback ||
         fallback->version != 2) return ENOTSUP;
     selected = fallback;
 #else
@@ -129,7 +143,7 @@ static int prepare_wrappers(const struct trial *t) {
 #endif
   }
 #ifdef GW_TEST_INLINE_CALLS
-  if (selected && selected->version == 3) {
+  if (selected && (selected->version == 3 || selected->version == 5)) {
     sdk_inline = (const struct gw_jni_guest_stubs_v3 *)selected;
     if (selected->size != sizeof *sdk_inline || !sdk_inline->enter ||
         !sdk_inline->leave) return EPROTO;
@@ -153,7 +167,7 @@ static int check_wrappers(const struct trial *t) {
          compiled, (long long)generated);
 #ifdef GW_TEST_BAMBOO_INLINE
   jlong inlined = inline_count() - initial_inline;
-  int enabled = selected && selected->version == 3;
+  int enabled = selected && (selected->version == 3 || selected->version == 5);
   printf("BAMBOO_INLINE_WRAPPERS enabled=%d generated=%lld\n",
          enabled && compiled, (long long)inlined);
   if (enabled && compiled ? (inlined <= 0 || inlined > generated) : inlined != 0)
@@ -218,6 +232,19 @@ static jint JNICALL guest_jni_mode(JNIEnv *env, jclass cls) {
   (void)env;
   (void)cls;
   return jni_mode;
+}
+
+static jint JNICALL guest_capabilities(JNIEnv *env, jclass cls) {
+  (void)env;
+  (void)cls;
+  jint result = 0;
+#ifdef GW_TEST_PEER_ROUTER
+  if (jni_mode >= 16 && dlsym(bridge_dso, "gw_jni_set_peer_router_v1")) result |= 1;
+#endif
+#ifdef GW_TEST_PROCESS_INIT
+  result |= 2;
+#endif
+  return result;
 }
 
 static jboolean JNICALL matches_host_env(JNIEnv *env, jclass cls, jlong candidate) {
@@ -507,6 +534,7 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
       {"hostTid", "()I", host_tid},
       {"matchesHostEnv", "(J)Z", matches_host_env},
       {"guestJniMode", "()I", guest_jni_mode},
+      {"guestCapabilities", "()I", guest_capabilities},
       {"watchField", "(Z)I", watch_field},
       {"reportDescriptor", "()I", report_descriptor},
       {"unloaded", "()I", unloads},

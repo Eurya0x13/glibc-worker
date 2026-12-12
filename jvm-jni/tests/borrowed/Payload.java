@@ -14,6 +14,8 @@ public final class Payload {
   private static native long hostTp();
   public static native int hostTid();
   public static native int guestJniMode();
+  public static native int guestCapabilities();
+  public static final int PEER_ROUTER = 1, PROCESS_INIT = 2;
   public static native int watchField(boolean enable);
   public static native boolean matchesHostEnv(long candidate);
   private static native int reportDescriptor();
@@ -356,6 +358,12 @@ public final class Payload {
   }
 
   public static void runBoundaryHandles(String jar, String image) throws Throwable {
+    if ((guestCapabilities() & PROCESS_INIT) != 0) {
+      // First use after Guest startup used to change SIGCHLD on JDK 21.
+      System.getenv("GW_DOMAIN_JAR");
+      Class.forName("java.lang.ProcessImpl");
+      System.out.println("BAMBOO_PROCESS_INIT after_start=1");
+    }
     runBoundaryOnCarrier(jar, image, "measureHandles");
   }
 
