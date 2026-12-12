@@ -52,6 +52,14 @@ public final class BoundaryCost {
   private static native int textLength(String text);
   private static native int textBytes(String text);
   private static native int textRegion(String text);
+  private static native int textChars(String text);
+  private static native int textCritical(String text);
+  private static native boolean textUtf(String text);
+  private static native String makeText();
+  private static native int referenceKind(Object value, boolean weak);
+  private static native Class<?> stringClass();
+  private static native boolean isString(Object value, Class<?> type);
+  private static native byte[] makeBytes(int size);
   private native int criticalPair(byte[] src, byte[] dst, boolean positions);
   private native boolean initialize();
   private native boolean startWorker(boolean verify, ThreadGroup group);
@@ -510,6 +518,13 @@ public final class BoundaryCost {
     }
     writeObject(refs, null);
     if (refs[1] != null) throw new AssertionError("JNI null array value");
+    if (textChars(text) != '中' || textCritical(text) != '中' || !textUtf(text)
+        || !text.equals(makeText()) || stringClass() != String.class
+        || !isString(text, String.class) || isString(ints, String.class)
+        || referenceKind(text, false) != 2 || referenceKind(text, true) != 3
+        || !Arrays.equals(makeBytes(32), new byte[32])) {
+      throw new AssertionError("JNI string, class or reference round trip");
+    }
     try {
       writeRegion(new int[1], 42);
       throw new AssertionError("Array bounds exception missing");
@@ -546,6 +561,15 @@ public final class BoundaryCost {
     sample(side, "string_length", i -> textLength(text), i -> 3, false, true);
     sample(side, "string_bytes", i -> textBytes(text), i -> 6, false, true);
     sample(side, "string_region", i -> textRegion(text), i -> '中', false, true);
+    sample(side, "string_chars", i -> textChars(text), i -> '中', false, true);
+    sample(side, "string_critical", i -> textCritical(text), i -> '中', false, true);
+    sample(side, "string_utf", i -> textUtf(text) ? 1 : 0, i -> 1, false, true);
+    sample(side, "new_string", i -> text.equals(makeText()) ? 1 : 0, i -> 1, false, true);
+    sample(side, "global_ref", i -> referenceKind(text, false), i -> 2, false, true);
+    sample(side, "weak_ref", i -> referenceKind(text, true), i -> 3, false, true);
+    sample(side, "find_class", i -> stringClass() == String.class ? 1 : 0, i -> 1, false, true);
+    sample(side, "instance_of", i -> isString(text, String.class) ? 1 : 0, i -> 1, false, true);
+    sample(side, "new_bytes", i -> makeBytes(i & 31).length, i -> i & 31, false, true);
   }
 
   public static void measureStages(String image, String side) {

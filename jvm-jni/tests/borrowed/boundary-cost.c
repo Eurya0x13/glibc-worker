@@ -3,6 +3,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdarg.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -23,7 +24,6 @@ static jlong worker_values[3];
 #define BENCH(name) Java_probe_borrowed_BoundaryCost_##name
 
 #ifdef GW_TEST_BOUNDARY_MATRIX
-#include <string.h>
 #define C(expr) do { if (!(expr)) return __LINE__; } while (0)
 #define E() C(!(*e)->ExceptionCheck(e))
 #include "fixture_generated.inc"
@@ -433,6 +433,73 @@ JNIEXPORT jint JNICALL BENCH(textRegion)(JNIEnv *env, jclass cls, jstring text) 
   jchar value = 0;
   (*env)->GetStringRegion(env, text, 2, 1, &value);
   return value;
+}
+
+JNIEXPORT jint JNICALL BENCH(textChars)(JNIEnv *env, jclass cls, jstring text) {
+  (void)cls;
+  jboolean copy = JNI_FALSE;
+  const jchar *p = (*env)->GetStringChars(env, text, &copy);
+  if (!p) return -1;
+  jchar value = p[2];
+  (*env)->ReleaseStringChars(env, text, p);
+  return value;
+}
+
+JNIEXPORT jint JNICALL BENCH(textCritical)(JNIEnv *env, jclass cls, jstring text) {
+  (void)cls;
+  jboolean copy = JNI_FALSE;
+  const jchar *p = (*env)->GetStringCritical(env, text, &copy);
+  if (!p) return -1;
+  jchar value = p[2];
+  (*env)->ReleaseStringCritical(env, text, p);
+  return value;
+}
+
+/* A, a modified UTF-8 NUL and U+4E2D. */
+static const char modified_text[] = "A\xc0\x80\xe4\xb8\xad";
+
+JNIEXPORT jboolean JNICALL BENCH(textUtf)(JNIEnv *env, jclass cls, jstring text) {
+  (void)cls;
+  const char *p = (*env)->GetStringUTFChars(env, text, NULL);
+  if (!p) return JNI_FALSE;
+  int equal = !memcmp(p, modified_text, sizeof modified_text - 1);
+  (*env)->ReleaseStringUTFChars(env, text, p);
+  return equal;
+}
+
+JNIEXPORT jstring JNICALL BENCH(makeText)(JNIEnv *env, jclass cls) {
+  (void)cls;
+  return (*env)->NewStringUTF(env, modified_text);
+}
+
+JNIEXPORT jint JNICALL BENCH(referenceKind)(JNIEnv *env, jclass cls, jobject obj,
+                                            jboolean weak) {
+  (void)cls;
+  jobject ref = weak ? (*env)->NewWeakGlobalRef(env, obj) : (*env)->NewGlobalRef(env, obj);
+  if (!ref) return -1;
+  jint kind = (*env)->GetObjectRefType(env, ref);
+  if (weak) {
+    (*env)->DeleteWeakGlobalRef(env, ref);
+  } else {
+    (*env)->DeleteGlobalRef(env, ref);
+  }
+  return kind;
+}
+
+JNIEXPORT jclass JNICALL BENCH(stringClass)(JNIEnv *env, jclass cls) {
+  (void)cls;
+  return (*env)->FindClass(env, "java/lang/String");
+}
+
+JNIEXPORT jboolean JNICALL BENCH(isString)(JNIEnv *env, jclass cls, jobject value,
+                                           jclass type) {
+  (void)cls;
+  return (*env)->IsInstanceOf(env, value, type);
+}
+
+JNIEXPORT jbyteArray JNICALL BENCH(makeBytes)(JNIEnv *env, jclass cls, jint size) {
+  (void)cls;
+  return (*env)->NewByteArray(env, size);
 }
 
 /* Mirror the reverse JNI calls in a streaming codec without timing the
