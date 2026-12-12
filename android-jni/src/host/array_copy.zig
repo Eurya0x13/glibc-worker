@@ -228,7 +228,11 @@ fn Elements(comptime kind: Primitive) type {
         fn get(env: Env, array: Object, copy: ?*u8) callconv(.c) ?[*]T {
             if (pool.enabled.load(.acquire)) {
                 const length = method(env, array_length, fn (Env, Object) callconv(.c) i32)(env, array);
-                if (hasException(env)) return null;
+                // A positive length for a valid array is unambiguous. Small
+                // arrays go straight to the VM without another JNI transition.
+                // Keep the exception check for zero and before cache checkout.
+                const small = length > 0 and length < minimum / @sizeOf(T);
+                if (!small and hasException(env)) return null;
                 if (pool.checkout(.{ .kind = kind, .length = length }, @sizeOf(T))) |owned| {
                     const pointer: [*]T = @ptrCast(owned.lease.bytes.ptr);
                     method(env, get_region + index, fn (Env, Object, i32, i32, [*]T) callconv(.c) void)(env, array, 0, length, pointer);

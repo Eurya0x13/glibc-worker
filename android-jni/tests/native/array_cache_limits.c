@@ -17,6 +17,7 @@ struct array {
 
 static _Atomic unsigned fallback_gets, fallback_releases;
 static _Atomic unsigned locks;
+static unsigned exception_checks;
 static jthrowable pending;
 static int fail_region;
 static int fail_cache_allocation;
@@ -45,6 +46,7 @@ static jsize length(JNIEnv *env, jarray a) {
 
 static jboolean exception(JNIEnv *env) {
   (void)env;
+  ++exception_checks;
   return pending != NULL;
 }
 
@@ -170,10 +172,19 @@ int main(void) {
   pending = NULL;
   a.length--;
   unsigned previous_locks = locks;
-  p = fh_get_byte_elements(&vm, (jbyteArray)&a, NULL);
-  assert(fallback_gets == 1);
+  unsigned previous_checks = exception_checks;
+  copy = JNI_FALSE;
+  p = fh_get_byte_elements(&vm, (jbyteArray)&a, &copy);
+  assert(p && copy && fallback_gets == 1 &&
+         exception_checks == previous_checks);
   fh_release_byte_elements(&vm, (jbyteArray)&a, p, JNI_ABORT);
   assert(locks == previous_locks);
+  a.length = 0;
+  pending = (jthrowable)2;
+  assert(!fh_get_byte_elements(&vm, (jbyteArray)&a, NULL));
+  assert(exception_checks == previous_checks + 1 && fallback_gets == 1 &&
+         pending == (jthrowable)2);
+  pending = NULL;
   free(a.data);
   fh_array_copy_finish();
   assert(!stats().retained_bytes);
