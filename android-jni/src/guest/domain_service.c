@@ -553,6 +553,10 @@ static void serve(void *argument) {
   fg_profile_leave();
 #endif
 #if GW_DIRECT_HANDOFF
+  /* GNU TLS destructors still run on this stack before the Host withdraws
+     the VM route. They must see the same inactive environment as fg_*. */
+  c->vm_active_context = NULL;
+  c->vm_callout = NULL;
   fg_env_box.callout = NULL;
   fg_env_box.dctx = NULL;
   fg_env_box.owner_tp = 0;

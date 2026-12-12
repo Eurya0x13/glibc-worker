@@ -82,6 +82,7 @@ struct jni_domain_context {
   int pending_rpc_direct;
   JNIEnv *guest_env;
   const void *vm_callout; /* ARM64 VM-handle leaf calls only */
+  void *vm_active_context; /* Cleared on the carrier before GNU TLS teardown. */
   int *guest_depth;
   uint64_t *guest_module;
   void (*guest_execute_direct)(struct fb_call *);

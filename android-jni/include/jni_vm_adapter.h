@@ -62,6 +62,26 @@ extern "C" {
 typedef int (*gw_jni_env_router_v1)(JNIEnv *, uintptr_t low, uintptr_t high,
                                     JNIEnv *private_env, size_t slots);
 int gw_jni_set_env_router_v1(gw_jni_env_router_v1);
+/* Optional V1 extension for ARM64 borrowed carriers with native handles.
+ * The SDK supplies one immutable descriptor per JNI table slot, including
+ * the reserved entries. Only non-NULL targets may be called. The VM checks
+ * the current JNIEnv, owner TP and Guest stack before reading *active_context
+ * on each call. With a non-NULL context and target, tail-call entry with
+ * x0 = context, x5 = arg5, preserving x1..x4, v0..v7 and LR. Otherwise use
+ * the original V1 route with all argument registers intact.
+ *
+ * Only the owning carrier accesses active_context. It clears the value
+ * before GNU TLS teardown. Its storage lasts until withdrawal or thread
+ * exit. Withdraw with all payload words zero. The VM also offers V1. */
+struct gw_jni_route_slot_v1 {
+  const void *entry;
+  uintptr_t arg5;
+};
+typedef int (*gw_jni_slot_router_v1)(JNIEnv *, uintptr_t low, uintptr_t high,
+                                     JNIEnv *private_env, size_t slots,
+                                     void *const *active_context,
+                                     const struct gw_jni_route_slot_v1 *table);
+int gw_jni_set_slot_router_v1(gw_jni_slot_router_v1);
 /* Optional independent GNU pthread route. The attached VM helper installs
  * the peer's stack interval and TLS identity before returning its JNIEnv,
  * and withdraws the route with zero arguments before detaching. */

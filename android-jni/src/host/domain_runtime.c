@@ -3,7 +3,9 @@
 #include "jni_vm_adapter.h"
 #if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
 extern gw_jni_env_router_v1 gw_active_env_router __attribute__((visibility("hidden")));
-extern const char gw_host_vm_callout[] __attribute__((visibility("hidden")));
+extern gw_jni_slot_router_v1 gw_active_slot_router __attribute__((visibility("hidden")));
+extern const struct gw_jni_route_slot_v1 gw_host_vm_slots[235]
+    __attribute__((visibility("hidden")));
 _Static_assert(offsetof(struct domain, saved[23]) == 208 &&
                    offsetof(struct domain, saved[24]) == 216,
                "VM callout environment and table offsets");
@@ -802,13 +804,6 @@ int gw_domain_context_start(struct host_context *host) {
   if (borrowed && gw_active_env_router) {
     /* GNU setup has yielded. No library has observed its environment yet. */
     JNIEnv functions = *host->env;
-    if (gw_active_env_router(host->env, e->stack_low, e->stack_high,
-                             c->guest_env, 235)) {
-      if (gw_domain_context_stop(host, 0)) gw_dlopen_quarantine();
-      return JNI_ERR;
-    }
-    host->host_functions = functions;
-    c->guest_env = host->env;
     if (gw_vm_handles) {
       /* ARM64 domain_swap saves registers through saved[22]. Keep the
        * carrier's environment and live table address beside FPCR/FPSR.
@@ -816,7 +811,22 @@ int gw_domain_context_start(struct host_context *host) {
       e->host.saved[23] = (uintptr_t)host->env;
       e->host.saved[24] = (uintptr_t)functions;
       c->vm_callout = gw_host_vm_callout;
+      c->vm_active_context = c;
     }
+    int rc = gw_active_slot_router
+                 ? gw_active_slot_router(host->env, e->stack_low, e->stack_high,
+                                         c->guest_env, 235, &c->vm_active_context,
+                                         gw_host_vm_slots)
+                 : gw_active_env_router(host->env, e->stack_low, e->stack_high,
+                                        c->guest_env, 235);
+    if (rc) {
+      c->vm_active_context = NULL;
+      c->vm_callout = NULL;
+      if (gw_domain_context_stop(host, 0)) gw_dlopen_quarantine();
+      return JNI_ERR;
+    }
+    host->host_functions = functions;
+    c->guest_env = host->env;
   }
 #endif
   return JNI_OK;
@@ -887,11 +897,15 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
 #if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
   /* A pthread destructor can run after its JavaThread has already gone.
    * Explicit detach runs while the environment is still valid. */
-  if (!thread_exiting && gw_active_env_router && c->guest_env == host->env &&
-      gw_active_env_router(host->env, 0, 0, NULL, 0)) {
-    gw_dlopen_quarantine();
-    gw_domain_call_end();
-    return EIO;
+  if (!thread_exiting && gw_active_env_router && c->guest_env == host->env) {
+    int rc = gw_active_slot_router
+                 ? gw_active_slot_router(host->env, 0, 0, NULL, 0, NULL, NULL)
+                 : gw_active_env_router(host->env, 0, 0, NULL, 0);
+    if (rc) {
+      gw_dlopen_quarantine();
+      gw_domain_call_end();
+      return EIO;
+    }
   }
 #endif
   error = owner_command(c, JNI_DOMAIN_FREE);

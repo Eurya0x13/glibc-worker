@@ -54,6 +54,14 @@ All modules in one runtime must use the same reference representation.
   JNI thread and frame rules. Use global references across threads. Token
   checks cannot catch expired handles in this mode.
 
+For V17 the VM can offer the optional `gw_jni_set_slot_router_v1`
+extension at startup. On a borrowed ARM64 thread HotSpot checks the
+environment, owning thread and stack before calling an SDK entry directly.
+The SDK selects eligible signatures and reads the live VM function table.
+Local frames, array copies and critical access retain their normal handling.
+Before GNU TLS teardown the carrier clears its active context. Empty slots,
+older VMs and builds that count JNI hits keep their usual dispatch path.
+
 Independent GNU threads attach through the JavaVM facade. With routing
 enabled and `guest_peer_router=1`, the attached helper registers the GNU
 thread's stack and thread pointer with HotSpot. The GNU thread receives

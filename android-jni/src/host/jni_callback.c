@@ -5,6 +5,7 @@
 #include "array_copy_abi.h"
 #include "direct_handoff.h"
 #include "direct_callout.h"
+#include "jni_vm_adapter.h"
 #ifdef GW_DOMAIN_NONLOCAL
 #include "domain_runtime.h"
 #include "domain_unwind.h"
@@ -877,6 +878,27 @@ static jclass co_GetObjectClass(void *opaque, jobject obj) {
   c->marshal_error = prev;
   return tok;
 }
+
+#if defined(__ANDROID__) && defined(__aarch64__)
+/* The VM only supplies the validated carrier and the registered fifth
+   argument. The leaf trampoline loads a live VM table entry. Typed calls
+   still run the same array, critical and local-reference bookkeeping. */
+_Static_assert(sizeof(struct gw_jni_route_slot_v1) == 16 &&
+                   offsetof(struct gw_jni_route_slot_v1, arg5) == 8,
+               "ARM64 HotSpot slot dispatch ABI");
+#define GW_SLOT_INDEX(name) (offsetof(struct JNINativeInterface, name) / sizeof(void *))
+#define GW_ROUTE_LEAF(name)                                                   \
+  [GW_SLOT_INDEX(name)] = {gw_host_vm_callout, offsetof(struct JNINativeInterface, name)}
+#define GW_ROUTE_TYPED(name)                                                  \
+  [GW_SLOT_INDEX(name)] = {(const void *)gw_host_callout, (uintptr_t)co_##name}
+__attribute__((visibility("hidden")))
+const struct gw_jni_route_slot_v1 gw_host_vm_slots[235] = {
+#include "generated/host-routes.inc"
+};
+#undef GW_ROUTE_TYPED
+#undef GW_ROUTE_LEAF
+#undef GW_SLOT_INDEX
+#endif
 
 const struct gw_host_callout_table gw_host_callout_table = {
     .callout = (const void *)gw_host_callout,

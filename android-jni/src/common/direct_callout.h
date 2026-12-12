@@ -70,6 +70,9 @@ _Static_assert(offsetof(struct domain, sp) == 0 &&
 
 #pragma GCC visibility push(hidden)
 extern const struct gw_host_callout_table gw_host_callout_table;
+#if defined(__ANDROID__) && defined(__aarch64__)
+extern const char gw_host_vm_callout[];
+#endif
 
 /* Assembly trampoline in host/direct_callout.S:
  * x0/rdi = ctx, x1..x4/rsi..r8 = up to 4 int/ptr args, x5/r9 = host_fn,
