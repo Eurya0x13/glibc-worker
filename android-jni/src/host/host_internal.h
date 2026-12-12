@@ -102,12 +102,14 @@ struct binding {
   struct binding_ffi *ffi;
   uint32_t native_shape;
   char result;
+#if GW_ENTRY_LOCAL_REFERENCES && defined(__aarch64__)
+  uint8_t stack_words;
+#endif
 #if GW_ENTRY_LOCAL_REFERENCES
   int entry_local;
 #if defined(__aarch64__)
   uint8_t fast_ref_mask;
-  uint8_t
-      fast_callin; /* 1 = full (with FP), 2 = int-only (no FP save/restore) */
+  uint8_t fast_callin; /* 1 = full (FP or stack), 2 = int registers only */
   uint16_t fast_slot;
 #endif
 #endif

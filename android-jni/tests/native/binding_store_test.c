@@ -1336,7 +1336,28 @@ static void concurrent_guard_scan(void) {
   assert(!pthread_barrier_destroy(&scan.step));
 }
 
+static void arm64_stack_arguments(void) {
+  uintptr_t low = 0x10000;
+  uintptr_t top = low + 16 * 1024;
+  uintptr_t high = top + 4096;
+  assert(!gw_arm64_argument_sp(low, high, top, 1));
+  assert(!gw_arm64_argument_sp(low, high, top + 16, 3));
+  assert(!gw_arm64_argument_sp(low, high, top + 16, 0));
+  assert(!gw_arm64_argument_sp(low, high, high + 16, 1));
+  assert(!gw_arm64_argument_sp(low, high, high - 1, 1));
+  assert(!gw_arm64_argument_sp(low, high, 0, 255));
+  assert(!gw_arm64_argument_sp(UINTPTR_MAX - 31, UINTPTR_MAX,
+                               UINTPTR_MAX - 15, 1));
+  for (int slots = 1; slots <= 255; ++slots) {
+    size_t bytes = (size_t)((slots + 1) / 2) * 16;
+    assert(gw_arm64_argument_sp(low, high, top + bytes, slots) == top);
+    assert(!gw_arm64_argument_sp(low, high, top + bytes - 16, slots));
+    assert(gw_arm64_argument_sp(low, high, high, slots) == high - bytes);
+  }
+}
+
 int main(void) {
+  arm64_stack_arguments();
   recursive_guards();
   cached_guard_stack();
   concurrent_guard_scan();

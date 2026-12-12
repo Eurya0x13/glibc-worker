@@ -5,6 +5,18 @@
 #include <stddef.h>
 #include <jni.h>
 
+/* A full ARM64 entry copies whole JNI slots below the suspended Guest SP.
+   Leave 16 KiB for the callee and nested callbacks before the guard page.
+   This is an admission margin, not a bound on arbitrary native code. */
+static inline uintptr_t gw_arm64_argument_sp(uintptr_t low, uintptr_t high,
+                                             uintptr_t top, uint8_t words) {
+  size_t area = (words * sizeof(uint64_t) + 15) & ~(size_t)15;
+  if (!words || (top & 15) || top > high || top < low ||
+      top - low < area + 16 * 1024)
+    return 0;
+  return top - area;
+}
+
 struct gw_forward_frame {
   void *context;
   uint64_t *module;

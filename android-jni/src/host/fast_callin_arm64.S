@@ -1,6 +1,6 @@
-/* Direct register-passthrough forward call-in for Android ARM64 borrowed
+/* Direct JNI forward call-in for Android ARM64 borrowed
  * carriers. Eliminates Host libffi closure marshalling, 2880-byte fb_call
- * framing, and coroutine domain_swap on the common register-argument path.
+ * framing, and coroutine domain_swap. VM handles allow stacked arguments.
  * In all three entries x29 holds the fixed Host frame base across calls.
  * Publish it for callbacks, then restore sp from the callee-saved register
  * after restoring x18. Overlap FP reads with frame loads and integer argument setup. */
@@ -32,9 +32,9 @@ gw_arm64_fast_callin_idx:
     adrp x16, gw_arm64_fast_bindings
     add x16, x16, :lo12:gw_arm64_fast_bindings
     ldr x17, [x16, w17, uxtw #3]
-    tbnz x17, #0, .Lfast_fp_entry
+    tbnz x17, #0, .Lfast_full_entry
 
-/* Integer/reference-only fast call-in (no FP args/return; skips d0..d7). */
+/* Integer and reference registers only. No d0..d7 or stack arguments. */
 gw_arm64_fast_callin_int:
     .cfi_startproc
     sub sp, sp, #704
@@ -128,7 +128,7 @@ gw_arm64_guest_slot_dispatch:
     b .Ldispatch_slot
 .size gw_arm64_guest_slot_dispatch, .-gw_arm64_guest_slot_dispatch
 
-/* Only a v2 wrapper supplies a JavaThread-owned TLS cache slot in x15. */
+/* TLS-aware wrappers supply a JavaThread-owned cache slot in x15. */
 .balign 16
 .global gw_arm64_guest_tls_dispatch
 .hidden gw_arm64_guest_tls_dispatch
@@ -139,8 +139,7 @@ gw_arm64_guest_tls_dispatch:
     ldr x17, [x17]
     tbz x17, #0, gw_arm64_fast_callin_int
 .size gw_arm64_guest_tls_dispatch, .-gw_arm64_guest_tls_dispatch
-.Lfast_fp_entry:
-    bic x17, x17, #1
+.Lfast_full_entry:
 gw_arm64_fast_callin:
     .cfi_startproc
     sub sp, sp, #768
@@ -152,7 +151,7 @@ gw_arm64_fast_callin:
     .cfi_offset x19, -752
     .cfi_offset x20, -744
     mov x29, sp
-    mov x19, x17
+    bic x19, x17, #3               /* Untag the full-entry binding. */
 
     /* Save incoming JNI argument registers (x1..x7, d0..d7). */
     str x1, [sp, #40]               /* x0 (Host env) is passed separately */
@@ -170,7 +169,9 @@ gw_arm64_fast_callin:
     mov x0, x19
     add x2, sp, #32
     add x3, sp, #160
+    tbnz x17, #1, .Lfast_stack_args
     bl gw_fast_callin_enter
+.Lfast_entered:
     cbz x0, .Lfast_abort
 
     mrs x11, fpsr
@@ -226,6 +227,14 @@ gw_arm64_fast_callin:
     .cfi_def_cfa_offset 0
     ret
 
+/* Only entries with stacked arguments need the original Host SP.
+ * The low tag bit already selected this frame before the SP changed. */
+.Lfast_stack_args:
+    .cfi_def_cfa_offset 768
+    add x5, sp, #768
+    bl gw_fast_stack_enter
+    b .Lfast_entered
+
 .Lfast_abort:
     mov x0, xzr
     fmov d0, xzr
@@ -237,7 +246,7 @@ gw_arm64_fast_callin:
     .cfi_endproc
 .size gw_arm64_fast_callin, .-gw_arm64_fast_callin
 
-/* Direct stack-switch command invocation for borrowed carriers (non-register
+/* Direct stack-switch command invocation for borrowed carriers (libffi
  * native calls, FB_LOAD, FB_UNLOAD, FB_LOOKUP). Avoids coroutine PC conflicts
  * when mixed with gw_arm64_fast_callin and gw_guest_callout.
  *

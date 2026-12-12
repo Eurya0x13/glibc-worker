@@ -350,7 +350,7 @@ static const struct gw_jni_guest_stubs_v1 guest_tls_stubs = {
     2, sizeof guest_tls_stubs, gw_arm64_fast_stubs, gw_arm64_fast_bindings,
     gw_arm64_guest_tls_dispatch};
 
-static int alloc_fast_slot(struct binding *b, int has_fp) {
+static int alloc_fast_slot(struct binding *b, unsigned tag) {
   for (int w = 0; w < GW_ARM64_FAST_SLOTS / 64; w++) {
     uint64_t cur =
         atomic_load_explicit(&fast_slot_bits[w], memory_order_relaxed);
@@ -362,7 +362,7 @@ static int alloc_fast_slot(struct binding *b, int has_fp) {
                                                 memory_order_relaxed)) {
         int slot = w * 64 + bit;
         gw_arm64_fast_bindings[slot] =
-            (struct binding *)((uintptr_t)b | (uintptr_t)(has_fp ? 1U : 0U));
+            (struct binding *)((uintptr_t)b | (uintptr_t)tag);
         return slot;
       }
     }
@@ -405,7 +405,7 @@ _Static_assert(offsetof(struct gw_fast_callin_state, guest_env) == 0 &&
                    offsetof(struct gw_fast_callin_state, domain_ctx) == 16 &&
                    sizeof(struct gw_fast_callin_state) <= 608 &&
                    sizeof(jvalue) == sizeof(uint64_t) &&
-                   _Alignof(struct binding) >= 2,
+                   _Alignof(struct binding) >= 4,
                "ARM64 fast call-in frame ABI");
 
 static __attribute__((noinline, cold)) void fast_callin_throw_quarantined(
@@ -466,10 +466,13 @@ static __attribute__((noinline, cold)) void fast_callin_domain_fail(
 
 static __attribute__((noinline, cold)) void fast_callin_frame_fail(
     JNIEnv *env, struct binding *b, struct gw_fast_callin_state *state,
-    struct gw_carrier_fast_tls *tls, uint64_t provider, uintptr_t platform_tp) {
+    struct gw_carrier_fast_tls *tls, uint64_t provider, uintptr_t platform_tp,
+    enum fb_failure failure) {
   gw_domain_fast_leave_tls(tls, platform_tp);
   fast_callin_unwind_scopes(b, state, tls, provider);
-  fh_throw(env, FB_FAILURE_MEMORY, "Cannot grow Host bridge frames");
+  fh_throw(env, failure, failure == FB_FAILURE_DEPTH
+                             ? "Guest stack exhausted by JNI arguments"
+                             : "Cannot grow Host bridge frames");
   atomic_fetch_add(&gw_host_bridge->errors, 1);
 }
 
@@ -493,11 +496,11 @@ static __attribute__((noinline, cold)) void fast_callin_marshal_fail(
 /* The wrapper owns the local frame only for a VM entry. Native handles
    independently select the prepared module lease and leave xregs intact,
    including SDK dispatch for array, FP and synchronized signatures. */
-enum callin_kind { SDK_FRAME, VM_FRAME };
+enum callin_kind { SDK_FRAME, SDK_STACK_FRAME, VM_FRAME };
 static inline __attribute__((always_inline)) void *fast_callin_enter(
     struct binding *b, JNIEnv *env, uint64_t *xregs,
     struct gw_fast_callin_state *state, void **cache, enum callin_kind kind,
-    int native_handles) {
+    int native_handles, const void *stack_args) {
   /* The TLS object outlives context retirement. Only cache its address.
      The Host, domain and module guards below are checked on every call. */
   struct gw_carrier_fast_tls *tls = cache ? *cache : NULL;
@@ -555,12 +558,28 @@ static inline __attribute__((always_inline)) void *fast_callin_enter(
   struct jni_domain_context *ctx = tls->domain;
   if (__builtin_expect(c->depth + 1 >= FB_DEPTH, 0) &&
       !fb_ensure_frame(ctx->direct_context, c->depth + 1)) {
-    fast_callin_frame_fail(env, b, state, tls, provider, platform_tp);
+    fast_callin_frame_fail(env, b, state, tls, provider, platform_tp,
+                           FB_FAILURE_MEMORY);
     return NULL;
   }
 
   state->guest_env = ctx->guest_env;
   state->guest_sp = (ctx->exchange.guest.sp - 16) & ~(uintptr_t)15;
+  if (kind == SDK_STACK_FRAME) {
+    /* The Host argument area stays live and GC-visible for the whole
+       invocation. Copy only the outgoing ABI slots, including JNI handles,
+       below the suspended Guest frame. A nested call gets its own area. */
+    uintptr_t sp = gw_arm64_argument_sp(
+        ctx->exchange.stack_low, ctx->exchange.stack_high,
+        ctx->exchange.guest.sp, b->stack_words);
+    if (!native_handles || !stack_args || !sp) {
+      fast_callin_frame_fail(env, b, state, tls, provider, platform_tp,
+                             FB_FAILURE_DEPTH);
+      return NULL;
+    }
+    memcpy((void *)sp, stack_args, b->stack_words * sizeof(uint64_t));
+    state->guest_sp = sp;
+  }
   state->domain_ctx = ctx;
   state->host_ctx = c;
   state->tls = tls;
@@ -731,12 +750,21 @@ static inline __attribute__((always_inline)) uint64_t fast_callin_leave(
 __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
     struct binding *b, JNIEnv *env, uint64_t *xregs,
     struct gw_fast_callin_state *state, void **cache) {
-  return fast_callin_enter(b, env, xregs, state, cache, SDK_FRAME, gw_vm_handles);
+  return fast_callin_enter(b, env, xregs, state, cache, SDK_FRAME, gw_vm_handles,
+                           NULL);
 }
 
 __attribute__((visibility("hidden"))) uint64_t gw_fast_callin_leave(
     struct binding *b, struct gw_fast_callin_state *state, uint64_t raw_ret) {
   return fast_callin_leave(b, state, raw_ret, SDK_FRAME, gw_vm_handles);
+}
+
+/* Only the full SDK entry can supply a suspended Host argument area. */
+__attribute__((visibility("hidden"))) void *gw_fast_stack_enter(
+    struct binding *b, JNIEnv *env, uint64_t *xregs,
+    struct gw_fast_callin_state *state, void **cache, const void *stack_args) {
+  return fast_callin_enter(b, env, xregs, state, cache, SDK_STACK_FRAME, 1,
+                           stack_args);
 }
 
 /* This frame lives on the Host stack across Guest callbacks. The JavaThread
@@ -765,7 +793,7 @@ static void *inline_callin_enter(void *binding, JNIEnv *env, uint64_t *xregs,
                                  struct gw_jni_guest_carrier_v3 *carrier) {
   struct inline_callin_frame *frame = storage;
   void *target = fast_callin_enter(binding, env, xregs, &frame->state,
-                                   &carrier->tls, VM_FRAME, gw_vm_handles);
+                                   &carrier->tls, VM_FRAME, gw_vm_handles, NULL);
   if (target) {
     frame->carrier = carrier;
     frame->previous_sp = carrier->guest_sp;
@@ -794,7 +822,8 @@ _Static_assert(sizeof(struct gw_fast_callin_state) <= 576,
 
 static __attribute__((noinline)) void *vm_compat_enter(
     void *binding, JNIEnv *env, uint64_t *xregs, void *storage, void **cache) {
-  return fast_callin_enter(binding, env, xregs, storage, cache, VM_FRAME, 0);
+  return fast_callin_enter(binding, env, xregs, storage, cache, VM_FRAME, 0,
+                           NULL);
 }
 
 static __attribute__((noinline)) uint64_t vm_compat_leave(
@@ -808,7 +837,7 @@ static void *vm_callin_enter(void *binding, JNIEnv *env, uint64_t *xregs,
   if (!gw_vm_handles)
     return vm_compat_enter(binding, env, xregs, storage, &carrier->tls);
   return fast_callin_enter(binding, env, xregs, storage, &carrier->tls, VM_FRAME,
-                           1);
+                           1, NULL);
 }
 
 static uint64_t vm_callin_leave(void *binding, void *storage, uint64_t result) {
@@ -894,14 +923,26 @@ int fh_binding_prepare(struct binding *b, uint64_t module, uintptr_t guest,
         int_regs++;
       }
     }
-    if (int_regs <= 6 && fp_regs <= 8) {
+    /* AAPCS64, stage C. JNI has only scalar or pointer parameters. JNI
+       reserves x0 and x1. Each remaining argument beyond its own register
+       bank occupies one eight-byte stack slot in original argument order.
+       The token path still needs libffi to translate stacked references. */
+    _Static_assert(GW_JNI_MAX_ARGS <= UINT8_MAX, "stack slot count");
+    int words = (int_regs > 6 ? int_regs - 6 : 0) +
+                (fp_regs > 8 ? fp_regs - 8 : 0);
+    if (!words || gw_vm_handles) {
       if (gw_vm_handles) gw_dlopen_prepare_scope(module, &b->scope);
-      int has_fp =
-          fp_regs > 0 || plan.result == 'F' || plan.result == 'D';
-      int slot = alloc_fast_slot(b, has_fp);
+      /* The full-entry tag also keeps interpreter inlining from discarding
+         the original SP before the SDK can read stack arguments. */
+      int full = words || fp_regs || plan.result == 'F' || plan.result == 'D';
+      /* Bit 0 hands the binding to the full SDK entry. Bit 1 selects
+         stacked arguments there. HotSpot only inlines untagged entries. */
+      unsigned tag = words ? 3U : full ? 1U : 0U;
+      int slot = alloc_fast_slot(b, tag);
       if (slot >= 0) {
+        b->stack_words = (uint8_t)words;
         b->fast_ref_mask = ref_mask;
-        b->fast_callin = has_fp ? 1 : 2;
+        b->fast_callin = full ? 1 : 2;
         b->fast_slot = (uint16_t)slot;
         b->code = (void *)(gw_arm64_fast_stubs +
                            (size_t)slot * GW_ARM64_FAST_STUB_STRIDE);

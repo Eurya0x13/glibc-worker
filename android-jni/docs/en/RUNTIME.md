@@ -72,11 +72,19 @@ registry expands in blocks and reuses retired slots. Ordinary JNI calls can
 execute concurrently. Reentry on the current carrier uses nested call frames.
 A symbol lookup uses the GNU owner and needs no carrier on the calling thread.
 
-Incoming local references for multi-reference native entries use slots in
-the caller's frame. A nested call on the same carrier can resolve an outer
-frame's live tokens. Deleting a local or returning from its entry invalidates
-the corresponding token. References created by Guest JNI calls and shared
-global references retain their existing lifetime rules.
+With the [shared environment and VM handles](README.md#optional-bamboojdk-21-jni-routing),
+HotSpot keeps the original JNI handles live through each call. On ARM64 the
+bridge counts integer and floating-point arguments separately at binding time.
+When an argument exceeds its register bank, the full entry copies just the
+outgoing stack slots onto the aligned Guest stack, in order. Reference slots
+carry the original handles. Each reentry uses space below the suspended Guest
+frame. The bridge reserves 16 KiB below the argument area for native entry.
+Insufficient space raises `StackOverflowError` before calling the target.
+
+In token mode, incoming references use slots in the caller's frame. Nested
+calls can resolve a live outer token. Deleting a local or returning from its
+entry invalidates its token. Signatures with stack arguments in this mode
+and bindings without a free ARM64 stub use the libffi path.
 
 ELF constructors, destructors and symbol resolvers run on the GNU owner.
 They must finish independently of JNI and threads waiting for Guest symbol
