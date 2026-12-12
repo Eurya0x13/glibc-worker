@@ -141,9 +141,9 @@ static void *closer(void *opaque) {
   return NULL;
 }
 
-static void cross_thread(uint64_t id) {
+static void cross_thread(uint64_t id, void **cache) {
   unsigned before = closes;
-  CHECK(gw_dlopen_scope_enter(id));
+  CHECK(gw_dlopen_scope_enter_cached(id, cache));
   CHECK(gw_dlopen_enter(id));
   struct closing test = {.id = id, .foreign_leave = -1};
   pthread_t thread;
@@ -155,6 +155,7 @@ static void cross_thread(uint64_t id) {
 
   CHECK(!atomic_load(&test.foreign_leave) && !atomic_load(&test.done));
   CHECK(!gw_dlopen_scope_enter(id) && !gw_dlopen_enter(id));
+  CHECK(!gw_dlopen_scope_enter_cached(id, cache));
   struct gw_loader_error error;
   void *entry = (void *)(uintptr_t)1;
   CHECK(api->find(NULL, id, "scope", NULL, &entry, &error) == GW_ERROR &&
@@ -165,7 +166,7 @@ static void cross_thread(uint64_t id) {
   CHECK(api->module_state(id) == GW_MODULE_CLOSING && closes == before &&
         !atomic_load(&test.done));
 
-  CHECK(gw_dlopen_scope_leave(id));
+  CHECK(gw_dlopen_scope_leave_cached(id, *cache));
   CHECK(!pthread_join(thread, NULL));
   CHECK(test.result == GW_OK && atomic_load(&test.done) &&
         closes == before + 1);
@@ -248,14 +249,30 @@ int main(void) {
   CHECK(gw_dlopen_scope_leave(a));
   gw_dlopen_leave(a);
 
-  cross_thread(a);
+  /* JNI reuses this thread node across providers and module generations.
+     Cached and ordinary calls must share the same scope depth. */
+  void *cache = NULL;
+  CHECK(gw_dlopen_scope_enter_cached(a, &cache) && cache);
+  CHECK(gw_dlopen_scope_enter_cached(b, &cache));
+  CHECK(gw_dlopen_scope_enter(a));
+  CHECK(gw_dlopen_scope_leave_cached(a, cache));
+  busy(a, b);
+  CHECK(gw_dlopen_scope_leave(b));
+  CHECK(gw_dlopen_scope_leave_cached(a, cache));
+  CHECK(!gw_dlopen_scope_leave_cached(a, cache));
+
+  cross_thread(a, &cache);
 
   CHECK(api->open(NULL, paths[0], GW_OPEN_GUEST, &modules[0], &error) == GW_OK);
   uint64_t reused = modules[0].handle;
   CHECK(reused != a && fb_module_index(reused) == fb_module_index(a));
   CHECK(api->module_state(a) == GW_MODULE_STALE);
   CHECK(!gw_dlopen_scope_enter(a) && !gw_dlopen_enter(a));
-  CHECK(gw_dlopen_scope_enter(reused) && gw_dlopen_enter(reused));
+  CHECK(!gw_dlopen_scope_enter_cached(a, &cache));
+  CHECK(gw_dlopen_scope_enter_cached(reused, &cache) &&
+        gw_dlopen_enter(reused));
+  CHECK(!gw_dlopen_scope_enter_cached(a, &cache));
+  CHECK(!gw_dlopen_scope_leave_cached(a, cache));
 
   CHECK(!gw_dlopen_scope_leave(a));
   gw_dlopen_leave(a);

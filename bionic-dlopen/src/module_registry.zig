@@ -25,7 +25,8 @@ inline fn compilerBarrier() void {
     asm volatile ("" ::: .{ .memory = true });
 }
 
-fn initMembarrier() bool {
+noinline fn initMembarrier() bool {
+    @branchHint(.cold);
     const query = linux.syscall2(.membarrier, membarrier_cmd_query, 0);
     if (@as(isize, @bitCast(query)) >= 0 and (query & membarrier_cmd_private_expedited) != 0) {
         const reg = linux.syscall2(.membarrier, membarrier_cmd_register_private_expedited, 0);
@@ -89,6 +90,14 @@ const SlotState = packed struct(u64) {
     admitted: bool = false,
     closing: bool = false,
     padding: u30 = 0,
+
+    inline fn permits(self: SlotState, generation: Generation, initializing: bool) bool {
+        // The common LIVE state is a single word comparison. Before
+        // publication only the thread running the load callback may enter.
+        const live = SlotState{ .generation = generation, .admitted = true };
+        if (@as(u64, @bitCast(self)) == @as(u64, @bitCast(live))) return true;
+        return initializing and self.generation == generation;
+    }
 };
 
 const Lifetime = struct {
@@ -363,25 +372,23 @@ fn quarantine() callconv(.c) void {
     expeditedBarrier();
 }
 
-fn scopeEnterWithNode(raw: u64, node: *ThreadNode) c_int {
+inline fn scopeEnterWithNode(raw: u64, node: *ThreadNode) c_int {
     const id = Handle.decode(raw) orelse return 0;
     const index = id.slot.index();
     const cur = node.loadLease(index);
     const slot = &registry.slots[index];
 
+    const st = slot.lifetime.snapshotFast();
+    if (registry.quarantined.load(.monotonic) or !st.permits(id.generation, cur.initializing)) return 0;
     if (cur.scopes != 0) {
+        @branchHint(.unlikely);
         if (cur.generation != id.generation or cur.scopes == std.math.maxInt(u31)) return 0;
-        const st = slot.lifetime.snapshotFast();
-        if (registry.quarantined.load(.monotonic) or st.generation != id.generation or (!st.admitted and !cur.initializing)) return 0;
         var next = cur;
         next.scopes += 1;
         node.storeLease(index, next, .monotonic);
         return 1;
     }
-
     if (cur.initializing and cur.generation != id.generation) return 0;
-    const st = slot.lifetime.snapshotFast();
-    if (registry.quarantined.load(.monotonic) or st.generation != id.generation or (!st.admitted and !cur.initializing)) return 0;
 
     const next = LeaseBits{
         .generation = id.generation,
@@ -398,7 +405,8 @@ fn scopeEnterWithNode(raw: u64, node: *ThreadNode) c_int {
 
     const st2: SlotState = @bitCast(if (fast) slot.lifetime.word.load(.monotonic) else slot.lifetime.word.load(.seq_cst));
     const q2 = if (fast) registry.quarantined.load(.monotonic) else registry.quarantined.load(.seq_cst);
-    if (q2 or st2.generation != id.generation or (!st2.admitted and !cur.initializing)) {
+    if (q2 or !st2.permits(id.generation, cur.initializing)) {
+        @branchHint(.unlikely);
         var restored = cur;
         restored.scopes = 0;
         restored.clearWhenEmpty();
@@ -425,7 +433,7 @@ fn scopeEnterCached(raw: u64, node_cache: *?*anyopaque) callconv(.c) c_int {
     return scopeEnterWithNode(raw, node);
 }
 
-fn scopeLeaveWithNode(raw: u64, node: *ThreadNode) c_int {
+inline fn scopeLeaveWithNode(raw: u64, node: *ThreadNode) c_int {
     const id = Handle.decode(raw) orelse return 0;
     const index = id.slot.index();
     var cur = node.loadLease(index);
@@ -433,6 +441,7 @@ fn scopeLeaveWithNode(raw: u64, node: *ThreadNode) c_int {
 
     cur.scopes -= 1;
     if (cur.scopes != 0) {
+        @branchHint(.unlikely);
         node.storeLease(index, cur, .monotonic);
         return 1;
     }

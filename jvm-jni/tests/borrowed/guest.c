@@ -243,6 +243,16 @@ JNIEXPORT jint JNICALL Java_probe_borrowed_NativeMethods_reenterWithArguments(
   return result + 1;
 }
 
+JNIEXPORT jobject JNICALL Java_probe_borrowed_NativeMethods_mixedEntry(
+    JNIEnv *env, jobject self, jobject alias, jint a, jobject absent,
+    jdouble weight, jlong b, jint c, jobject last) {
+  if (a != 17 || absent || weight != 2.5 || b != INT64_C(0x100000001) ||
+      c != -7 || !(*env)->IsSameObject(env, self, alias)) {
+    return NULL;
+  }
+  return last;
+}
+
 JNIEXPORT jobject JNICALL Java_probe_borrowed_NativeMethods_returnEntryArgument(
     JNIEnv *env, jobject self, jobject kept, jobject absent) {
   (void)env;

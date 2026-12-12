@@ -424,9 +424,9 @@ static __attribute__((noinline, cold)) void fast_callin_unwind_scopes(
     struct binding *b, struct gw_fast_callin_state *state,
     struct gw_carrier_fast_tls *tls, uint64_t provider) {
   if (provider) {
-    gw_loader_scope_leave_cached(provider, tls->module_thread);
+    gw_dlopen_scope_leave_cached(provider, tls->module_thread);
   }
-  gw_loader_scope_leave_cached(b->module, tls->module_thread);
+  gw_dlopen_scope_leave_cached(b->module, tls->module_thread);
   gw_host_binding_guard_leave(&state->guard, &b->active);
 }
 
@@ -485,12 +485,12 @@ __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
   gw_host_binding_guard_enter_cached(b, &b->active, &state->guard,
                                      &tls->binding_thread);
   if (__builtin_expect(
-          !gw_loader_scope_enter_cached(b->module, &tls->module_thread), 0)) {
+          !gw_dlopen_scope_enter_cached(b->module, &tls->module_thread), 0)) {
     gw_host_binding_guard_leave(&state->guard, &b->active);
     fh_throw(env, FB_FAILURE_STATE, "Guest binding or its provider is retired");
     return NULL;
   }
-  if (__builtin_expect(provider && !gw_loader_scope_enter_cached(
+  if (__builtin_expect(provider && !gw_dlopen_scope_enter_cached(
                                        provider, &tls->module_thread),
                        0)) {
     fast_callin_unwind_scopes(b, state, tls, 0);
@@ -547,10 +547,9 @@ __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
   (*ctx->guest_depth)++;
   *ctx->guest_module = b->module;
 
-  unsigned mask = b->fast_ref_mask;
 #ifndef GW_TEST_LOCAL_REF_COUNTS
   if (__builtin_expect(
-          !mask || tls->epoch_end - tls->epoch_next >= 8 ||
+          tls->epoch_end - tls->epoch_next >= 8 ||
               gw_entry_refs_lease(&tls->epoch_next, &tls->epoch_end),
           1)) {
     uint64_t first = tls->epoch_next;
@@ -561,7 +560,15 @@ __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
     ef->has_table_refs = 0;
     ef->callback_live = 0;
     ef->overflow = NULL;
+    // x1 is always the receiver or class. Most scalar methods have no
+    // other references, so consume it without a bit scan or indexed loads.
     unsigned count = 0;
+    if (__builtin_expect(xregs[1] != 0, 1)) {
+      ef->references[0] = (jobject)(uintptr_t)xregs[1];
+      xregs[1] = (uintptr_t)gw_entry_ref_encode(first);
+      count = 1;
+    }
+    unsigned mask = b->fast_ref_mask & ~1U;
     while (mask) {
       int bit = __builtin_ctz(mask);
       mask &= mask - 1;
@@ -657,9 +664,9 @@ __attribute__((visibility("hidden"))) uint64_t gw_fast_callin_leave(
 
   gw_domain_fast_leave_tls(tls, state->platform_tp);
   if (__builtin_expect(state->provider != 0, 0)) {
-    gw_loader_scope_leave_cached(state->provider, tls->module_thread);
+    gw_dlopen_scope_leave_cached(state->provider, tls->module_thread);
   }
-  gw_loader_scope_leave_cached(b->module, tls->module_thread);
+  gw_dlopen_scope_leave_cached(b->module, tls->module_thread);
   gw_host_binding_guard_leave(&state->guard, &b->active);
   return out;
 }

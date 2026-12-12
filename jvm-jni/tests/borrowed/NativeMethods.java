@@ -50,6 +50,8 @@ public final class NativeMethods {
   private native Object roundtripCallbackLocals();
   private native int reenterWithArguments(Object kept, Object erased, Object absent, int depth);
   private native Object returnEntryArgument(Object kept, Object absent);
+  private native Object mixedEntry(
+      Object alias, int a, Object absent, double weight, long b, int c, Object last);
   private native boolean verifyWideLocalArguments(Object a0, Object a1, Object a2, Object a3,
       Object a4, Object a5, Object a6, Object a7, Object a8, Object a9, Object a10, Object a11,
       Object a12, Object a13, Object a14, Object a15, Object a16, Object a17, Object a18,
@@ -118,6 +120,14 @@ public final class NativeMethods {
 
     Object kept = new Object();
     Object erased = new Object();
+    // On ARM64 the last reference is in x7. Cross a reference epoch lease
+    // boundary while a null argument leaves a hole in the reference mask.
+    for (int i = 0; i < 2048; i++) {
+      Object last = (i & 1) == 0 ? kept : erased;
+      if (mixedEntry(this, 17, null, 2.5, 0x100000001L, -7, last) != last) {
+        throw new AssertionError("Mixed JNI register arguments changed at " + i);
+      }
+    }
     if (reenterWithArguments(kept, erased, null, DEEP_REENTRY) != DEEP_REENTRY + 1) {
       throw new AssertionError("Nested multi-argument JNI reference lifetime changed");
     }

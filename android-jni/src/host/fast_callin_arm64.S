@@ -44,14 +44,14 @@ gw_arm64_fast_callin_int:
     mov x29, sp
     mov x19, x17
 
-    stp x0, x1, [sp, #32]
+    str x1, [sp, #40]               /* x0 (Host env) is passed separately */
     stp x2, x3, [sp, #48]
     stp x4, x5, [sp, #64]
     stp x6, x7, [sp, #80]
 
     /* void *gw_fast_callin_enter(b, env, xregs, &state) */
+    mov x1, x0
     mov x0, x19
-    ldr x1, [sp, #32]
     add x2, sp, #32
     add x3, sp, #96
     bl gw_fast_callin_enter
@@ -67,12 +67,11 @@ gw_arm64_fast_callin_int:
     mrs x11, fpsr
     stp x10, x11, [x20, #192]       /* ctx->exchange.host.saved[21..22] */
 
-    ldr x0, [sp, #96]               /* state.guest_env */
+    ldp x0, x9, [sp, #96]           /* state.guest_env, state.guest_sp */
     ldr x1, [sp, #40]
     ldp x2, x3, [sp, #48]
     ldp x4, x5, [sp, #64]
     ldp x6, x7, [sp, #80]
-    ldr x9, [sp, #104]              /* state.guest_sp (16-byte aligned) */
 
     mov sp, x9
     blr x16
@@ -129,8 +128,8 @@ gw_arm64_fast_callin:
     mov x29, sp
     mov x19, x17
 
-    /* Save incoming JNI argument registers (x0..x7, d0..d7). */
-    stp x0, x1, [sp, #32]
+    /* Save incoming JNI argument registers (x1..x7, d0..d7). */
+    str x1, [sp, #40]               /* x0 (Host env) is passed separately */
     stp x2, x3, [sp, #48]
     stp x4, x5, [sp, #64]
     stp x6, x7, [sp, #80]
@@ -140,8 +139,8 @@ gw_arm64_fast_callin:
     stp d6, d7, [sp, #144]
 
     /* void *gw_fast_callin_enter(b, env, xregs, &state) */
+    mov x1, x0
     mov x0, x19
-    ldr x1, [sp, #32]
     add x2, sp, #32
     add x3, sp, #160
     bl gw_fast_callin_enter
@@ -159,7 +158,7 @@ gw_arm64_fast_callin:
     stp x10, x11, [x20, #192]       /* ctx->exchange.host.saved[21..22] */
 
     /* Load Guest JNIEnv* into x0 and encoded/passthrough args into x1..x7, d0..d7. */
-    ldr x0, [sp, #160]              /* state.guest_env */
+    ldp x0, x9, [sp, #160]          /* state.guest_env, state.guest_sp */
     ldr x1, [sp, #40]
     ldp x2, x3, [sp, #48]
     ldp x4, x5, [sp, #64]
@@ -168,7 +167,6 @@ gw_arm64_fast_callin:
     ldp d2, d3, [sp, #112]
     ldp d4, d5, [sp, #128]
     ldp d6, d7, [sp, #144]
-    ldr x9, [sp, #168]              /* state.guest_sp (16-byte aligned) */
 
     mov sp, x9
     blr x16
@@ -190,11 +188,10 @@ gw_arm64_fast_callin:
     mov sp, x9
 
     /* Preserve integer/pointer return (x0) and FP return (d0) across leave. */
-    str x0, [sp, #32]
     str d0, [sp, #96]
+    mov x2, x0
     mov x0, x19
     add x1, sp, #160
-    ldr x2, [sp, #32]
     bl gw_fast_callin_leave
 
     ldr d0, [sp, #96]
