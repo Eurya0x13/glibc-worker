@@ -33,8 +33,8 @@ Android also needs NDK toolchain options. The JDK builds Java 8 helper JARs only
 Existing protocols, exports and public JNI loader ABI are retained. The historical `jre_library_path` field in host configuration v2 is forwarded only to the optional adapter; this project does not infer private JRE layouts from it.
 
 On ARM64 a VM can query the optional stub tables in the same header. Query
-V3 first, then V2 and V1 if the newer symbol is absent. A present getter
-returning null disables generated Guest wrappers. The VM must keep the
+V5 first, then V3, V2 and V1 in order when a symbol is absent. If the
+selected getter returns null, use ordinary JNI wrappers. The VM must keep the
 bridge mapped while generated code may call it. V3 exposes per-carrier
 TLS and nested Guest stack state. The VM owns the frame. The bridge checks
 module lifetime and routes callbacks. Private Guest environments and
