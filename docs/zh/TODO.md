@@ -69,8 +69,9 @@ Host 负责 VM 入口、JNI 引用、异常和进程信号链。Guest 负责 GNU
 - [x] 用原版 SQLite 和 Zstd 验证解包、回调、GC、异常、回收和重载。
   [借用载体测试](../../jvm-jni/tests/borrowed/README.md)另行覆盖注册、栈参数、
   数组释放模式及 JNI 函数表替换。装卸载计时与稳态调用分开采集。
-- [ ] 验证 SQLite 在 Android 默认运行时名称下选择 GNU 资源的接入方式。
-  当前 SQLite 测试临时使用标准 OpenJDK 名称，在关闭类加载器后恢复原值。
+- [x] 保留 Android 默认运行时名称，通过 `org.sqlite.lib.path` 和
+  `org.sqlite.lib.name` 让原版 SQLite 驱动加载随 APK 安装的 GNU 库。
+  另测 JAR 自动解包时，测试临时改用标准 OpenJDK 名称，随后恢复原值。
 - [ ] 如需支持显式驻留到进程退出的绑定，先定义代码提供者的固定和释放规则，
   再评估省去逐次映像计数的收益。可卸载模组仍须保留借用与 TLS 协调。
 

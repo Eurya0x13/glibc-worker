@@ -56,23 +56,12 @@ final class Codecs {
       input[i] = (byte) ((i / 15) ^ i);
     }
 
-    // Snappy and SQLite use the runtime name to select Android resources.
-    // Exercise their GNU builds and leave extraction to the original JARs.
+    // Snappy maps Android to its 32-bit ARM resource.
     boolean snappy = "snappy".equals(codec);
-    boolean sqlite = "sqlite".equals(codec);
-    URL[] urls = sqlite
-        ? new URL[] {jar.resolveSibling("methods.jar").toUri().toURL(), jar.toUri().toURL()}
-        : new URL[] {jar.toUri().toURL()};
     String runtime = System.getProperty("java.runtime.name");
-    if (snappy || sqlite) {
-      System.setProperty("java.runtime.name", "OpenJDK Runtime Environment");
-    }
-    try (URLClassLoader loader = new URLClassLoader(urls, Codecs.class.getClassLoader())) {
-      if (sqlite) {
-        loader.loadClass("probe.borrowed.SqliteProbe").getMethod("verify").invoke(null);
-        if (!Payload.mappedImage(image)) throw new AssertionError("Missing Guest SQLite");
-        return new WeakReference<>(loader);
-      }
+    if (snappy) System.setProperty("java.runtime.name", "OpenJDK Runtime Environment");
+    try (URLClassLoader loader =
+             new URLClassLoader(new URL[] {jar.toUri().toURL()}, Codecs.class.getClassLoader())) {
       if (!Arrays.equals(input, roundTrip(loader, codec, input)) || !Payload.mappedImage(image)) {
         throw new AssertionError("Original JNI image did not round-trip " + codec);
       }
@@ -89,14 +78,59 @@ final class Codecs {
       }
       return new WeakReference<>(loader);
     } finally {
-      if (snappy || sqlite) {
-        if (runtime == null) {
-          System.clearProperty("java.runtime.name");
-        } else {
-          System.setProperty("java.runtime.name", runtime);
-        }
+      if (snappy) restoreProperty("java.runtime.name", runtime);
+    }
+  }
+
+  private static void restoreProperty(String key, String saved) {
+    if (saved == null) System.clearProperty(key);
+    else System.setProperty(key, saved);
+  }
+
+  private static WeakReference<ClassLoader> invokeSqlite(
+      Path jar, String image, Path installed) throws Exception {
+    String runtime = System.getProperty("java.runtime.name");
+    String path = System.getProperty("org.sqlite.lib.path");
+    String name = System.getProperty("org.sqlite.lib.name");
+    URL[] urls = {jar.resolveSibling("methods.jar").toUri().toURL(), jar.toUri().toURL()};
+    try (URLClassLoader loader = new URLClassLoader(urls, Codecs.class.getClassLoader())) {
+      if (installed == null) {
+        // Let the original JAR select and extract its GNU resource.
+        System.clearProperty("org.sqlite.lib.path");
+        System.clearProperty("org.sqlite.lib.name");
+        System.setProperty("java.runtime.name", "OpenJDK Runtime Environment");
+      } else {
+        // Point the driver at the packaged image with the runtime name untouched.
+        System.setProperty("org.sqlite.lib.path", installed.toString());
+        System.setProperty("org.sqlite.lib.name", image);
+      }
+      loader.loadClass("probe.borrowed.SqliteProbe").getMethod("verify").invoke(null);
+      if (!Payload.mappedImage(image)) throw new AssertionError("Missing Guest SQLite");
+      return new WeakReference<>(loader);
+    } finally {
+      restoreProperty("org.sqlite.lib.path", path);
+      restoreProperty("org.sqlite.lib.name", name);
+      if (installed == null) restoreProperty("java.runtime.name", runtime);
+    }
+  }
+
+  private static void runSqlite(Path jar, Path installed) throws Exception {
+    String image = "libtrial_sqlite.so";
+    String runtime = System.getProperty("java.runtime.name");
+    String path = System.getProperty("org.sqlite.lib.path");
+    String name = System.getProperty("org.sqlite.lib.name");
+    for (int cycle = 0; cycle < 2; ++cycle) {
+      long previous = Payload.lastGuestHandle();
+      WeakReference<ClassLoader> loader = invokeSqlite(jar, image, installed);
+      awaitRetirement(loader, previous, image, false);
+      if (!java.util.Objects.equals(runtime, System.getProperty("java.runtime.name"))
+          || !java.util.Objects.equals(path, System.getProperty("org.sqlite.lib.path"))
+          || !java.util.Objects.equals(name, System.getProperty("org.sqlite.lib.name"))) {
+        throw new AssertionError("SQLite test changed process properties");
       }
     }
+    System.out.println("SQLite reload passed source=" + (installed == null ? "jar" : "installed")
+        + " runtime=" + runtime);
   }
 
   static void measureZstd(Path files) throws Exception {
@@ -585,8 +619,8 @@ final class Codecs {
     Payload.retireWhenIdle();
   }
 
-  static void run(Path files) throws Exception {
-    for (String codec : new String[] {"snappy", "lz4", "zstd", "sqlite"}) {
+  static void run(Path files, Path installed) throws Exception {
+    for (String codec : new String[] {"snappy", "lz4", "zstd"}) {
       Path jar = files.resolve(codec + ".jar");
       if (!Files.isRegularFile(jar)) {
         continue;
@@ -604,6 +638,12 @@ final class Codecs {
       }
       System.out.println(
           "Original JNI round-trip and reload passed " + codec + ", resident=" + staysMapped);
+    }
+    Path sqlite = files.resolve("sqlite.jar");
+    if (Files.isRegularFile(sqlite)) {
+      runSqlite(sqlite, installed);
+      runSqlite(sqlite, null);
+      System.out.println("Original JNI round-trip and reload passed sqlite, resident=false");
     }
   }
 }

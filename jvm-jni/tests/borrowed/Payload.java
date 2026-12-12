@@ -319,7 +319,7 @@ public final class Payload {
     Throwable[] failure = {null};
     Thread carrier = new Thread(() -> {
       try {
-        Codecs.run(Paths.get(jar).getParent());
+        Codecs.run(Paths.get(jar).getParent(), Paths.get(image).getParent());
         retireWhenIdle();
       } catch (Throwable error) {
         failure[0] = error;
@@ -465,7 +465,7 @@ public final class Payload {
     verifyCycle(url, image, 1, mixed);
     verifyCycle(url, image, 2, mixed);
     verifyConcurrentUnload(url, image);
-    Codecs.run(Paths.get(jar).getParent());
+    Codecs.run(Paths.get(jar).getParent(), Paths.get(image).getParent());
     retireWhenIdle();
   }
 

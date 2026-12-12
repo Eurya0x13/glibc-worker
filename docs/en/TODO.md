@@ -98,8 +98,10 @@ Compatibility modes still support a private environment and reference tokens.
   exceptions, retirement and reload. The [borrowed carrier tests](../../jvm-jni/tests/borrowed/README.md)
   also cover registration, stack arguments, array release modes and JNI
   function table replacement. Image lifetime and steady calls were timed separately.
-- [ ] Verify how to select the GNU SQLite image with the default Android runtime
-  name. Each SQLite test restores the runtime name after closing its loader.
+- [x] With the default Android runtime name, the original SQLite driver loads
+  the packaged GNU library via `org.sqlite.lib.path` and `org.sqlite.lib.name`.
+  The separate JAR extraction test temporarily selects the standard OpenJDK
+  runtime name and restores it after each load.
 - [ ] Define code provider ownership for explicit process-lifetime bindings
   before evaluating the cost of removing per-call image accounting.
   Unloadable modules still require borrowing and TLS coordination.

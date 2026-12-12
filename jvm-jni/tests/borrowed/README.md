@@ -150,10 +150,14 @@ SDK's x18 guard for this image. Twenty simultaneous streams exercise carrier
 growth, compression, decompression and close, then retire their carriers.
 
 Pass `--sqlite PATH` with the original Xerial sqlite-jdbc 3.41.2.2 JAR for
-a functional run. The fixture temporarily sets `java.runtime.name` to
-`OpenJDK Runtime Environment` so the driver extracts its GNU Linux library.
-It restores the property after each run. Two independent class loaders
-exercise transactions, rollback after a duplicate key, UTF-8 text and
+a functional run. The first two class loaders use `org.sqlite.lib.path`
+and `org.sqlite.lib.name` to load the packaged GNU image with Android's
+default `java.runtime.name`. Two more loaders exercise extraction by the
+original JAR. Only those two temporarily set `java.runtime.name` to
+`OpenJDK Runtime Environment` to select the GNU Linux resource. The test
+checks that all three properties are restored after each load.
+
+Each loader exercises transactions, rollback after a duplicate key, UTF-8 text and
 blobs from one byte through 1 MiB. A Java SQL function reenters JNI and
 requests GC. Each loader deregisters its driver, then the test checks
 Guest handle retirement and image removal before loading again.
