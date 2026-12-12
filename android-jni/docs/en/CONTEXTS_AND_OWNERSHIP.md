@@ -39,7 +39,9 @@ Guest thread until detach. Private thread records, pthread and allocator
 state remain domain-owned. Per-context reference indexes use Zig dynamic
 vectors. Growing indexes never moves published reference slots.
 
-An admitted borrowed carrier owns the local tokens for its native entry.
+When VM handles are active, borrowed Java threads use the VM's JNI handles
+and local frames. In token mode, an admitted borrowed carrier owns the
+local tokens for its native entry.
 The Zig ledger stores incoming references and callback results inline
 and grows overflow storage on the same carrier. An inner VM local frame
 can retire its tokens while preserving the outer entry's references.
@@ -58,6 +60,12 @@ A Host-origin context moves from reserved to running after adoption succeeds. Ca
 ## Class registration and handoff
 
 One logical module owns a Java class's bridged native registration at a time. Weak class references do not extend ClassLoader lifetime.
+
+The Host snapshots the method table for each nonempty `RegisterNatives`
+call. One synchronous request to the GNU loader owner resolves every
+address individually. The Host checks ownership and acquires the required
+provider scopes before replacing addresses in its private copy with the
+corresponding trampolines. Independent JNI calls stay in program order.
 
 1. RegisterNatives reserves the class and holds module scope before publishing. Concurrent updates to a class with registration/unregistration in flight explicitly fail.
 2. Preparation failure before VM entry withdraws new unpublished records/trampolines. VM RegisterNatives may partially publish even on failure; retain ownership/trampolines until safe unregister/unload.

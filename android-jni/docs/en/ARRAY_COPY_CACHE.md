@@ -23,6 +23,14 @@ the original carrier exits. The SDK retains no array pointers on this path.
 Use the borrowed fixture's `--boundary-cost handles` to check lifetimes
 and `--boundary-cost elements` to measure different sizes.
 
+BambooJDK selects a pool by the number of bytes in the primitive array.
+It provides 16 slots for copies up to 1 KiB and 16 separate slots for copies
+over 1 KiB through 16 KiB. The two pools never evict each other. Copies
+from 1 MiB through 8 MiB use up to eight buffers with a combined 32 MiB
+budget. If no slot is available or the size falls between pools, HotSpot
+uses its usual allocation path. An empty array keeps the VM's usual
+empty-array result. A commit keeps the buffer leased until final release.
+
 ## SDK fallback
 
 When the VM route is unavailable, `src/host/array_copy.zig` manages the

@@ -26,7 +26,7 @@ Guest `AttachCurrentThread` / `AttachCurrentThreadAsDaemon` 失败始终清空�
 
 ExceptionOccurred 若因 token 分配失败无法返回对象，已有异常仍保留；ExceptionCheck 和 ExceptionClear 不依赖分配引用槽。VM 或线程栈本身的 StackOverflowError 仍保留，但桥不承诺无限递归或在原生栈耗尽后恢复。
 
-私有协议为 v7，使用稳定动态目录、独立应急 RPC、以及逐上下文诊断地址。Host/Guest 必须一起重编部署；握手检查共享结构、帧布局、初始容量和页宽，不能混用 v5 或更早版本。完整线程与所有权契约见 [CONTEXTS_AND_OWNERSHIP](CONTEXTS_AND_OWNERSHIP.md)。
+私有协议使用地址稳定的动态目录、独立的应急 RPC 和每个上下文专用的诊断地址。Host 和 Guest 需要一起构建和部署。启动握手会核对构建标识、共享结构、帧布局、初始容量和页宽，不匹配时拒绝启动。详见[上下文和所有权](CONTEXTS_AND_OWNERSHIP.md)。
 
 ## 回滚与资源所有权
 

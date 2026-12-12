@@ -20,6 +20,12 @@ GetArrayLength 和 Region 调用。副本、释放模式、空数组及 Critical
 借用线程夹具的 `--boundary-cost handles` 检验副本生命周期，
 `--boundary-cost elements` 测量各尺寸的耗时。
 
+BambooJDK 按基本类型数组的字节数选择缓冲区。不超过 1 KiB 的副本和
+大于 1 KiB 且不超过 16 KiB 的副本各有 16 个独立槽位，互不挤占。
+1 MiB 到 8 MiB 的副本共用最多 8 个缓冲区，总预算为 32 MiB。
+槽位用完或大小不在上述范围内时，HotSpot 按原方式分配。空数组保留虚拟机
+原有的返回值。提交修改后，缓冲区仍由调用方持有，直到最终释放。
+
 ## SDK 回退
 
 虚拟机未提供上述路径时，`src/host/array_copy.zig` 管理有容量上限的
