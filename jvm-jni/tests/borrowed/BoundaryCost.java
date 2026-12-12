@@ -394,13 +394,17 @@ public final class BoundaryCost {
   // A copy survives JNI_COMMIT and is independent of all other live copies.
   private static void transferCopies(int count, int bytes) throws Exception {
     int[] array = new int[bytes / Integer.BYTES];
+    int last = array.length - 1;
+    Arrays.fill(array, 0x456789ab);
     long[] copies = new long[count];
     Throwable[] failure = new Throwable[1];
     Thread producer = new Thread(() -> {
       try {
         for (int i = 0; i < count; i++) {
           copies[i] = holdInts(array, i + 1);
-          if (copies[i] == 0 || array[0] != i + 1) throw new AssertionError("Failed JNI_COMMIT");
+          if (copies[i] == 0 || array[0] != i + 1 || array[last] != ~(i + 1)) {
+            throw new AssertionError("Failed JNI_COMMIT for " + bytes + " bytes");
+          }
           for (int j = 0; j < i; j++) {
             if (copies[i] == copies[j]) throw new AssertionError("Live copies aliased");
           }
@@ -423,7 +427,14 @@ public final class BoundaryCost {
       } catch (RuntimeException t) {
         if (i != 0 || t != marker) throw t;
       }
-      if (array[0] != expected) throw new AssertionError("Wrong release mode");
+      if (array[0] != expected || array[last] != ~expected) {
+        throw new AssertionError("Wrong release mode for " + bytes + " bytes");
+      }
+    }
+    for (int i = 1; i < last; ++i) {
+      if (array[i] != 0x456789ab) {
+        throw new AssertionError("Overwrote element " + i + " of " + bytes + " bytes");
+      }
     }
   }
 
@@ -499,8 +510,11 @@ public final class BoundaryCost {
     verifyData();
     System.out.printf("BOUNDARY_MATRIX,%s,methods=90,constructors=3,fields=18,arrays=8%n", side);
     transferCopies(17, 1024);
+    for (int bytes : new int[] {1028, 4096, 16384, 16388}) {
+      transferCopies(17, bytes);
+    }
     transferCopies(9, 1 << 20);
-    System.out.printf("BOUNDARY_COPIES,%s,small=17,large=9,detached=true%n", side);
+    System.out.printf("BOUNDARY_COPIES,%s,small=17,large=9,detached=true,medium=17x4%n", side);
     if (!receivers[0].verifyInvocations(receivers[1])) {
       throw new AssertionError("Reflected method or mixed JNI invocation failed");
     }

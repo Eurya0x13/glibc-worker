@@ -283,11 +283,13 @@ The handles probe also checks every integer after region and elements
 copies at 19 lengths, including zero. Both endpoints vary independently
 across four offsets. Guard elements catch writes outside the region.
 
-`BOUNDARY_COPIES` holds 17 small and nine large integer array copies
-past `JNI_COMMIT`. The acquiring thread exits and the caller requests GC
-before returning each copy from a different thread. The probe checks that
-the remaining copies are independent, abort discards the last edits and
-a pending exception survives the final write-back.
+`BOUNDARY_COPIES` holds 17 integer array copies at each of 1,024, 1,028,
+4,096, 16,384 and 16,388 bytes, plus nine copies at 1 MiB. In each group
+the producer commits both endpoints, edits the native copies and exits.
+After a GC request another thread returns the copies in reverse order.
+The probe verifies distinct live buffers, both endpoints, unchanged
+interior elements, abort behavior and the exception pending during the
+last write-back.
 
 The handles probe also checks all eight primitive field types, reflected
 IDs, cached slots across a separately attached GNU thread and virtual
