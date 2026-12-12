@@ -83,6 +83,12 @@ const Guard = struct {
     fn enterWithNode(binding: *const anyopaque, active: *c_int, node: ?*BindingThread) Guard {
         if (node) |slot| {
             const d = slot.depth.load(.monotonic);
+            // The caller is synchronous. The enclosing guard keeps this
+            // binding visible to retirement until the inner call returns.
+            // Each entry still acquires its own module and provider scopes.
+            if (d != 0 and slot.stack[d - 1].load(.monotonic) == @intFromPtr(binding)) {
+                return .{ .node = null, .index = 0, .fallback = null };
+            }
             if (d < max_nested_bindings) {
                 const fast = admission.membarrierReady();
                 slot.stack[d].store(@intFromPtr(binding), .monotonic);

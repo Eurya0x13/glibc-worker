@@ -83,12 +83,19 @@ static inline int gw_domain_fast_enter_tls(struct gw_carrier_fast_tls *tls,
   }
   struct gw_borrowed_admission *adm = tls->admission;
   if (__builtin_expect(adm != NULL, 1)) {
-    enum gw_borrowed_plan plan = gw_borrowed_fast_enter(
-        adm, tls->borrowed_carrier, GW_BORROWED_READ, 0, ctx->direct_context);
-    if (__builtin_expect(plan != GW_BORROWED_ENTERED, 0)) {
-      int err = gw_domain_fast_enter_slow(tls, plan, ctx->direct_context);
-      if (err) {
-        return err;
+    /* A synchronous reentry already has a published reader. Only the
+       outermost call participates in writer admission and notification. */
+    struct gw_borrowed_carrier_state *carrier = tls->borrowed_carrier;
+    if (carrier->calls) {
+      carrier->calls++;
+    } else {
+      enum gw_borrowed_plan plan = gw_borrowed_fast_enter(
+          adm, carrier, GW_BORROWED_READ, 0, ctx->direct_context);
+      if (__builtin_expect(plan != GW_BORROWED_ENTERED, 0)) {
+        int err = gw_domain_fast_enter_slow(tls, plan, ctx->direct_context);
+        if (err) {
+          return err;
+        }
       }
     }
   }
@@ -114,7 +121,12 @@ static inline void gw_domain_fast_leave_tls(struct gw_carrier_fast_tls *tls,
   }
   struct gw_borrowed_admission *adm = tls->admission;
   if (__builtin_expect(adm != NULL, 1)) {
-    gw_borrowed_leave(adm, tls->borrowed_carrier, GW_BORROWED_READ);
+    struct gw_borrowed_carrier_state *carrier = tls->borrowed_carrier;
+    if (carrier->calls > 1) {
+      carrier->calls--;
+    } else {
+      gw_borrowed_leave(adm, carrier, GW_BORROWED_READ);
+    }
   }
 }
 #endif

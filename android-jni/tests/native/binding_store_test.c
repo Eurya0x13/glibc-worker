@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "binding_table.h"
+#include "forward_entry.h"
 #include "native_plan.h"
 #include "typed_native.h"
 #include "resource_limits.h"
@@ -1134,7 +1135,33 @@ static void guest_plans(void) {
   assert(plan == first && first->types[2] == &ffi_type_sint64);
 }
 
+static void recursive_guards(void) {
+  _Atomic int a = 0, b = 0;
+  struct gw_binding_guard outer, nested[32], other, again;
+  void *thread = NULL;
+  gw_host_binding_guard_enter_cached(&a, &a, &outer, &thread);
+  assert(thread && gw_host_binding_in_use(&a));
+  for (unsigned i = 0; i < 32; ++i) {
+    gw_host_binding_guard_enter_cached(&a, &a, &nested[i], &thread);
+    assert(!nested[i].node && !nested[i].used_fallback);
+  }
+  assert(!atomic_load(&a));
+  gw_host_binding_guard_enter(&b, &b, &other);
+  gw_host_binding_guard_enter_cached(&a, &a, &again, &thread);
+  assert(again.node && gw_host_binding_in_use(&b));
+  gw_host_binding_guard_leave(&again, &a);
+  gw_host_binding_guard_leave(&other, &b);
+  assert(!gw_host_binding_in_use(&b));
+  for (unsigned i = 32; i > 0; --i) {
+    gw_host_binding_guard_leave(&nested[i - 1], &a);
+    assert(gw_host_binding_in_use(&a));
+  }
+  gw_host_binding_guard_leave(&outer, &a);
+  assert(!gw_host_binding_in_use(&a));
+}
+
 int main(void) {
+  recursive_guards();
   native_argument_paths();
   guest_plan_descriptors();
   guest_plan_publication();
