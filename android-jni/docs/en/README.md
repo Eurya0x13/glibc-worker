@@ -62,6 +62,13 @@ Local frames, array copies and critical access retain their normal handling.
 Before GNU TLS teardown the carrier clears its active context. Empty slots,
 older VMs and builds that count JNI hits keep their usual dispatch path.
 
+An optional `gw_jni_set_array_router_v1` offer lets V17 pass all 16
+primitive Elements slots to a VM with its own copy cache. The VM sees the
+original get and release calls through the live JNI table. The SDK then
+disables its own pools for the whole runtime, including attached helpers.
+Without the offer, the SDK keeps its existing array policy. See
+[array-copy caching](ARRAY_COPY_CACHE.md) for the selection and diagnostics.
+
 Independent GNU threads attach through the JavaVM facade. With routing
 enabled and `guest_peer_router=1`, the attached helper registers the GNU
 thread's stack and thread pointer with HotSpot. The GNU thread receives

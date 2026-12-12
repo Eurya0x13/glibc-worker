@@ -2,11 +2,31 @@
 
 [English](../en/ARRAY_COPY_CACHE.md) | [简体中文](../zh/ARRAY_COPY_CACHE.md)
 
-`src/host/array_copy.zig` owns the bounded Host copy cache for JNI
-Get/ReleasePrimitiveTypeArrayElements. It stores only Host buffers.
-The C ABI check verifies the JNI table slots against the Host header.
+The VM or the SDK owns copies returned by JNI Get/ReleasePrimitiveTypeArrayElements.
+Only one pool implementation is active for a runtime.
 
-## Selection
+## VM-owned copies
+
+On borrowed ARM64 with V17 handles, a VM can offer
+`gw_jni_set_array_router_v1` alongside `gw_jni_set_slot_router_v1`.
+The SDK accepts this route when the selected JNI provider is `libjvm.so`,
+slot routing is active and the cache is enabled. The 16 Elements entries
+then use the live VM table, including JVMTI replacements and CheckJNI.
+HotSpot knows the array length inside the original JNI entry. This avoids
+extra calls to GetArrayLength and the Region APIs while preserving the
+copy, release modes and empty-array behavior. Critical access is unchanged.
+
+The log shows `ARRAY_COPY_OWNER vm=1` followed by `ARRAY_COPY_CACHE enabled=0`.
+The latter and the finish counters describe the disabled SDK pools only.
+The VM must accept final release from another attached thread even after
+the original carrier exits. The SDK retains no array pointers on this path.
+Use the borrowed fixture's `--boundary-cost handles` to check lifetimes
+and `--boundary-cost elements` to measure different sizes.
+
+## SDK fallback
+
+When the VM route is unavailable, `src/host/array_copy.zig` manages the
+bounded Host cache. The C ABI check verifies slots against the Host header.
 
 The large buffer cache accepts arrays totaling 1 MiB through 8 MiB, inclusive. At most eight slots and 32 MiB of data capacity are allocated on demand; this excludes malloc metadata, JVM heap and fallback VM copies. Arrays outside both policies, slot or budget exhaustion and allocation failure use the original VM Elements path.
 

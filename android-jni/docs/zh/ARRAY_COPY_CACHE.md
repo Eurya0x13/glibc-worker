@@ -2,11 +2,28 @@
 
 [English](../en/ARRAY_COPY_CACHE.md) | [简体中文](../zh/ARRAY_COPY_CACHE.md)
 
-`src/host/array_copy.zig` 为 JNI Get/ReleasePrimitiveTypeArrayElements
-管理有上限的 Host 副本缓存，只保存 Host 缓冲区。C ABI 校验使用 Host
-头文件验证 JNI 表槽位。
+JNI Get/ReleasePrimitiveTypeArrayElements 返回的副本由虚拟机或 SDK 管理。
+一个运行时只启用一套缓存。
 
-## 选择策略
+## 虚拟机管理副本
+
+ARM64 借用线程使用 V17 句柄时，虚拟机可以同时提供
+`gw_jni_set_array_router_v1` 和 `gw_jni_set_slot_router_v1`。
+当选中的 JNI 提供方为 `libjvm.so`，槽路由生效且允许缓存时，SDK 将
+16 个 Elements 入口交给当前 VM 函数表，保留 JVMTI 替换和 CheckJNI 检查。
+HotSpot 在原始 JNI 入口内已经取得数组长度，因此可以省去额外的
+GetArrayLength 和 Region 调用。副本、释放模式、空数组及 Critical 访问语义不变。
+
+日志先打印 `ARRAY_COPY_OWNER vm=1`，随后打印 `ARRAY_COPY_CACHE enabled=0`。
+后者和结束统计只描述已停用的 SDK 缓存。即使原载体已经退出，虚拟机仍需
+接受其他已附加线程归还的副本。SDK 在这条路径上不保存数组指针。
+借用线程夹具的 `--boundary-cost handles` 检验副本生命周期，
+`--boundary-cost elements` 测量各尺寸的耗时。
+
+## SDK 回退
+
+虚拟机未提供上述路径时，`src/host/array_copy.zig` 管理有容量上限的
+Host 缓存。C ABI 校验使用 Host 头文件验证 JNI 表槽位。
 
 大数组缓存按总字节数选择 1 MiB 至 8 MiB 的数组，包含两个边界。最多 8 槽、32 MiB 数据容量，按需分配；预算不包含 malloc 元数据、JVM 堆和回退给 JVM 的临时副本。不满足任一缓存条件、槽或预算不足以及缓存分配失败时，均使用真实 JVM 的原始 Elements 路径。
 
