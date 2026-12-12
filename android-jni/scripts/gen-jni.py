@@ -144,6 +144,19 @@ def emit_rpc_body(out, idx, ret_type, arg_types, dispatch="fg_rpc"):
         out.append(" (void)result;")
 
 
+status_names = {
+    "Throw",
+    "ThrowNew",
+    "PushLocalFrame",
+    "EnsureLocalCapacity",
+    "RegisterNatives",
+    "UnregisterNatives",
+    "MonitorEnter",
+    "MonitorExit",
+    "GetJavaVM",
+}
+
+
 def emit_slot_adapter(ret, name, ts, elements=None, copy_out=False):
     # On AAPCS64 the final va_list is an indirect aggregate. It occupies
     # exactly one integer register, just like the A form's jvalue pointer.
@@ -158,8 +171,18 @@ def emit_slot_adapter(ret, name, ts, elements=None, copy_out=False):
     if ts and ts[-1] == "va_list":
         methods.append(f" va_list va; va_copy(va, {args[-1]});")
         args[-1] = "va"
+    receiver = "c->env"
     callee = f"host_jni(c)->{name}"
-    if elements:
+    if name in ("RegisterNatives", "UnregisterNatives"):
+        # Never hand a raw GNU function pointer directly to HotSpot. Binding
+        # retention, rollback and class ownership still belong to the SDK.
+        receiver = "c"
+        callee = "fh_register" if name == "RegisterNatives" else "fh_unregister"
+    elif name == "GetModule":
+        # The Android header ends at slot 232. Enabling the extended
+        # routes requires both JDK 21 entries to have been negotiated.
+        callee = "((jobject (*)(JNIEnv*,jclass))((void **)host_jni(c))[233])"
+    elif elements:
         # Keep the same copy cache, release modes and successful isCopy
         # publication as the ordinary VM-handle dispatcher below.
         callee = f"fh_{elements[1].lower()}_{elements[2].lower()}_elements"
@@ -168,7 +191,7 @@ def emit_slot_adapter(ret, name, ts, elements=None, copy_out=False):
         methods.append(" jboolean copy = JNI_FALSE;")
         args[1] = "a2 ? &copy : NULL"
     assign = "" if ret == "void" else f"{ret} value = "
-    methods.append(f" {assign}{callee}(" + ", ".join(["c->env", *args]) + ");")
+    methods.append(f" {assign}{callee}(" + ", ".join([receiver, *args]) + ");")
     if name == "GetStringCritical":
         methods.append(" if (value) ++c->critical;")
     elif name == "ReleaseStringCritical":
@@ -180,9 +203,13 @@ def emit_slot_adapter(ret, name, ts, elements=None, copy_out=False):
     if ret == "void":
         methods.append(" end_direct_callback(c, saved);")
     else:
-        methods.append(f" return end_direct_callback(c, saved) ? ({ret})0 : value;")
+        fail = "JNI_ERR" if name in status_names else f"({ret})0"
+        methods.append(f" return end_direct_callback(c, saved) ? {fail} : value;")
     methods.append("}")
-    slots.append(f" GW_ROUTE_METHOD({name}),")
+    if name == "GetModule":
+        slots.append(" [233] = {(const void *)gw_host_callout, (uintptr_t)slot_GetModule},")
+    else:
+        slots.append(f" GW_ROUTE_METHOD({name}),")
 
 
 primitive = "(Boolean|Byte|Char|Short|Int|Long|Float|Double)"
@@ -208,7 +235,10 @@ for i, (ret, name, ts) in enumerate(api):
     if invocation and name.endswith(("A", "V")):
         assert ts[-1] in ("const jvalue*", "va_list")
         emit_slot_adapter(ret, name, ts)
-    elif not invocation and name not in callout_apis and name != "GetModule":
+    elif name in ("Throw", "ThrowNew", "ExceptionDescribe", "RegisterNatives",
+                  "UnregisterNatives", "MonitorEnter", "MonitorExit"):
+        emit_slot_adapter(ret, name, ts)
+    elif not invocation and name not in callout_apis:
         # VM-handle results need no token storage. Keep the lazy local frame,
         # pointer ownership and critical depth rules of the common decoder.
         if (needs_local_frame or array_elements or discard
@@ -516,6 +546,8 @@ for i, (ret, name, ts) in enumerate(api):
             f" r->result.{field(ret)}=({'jobject' if field(ret) == 'l' else ret})value;"
         )
     h.append(" break; }")
+# IsVirtualThread uses JNI table slot 234, independent of the RPC counters.
+slots.append(" [234] = {gw_host_vm_callout, 234 * sizeof(void *)},")
 # Keep the five existing JavaVM counters at 230..234.
 g.append("""static jboolean fg_IsVirtualThread(JNIEnv *env, jobject obj) {
   jvalue arg = {.l = obj};
@@ -533,17 +565,6 @@ g.append("static const struct fg_extended_table fg_table={ .base={")
 for ret, name, ts in api[:-1]:
     g.append(f" .{name}=fg_{name},")
 g.append("},.GetModule=fg_GetModule,.IsVirtualThread=fg_IsVirtualThread};")
-status_names = {
-    "Throw",
-    "ThrowNew",
-    "PushLocalFrame",
-    "EnsureLocalCapacity",
-    "RegisterNatives",
-    "UnregisterNatives",
-    "MonitorEnter",
-    "MonitorExit",
-    "GetJavaVM",
-}
 emergency_names = {
     "ExceptionOccurred",
     "ExceptionDescribe",
