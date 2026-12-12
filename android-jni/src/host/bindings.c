@@ -778,6 +778,24 @@ static const struct gw_jni_guest_stubs_v3 guest_inline_stubs = {
      gw_arm64_guest_tls_dispatch},
     inline_callin_enter,
     inline_callin_leave};
+
+_Static_assert(sizeof(struct gw_fast_callin_state) <= 576,
+               "VM reserves the last 32 bytes of a V5 call frame");
+
+static void *vm_callin_enter(void *binding, JNIEnv *env, uint64_t *xregs,
+                             void *storage,
+                             struct gw_jni_guest_carrier_v3 *carrier) {
+  return fast_callin_enter(binding, env, xregs, storage, &carrier->tls, 1);
+}
+
+static uint64_t vm_callin_leave(void *binding, void *storage, uint64_t result) {
+  return fast_callin_leave(binding, storage, result, 1);
+}
+
+static const struct gw_jni_guest_stubs_v3 guest_vm_stubs = {
+    {GW_JNI_GUEST_STUBS_V5, sizeof guest_vm_stubs, gw_arm64_fast_stubs,
+     gw_arm64_fast_bindings, gw_arm64_guest_tls_dispatch},
+    vm_callin_enter, vm_callin_leave};
 #endif
 
 const struct gw_jni_guest_stubs_v1 *gw_jni_get_guest_stubs_v1(void) {
@@ -802,6 +820,15 @@ const struct gw_jni_guest_stubs_v3 *gw_jni_get_guest_stubs_v3(void) {
 #if defined(__ANDROID__) && defined(__aarch64__) && GW_DIRECT_HANDOFF && \
     GW_ENTRY_LOCAL_REFERENCES
   return &guest_inline_stubs;
+#else
+  return NULL;
+#endif
+}
+
+const struct gw_jni_guest_stubs_v3 *gw_jni_get_guest_stubs_v5(void) {
+#if defined(__ANDROID__) && defined(__aarch64__) && GW_DIRECT_HANDOFF && \
+    GW_ENTRY_LOCAL_REFERENCES
+  return &guest_vm_stubs;
 #else
   return NULL;
 #endif

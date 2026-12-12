@@ -54,10 +54,21 @@ All modules in one runtime must use the same reference representation.
   JNI thread and frame rules. Use global references across threads. Token
   checks cannot catch expired handles in this mode.
 
-Independent GNU threads still attach through the JavaVM facade and use a
-private environment. Borrowed threads retain internal callback state.
-Requesting handles alone or requesting routing without VM support fails
-startup. Stub table versions V1 through V3 are independent of this choice.
+Independent GNU threads attach through the JavaVM facade. With routing
+enabled and `guest_peer_router=1`, the attached helper registers the GNU
+thread's stack and thread pointer with HotSpot. The GNU thread receives
+the helper's real `JNIEnv*`. Calls still run through the helper. It removes
+the route before releasing its local frame and detaching. In handle mode
+an attach can supply a global reference to a Java thread group. Older VMs
+keep the private environment. Borrowed threads retain internal callback
+state. Requesting handles alone or routing without VM support fails startup.
+
+When both sides support stub table V5 (`guest_inline_v5=1`), HotSpot owns
+publication and restoration of the active Guest stack and domain in both
+compiled and interpreted inline entries. V3 keeps the SDK-managed pair.
+Stub selection is independent of the reference mode. With
+`guest_process_init=1`, the VM initializes ProcessImpl before the bridge
+records the process signal dispositions.
 
 ## Tests and boundaries
 

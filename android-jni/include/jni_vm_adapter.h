@@ -4,6 +4,7 @@
 
 #define GW_JNI_VM_ADAPTER_V1 1u
 #define GW_JNI_GUEST_STUBS_V3 3u
+#define GW_JNI_GUEST_STUBS_V5 5u
 
 /* Optional VM-specific integration. Register before gw_host_runtime_start; the
  * table must remain alive until process exit. Public JNI needs no adapter. */
@@ -61,6 +62,13 @@ extern "C" {
 typedef int (*gw_jni_env_router_v1)(JNIEnv *, uintptr_t low, uintptr_t high,
                                     JNIEnv *private_env, size_t slots);
 int gw_jni_set_env_router_v1(gw_jni_env_router_v1);
+/* Optional independent GNU pthread route. The attached VM helper installs
+ * the peer's stack interval and TLS identity before returning its JNIEnv,
+ * and withdraws the route with zero arguments before detaching. */
+typedef int (*gw_jni_peer_router_v1)(JNIEnv *, uintptr_t low, uintptr_t high,
+                                    JNIEnv *private_env, size_t slots,
+                                    uintptr_t peer_tp);
+int gw_jni_set_peer_router_v1(gw_jni_peer_router_v1);
 /* Freezes one adapter per process: GW_OK only before the first bridge start;
    a later registration of a different table is refused. */
 int gw_jni_register_vm_adapter(const struct gw_jni_vm_adapter_v1 *);
@@ -74,6 +82,12 @@ const struct gw_jni_guest_stubs_v1 *gw_jni_get_guest_stubs_v1(void);
  * The bridge itself remains mapped for the life of the VM. */
 const struct gw_jni_guest_stubs_v1 *gw_jni_get_guest_stubs_v2(void);
 const struct gw_jni_guest_stubs_v3 *gw_jni_get_guest_stubs_v3(void);
+/* V5 reuses V3's table layout. Only the VM writes the carrier's guest_sp
+ * and domain. After a successful enter it saves the old pair, publishes
+ * words 1 and 2 of the frame and restores the pair before calling leave.
+ * SDK owns bytes [0,576), VM [576,608) of the aligned scratch frame.
+ * The tls cache word stays with the carrier across nested calls. */
+const struct gw_jni_guest_stubs_v3 *gw_jni_get_guest_stubs_v5(void);
 #ifdef __cplusplus
 }
 #endif

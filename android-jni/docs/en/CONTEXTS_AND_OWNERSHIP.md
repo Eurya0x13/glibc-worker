@@ -32,7 +32,12 @@ Growth failure preserves an exception or raises OutOfMemoryError at Host entry; 
 
 A four-level radix directory has 256 branches per level and contiguous 16-entry leaf pages. Initial entries are inline; the allocating libc uses mmap for extensions. Atomic release/acquire publishes directories/pages. Losing allocators munmap only unpublished candidates. Published pages never move/reclaim before process exit, preventing cross-domain dangling addresses.
 
-Shared pages contain POD, atomic sequences and stable addresses only. pthread, JNIEnv, allocator and private thread records remain domain-owned and must not be dereferenced by the other side. Per-context reference indexes use Zig dynamic vectors; growing indexes never moves published reference slots.
+Shared pages contain POD, atomic sequences and stable addresses only. The
+attach name and thread group are borrowed until the helper acknowledges
+the request. A routed JNIEnv exposes the public JNI table to the registered
+Guest thread until detach. Private thread records, pthread and allocator
+state remain domain-owned. Per-context reference indexes use Zig dynamic
+vectors. Growing indexes never moves published reference slots.
 
 An admitted borrowed carrier owns the local tokens for its native entry.
 The Zig ledger stores incoming references and callback results inline

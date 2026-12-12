@@ -75,7 +75,17 @@ struct fb_context {
   _Atomic int state, closing, host_done, guest_done;
   _Atomic int origin;
   int host_tid, guest_tid, daemon, attach_result;
-  char name[64];
+  union {
+    char name[64];
+    /* Attach is synchronous. The caller's name and group are only used
+       until the helper publishes FB_RUNNING or FB_ATTACH_FAILED. */
+    struct {
+      const char *name;
+      jobject group;
+      uintptr_t low, high, tp;
+      JNIEnv *private_env, *public_env;
+    } peer;
+  };
   _Atomic(uintptr_t) host_private;
   _Atomic(uintptr_t) host_metrics, guest_metrics;
   _Atomic int frame_capacity, rpc_top;
@@ -105,6 +115,7 @@ struct full_bridge {
   _Atomic int live_closures;
   _Atomic int active_modules, peak_modules, failed_loads, id_cache_weak;
   _Atomic int image_opens, image_closes;
+  int peer_router, native_handles;
 };
 
 /* Inline capacities are initial reservations, not execution limits. Published

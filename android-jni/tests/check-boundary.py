@@ -23,8 +23,10 @@ dynamic = subprocess.check_output(
     ["readelf", "-d", str(args.library)], text=True
 )
 assert "gw_jni_register_vm_adapter" in symbols
-for version in (1, 2, 3):
+for version in (1, 2, 3, 5):
     assert f"gw_jni_get_guest_stubs_v{version}" in symbols
+for router in ("env", "peer"):
+    assert f"gw_jni_set_{router}_router_v1" in symbols
 assert "gw_loader_query" in symbols
 assert "gw_jre17_adapter" not in symbols
 assert "gw_jvm_jni_register" not in symbols

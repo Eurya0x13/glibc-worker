@@ -32,9 +32,36 @@ struct fg_extended_table {
 static const struct fg_extended_table fg_table;
 __thread struct gw_guest_env_box fg_env_box = {.env = &fg_table.base};
 
+#if GW_DIRECT_HANDOFF && defined(__aarch64__)
+static __thread JNIEnv *peer_env;
+
+static int prepare_peer(struct fb_context *c, const JavaVMAttachArgs *args) {
+  pthread_attr_t attr;
+  void *base;
+  size_t size;
+  if (pthread_getattr_np(pthread_self(), &attr)) return JNI_ERR;
+  int rc = pthread_attr_getstack(&attr, &base, &size);
+  pthread_attr_destroy(&attr);
+  if (rc) return JNI_ERR;
+  uintptr_t low = (uintptr_t)base, here = (uintptr_t)&attr;
+  if (!low || size > UINTPTR_MAX - low || ((low | size) & 15) ||
+      here < low || here >= low + size) return JNI_ERR;
+  c->peer.low = low;
+  c->peer.high = low + size;
+  c->peer.tp = gw_guest_tp();
+  c->peer.private_env = &fg_env;
+  c->peer.name = args ? args->name : NULL;
+  c->peer.group = args ? args->group : NULL;
+  return JNI_OK;
+}
+#endif
+
 JNIEnv *fg_entry_env(void) {
 #if GW_DIRECT_HANDOFF
   if (fg_env_box.dctx) return fg_env_box.dctx->guest_env;
+#if defined(__aarch64__)
+  if (peer_env) return peer_env;
+#endif
 #endif
   return &fg_env;
 }
@@ -163,8 +190,8 @@ static jint fg_attach_common(JavaVM *vm, JNIEnv **env, void *opaque,
     *env = fg_entry_env();
     return JNI_OK;
   }
-  if (args && args->group) {
-    return JNI_ERR; /* Explicitly unsupported non-null ThreadGroup. */
+  if (args && args->group && !(G->peer_router && G->native_handles)) {
+    return JNI_ERR; /* A bridge token cannot be passed to the VM as a global. */
   }
 
   struct fb_context *c;
@@ -182,6 +209,14 @@ static jint fg_attach_common(JavaVM *vm, JNIEnv **env, void *opaque,
     c->origin = 1;
     c->daemon = daemon;
     c->guest_tid = (int)syscall(SYS_gettid);
+#if GW_DIRECT_HANDOFF && defined(__aarch64__)
+    if (G->peer_router) {
+      if (prepare_peer(c, args) != JNI_OK) {
+        atomic_store_explicit(&c->state, FB_FREE, memory_order_release);
+        return JNI_ERR;
+      }
+    } else
+#endif
     if (args && args->name) {
       snprintf(c->name, sizeof c->name, "%s", args->name);
     }
@@ -208,6 +243,9 @@ static jint fg_attach_common(JavaVM *vm, JNIEnv **env, void *opaque,
       fb_event_wait(&c->guest_event, observed);
     }
 
+#if GW_DIRECT_HANDOFF && defined(__aarch64__)
+    if (G->peer_router) peer_env = c->peer.public_env;
+#endif
     gid = i;
     gdepth = 0;
     *env = fg_entry_env();
@@ -252,10 +290,14 @@ static jint fg_detach(JavaVM *vm) {
    * update that slot's counters after publishing it, including the wake. */
   fg_profile_leave();
 #endif
+  jint result = c->attach_result;
+#if GW_DIRECT_HANDOFF && defined(__aarch64__)
+  peer_env = NULL;
+#endif
+  gid = -1;
   atomic_store_explicit(&c->guest_done, 1, memory_order_release);
   fb_event_notify(&G->host_control);
-  gid = -1;
-  return JNI_OK;
+  return result;
 }
 
 static jint fg_destroy(JavaVM *vm) {

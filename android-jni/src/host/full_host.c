@@ -11,6 +11,7 @@
 #include "array_copy_policy.h"
 #include "dlopen_backend.h"
 #include "jni_vm_adapter.h"
+#include "direct_handoff.h"
 #include "image_policy.h"
 #include "host_bridge.h"
 #include "host_lifecycle.h"
@@ -20,6 +21,9 @@
 #endif
 
 struct full_bridge *gw_host_bridge;
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+gw_jni_peer_router_v1 gw_active_peer_router __attribute__((visibility("hidden")));
+#endif
 JavaVM *gw_host_vm;
 jint gw_host_jni_version;
 #if GW_ENTRY_LOCAL_REFERENCES && defined(__aarch64__) && !GW_RPC_PROFILE
@@ -543,9 +547,13 @@ static void *attached_helper(void *opaque) {
 #endif
 
   JNIEnv *env = NULL;
-  JavaVMAttachArgs args = {.version = JNI_VERSION_1_6,
-                           .name = w->name[0] ? w->name : NULL,
-                           .group = NULL};
+  JavaVMAttachArgs args = {.version = JNI_VERSION_1_6};
+  if (gw_host_bridge->peer_router) {
+    args.name = w->peer.name;
+    args.group = w->peer.group;
+  } else {
+    args.name = w->name[0] ? w->name : NULL;
+  }
   jint rc =
       w->daemon
           ? (*gw_host_vm)->AttachCurrentThreadAsDaemon(gw_host_vm, &env, &args)
@@ -565,12 +573,24 @@ static void *attached_helper(void *opaque) {
 
   c->env = env;
   w->host_tid = (int)syscall(SYS_gettid);
-  if ((*env)->PushLocalFrame(env, 1024) != JNI_OK) {
+  rc = (*env)->PushLocalFrame(env, 1024);
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+  if (rc == JNI_OK && gw_active_peer_router) {
+    if (gw_active_peer_router(env, w->peer.low, w->peer.high,
+                              w->peer.private_env, 235, w->peer.tp)) {
+      (*env)->PopLocalFrame(env, NULL);
+      rc = JNI_ERR;
+    } else {
+      w->peer.public_env = env;
+    }
+  }
+#endif
+  if (rc != JNI_OK) {
     if ((*env)->ExceptionCheck(env)) {
       (*env)->ExceptionClear(env);
     }
     (*gw_host_vm)->DetachCurrentThread(gw_host_vm);
-    w->attach_result = JNI_ENOMEM;
+    w->attach_result = rc;
     atomic_store_explicit(&w->state, FB_ATTACH_FAILED, memory_order_release);
     atomic_store_explicit(&w->host_done, 1, memory_order_release);
     fb_event_notify(&w->guest_event);
@@ -593,9 +613,16 @@ static void *attached_helper(void *opaque) {
     fb_event_wait(&w->host_event, observed);
   }
 
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+  if (gw_active_peer_router && gw_active_peer_router(env, 0, 0, NULL, 0, 0)) {
+    gw_dlopen_quarantine();
+    rc = JNI_ERR;
+  }
+#endif
   (*env)->PopLocalFrame(env, NULL);
   fh_drop_locals(c, 0);
-  (*gw_host_vm)->DetachCurrentThread(gw_host_vm);
+  jint detached = (*gw_host_vm)->DetachCurrentThread(gw_host_vm);
+  w->attach_result = rc == JNI_OK ? detached : rc;
   atomic_store_explicit(&w->host_done, 1, memory_order_release);
   fb_event_notify(&w->guest_event);
   fb_event_notify(&gw_host_bridge->host_control);
@@ -707,6 +734,10 @@ static int start_bridge(struct full_bridge **bridge, JNIEnv *env,
     return JNI_ERR;
   }
   *bridge = gw_host_bridge;
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+  gw_host_bridge->peer_router = gw_active_peer_router != NULL;
+  gw_host_bridge->native_handles = gw_vm_handles;
+#endif
   jint host_version = (*env)->GetVersion(env);
   gw_host_jni_version = gw_jni_negotiate(host_version);
   if (options->flags & GW_HOST_VM_ENV) {

@@ -11,6 +11,8 @@
 
 #if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
 static _Atomic(gw_jni_env_router_v1) offered_router;
+static _Atomic(gw_jni_peer_router_v1) offered_peer_router;
+extern gw_jni_peer_router_v1 gw_active_peer_router __attribute__((visibility("hidden")));
 gw_jni_env_router_v1 gw_active_env_router __attribute__((visibility("hidden")));
 #endif
 
@@ -23,6 +25,18 @@ int gw_jni_set_env_router_v1(gw_jni_env_router_v1 change) {
   return EBUSY;
 #else
   /* Capability negotiation is optional. Reject requesting it at start. */
+  return 0;
+#endif
+}
+
+int gw_jni_set_peer_router_v1(gw_jni_peer_router_v1 change) {
+  if (!change) return EINVAL;
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+  gw_jni_peer_router_v1 expected = NULL;
+  if (atomic_compare_exchange_strong(&offered_peer_router, &expected, change) ||
+      expected == change) return 0;
+  return EBUSY;
+#else
   return 0;
 #endif
 }
@@ -59,6 +73,7 @@ static int start_borrowed(JNIEnv *env, const struct gw_host_runtime_config *c) {
 #if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
   gw_active_env_router = (flags & GW_HOST_VM_ENV) ? atomic_load(&offered_router) : NULL;
   if ((flags & GW_HOST_VM_ENV) && !gw_active_env_router) return ENOTSUP;
+  gw_active_peer_router = gw_active_env_router ? atomic_load(&offered_peer_router) : NULL;
   gw_vm_handles = !!(flags & GW_HOST_VM_HANDLES);
 #else
   if (flags & GW_HOST_VM_ENV) return ENOTSUP;
