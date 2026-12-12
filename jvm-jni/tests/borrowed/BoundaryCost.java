@@ -13,6 +13,10 @@ public final class BoundaryCost {
   private static native long environment();
   private static native boolean virtualThread(Thread thread);
   private static native int checkMatrix();
+  private static native int registerEcho(Class<?> owner, boolean register);
+  private static native Object classModule();
+  private static native boolean monitorPair(Object lock, boolean fail);
+  private static native Throwable capture(Throwable value);
   private native boolean verifyInvocations(Object value);
   private native boolean verifyCritical(byte[] source, byte[] destination);
   private static native Object echoTail(Object first, long wide, Object absent, int value,
@@ -423,6 +427,53 @@ public final class BoundaryCost {
     }
   }
 
+  private static final class Registered {
+    private static native int echo(int value);
+  }
+
+  private static void checkServices(String side, boolean routed) throws Exception {
+    if (routed && classModule() != Class.class.getMethod("getModule").invoke(BoundaryCost.class)) {
+      throw new AssertionError("GetModule returned another class loader's module");
+    }
+    Object lock = new Object();
+    synchronized (lock) {
+      if (!monitorPair(lock, false) || !Thread.holdsLock(lock)) {
+        throw new AssertionError("Recursive JNI monitor");
+      }
+    }
+    try {
+      monitorPair(lock, true);
+      throw new AssertionError("Lost exception on monitor exit");
+    } catch (IllegalArgumentException expected) {
+      if (!"monitor".equals(expected.getMessage()) || Thread.holdsLock(lock)) {
+        throw expected;
+      }
+    }
+    Throwable marker = new Throwable();
+    if (capture(marker) != marker) {
+      throw new AssertionError("Lost exception identity");
+    }
+    for (int i = 0; i < 2; ++i) {
+      if (registerEcho(Registered.class, true) != 0) {
+        throw new AssertionError("RegisterNatives");
+      }
+      if (Registered.echo(i) != i + 31) {
+        throw new AssertionError("Registered entry");
+      }
+      if (registerEcho(Registered.class, false) != 0) {
+        throw new AssertionError("UnregisterNatives");
+      }
+      try {
+        Registered.echo(i);
+        throw new AssertionError("Retired entry still callable");
+      } catch (UnsatisfiedLinkError expected) {
+        // The library deliberately exports no name-based implementation.
+      }
+    }
+    System.out.printf(
+        "BOUNDARY_SERVICES,%s,module=%b,registrations=2,monitor=true%n", side, routed);
+  }
+
   public static void measureHandles(String image, String side) throws Exception {
     System.load(image);
     verifyThread(side);
@@ -444,6 +495,7 @@ public final class BoundaryCost {
     receivers[0].expectedEnv = env;
     int failedLine = checkMatrix();
     if (failedLine != 0) throw new AssertionError("JNI matrix failed at line " + failedLine);
+    checkServices(side, routed);
     verifyData();
     System.out.printf("BOUNDARY_MATRIX,%s,methods=90,constructors=3,fields=18,arrays=8%n", side);
     transferCopies(17, 1024);
@@ -506,7 +558,8 @@ public final class BoundaryCost {
     if (watch == 0) {
       try {
         if (receivers[0].readField() != 73 || staticCall(7) != 0x100000007L
-            || staticCallV(9) != 0x100000009L || intElements(new int[] {71}) != 71) {
+            || staticCallV(9) != 0x100000009L || intElements(new int[] {71}) != 71
+            || !monitorPair(receivers[0], false)) {
           throw new AssertionError("JVMTI callback result");
         }
       } finally {
@@ -520,7 +573,8 @@ public final class BoundaryCost {
       throw new AssertionError("JVMTI installation failed");
     }
     if (receivers[0].readField() != 73 || staticCall(7) != 0x100000007L
-        || staticCallV(9) != 0x100000009L || intElements(new int[] {71}) != 71) {
+        || staticCallV(9) != 0x100000009L || intElements(new int[] {71}) != 71
+        || !monitorPair(receivers[0], false)) {
       throw new AssertionError("JNI dispatch after restore");
     }
     boolean peer = bionic || (Payload.guestCapabilities() & Payload.PEER_ROUTER) != 0;
@@ -623,6 +677,10 @@ public final class BoundaryCost {
     sample(side, "find_class", i -> stringClass() == String.class ? 1 : 0, i -> 1, false, true);
     sample(side, "instance_of", i -> isString(text, String.class) ? 1 : 0, i -> 1, false, true);
     sample(side, "new_bytes", i -> makeBytes(i & 31).length, i -> i & 31, false, true);
+    Object lock = new Object();
+    Throwable marker = new Throwable();
+    sample(side, "monitor", i -> monitorPair(lock, false) ? 1 : 0, i -> 1, false, true);
+    sample(side, "throw_catch", i -> capture(marker) == marker ? 1 : 0, i -> 1, false, true);
   }
 
   private static void measureIntRegions(String side, int bytes) {

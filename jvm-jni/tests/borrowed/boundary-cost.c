@@ -83,6 +83,27 @@ static int check_int_copies(JNIEnv *e) {
   return 0;
 }
 
+static jint JNICALL registered_echo(JNIEnv *env, jclass cls, jint value) {
+  (void)env;
+  (void)cls;
+  return value + 31;
+}
+
+JNIEXPORT jint JNICALL BENCH(registerEcho)(JNIEnv *env, jclass cls,
+                                           jclass owner, jboolean add) {
+  (void)cls;
+  JNINativeMethod method = {"echo", "(I)I", (void *)registered_echo};
+  return add ? (*env)->RegisterNatives(env, owner, &method, 1)
+             : (*env)->UnregisterNatives(env, owner);
+}
+
+JNIEXPORT jobject JNICALL BENCH(classModule)(JNIEnv *env, jclass cls) {
+  if ((*env)->GetVersion(env) < 0x00090000) {
+    return NULL;
+  }
+  return ((jobject (*)(JNIEnv *, jclass))((void **)*env)[233])(env, cls);
+}
+
 static jobject construct_v(JNIEnv *e, jclass box, jmethodID ctor, ...) {
   va_list args;
   va_start(args, ctor);
@@ -124,6 +145,32 @@ JNIEXPORT jint JNICALL BENCH(checkMatrix)(JNIEnv *e, jclass cls) {
 #undef E
 #undef C
 #endif
+
+JNIEXPORT jboolean JNICALL BENCH(monitorPair)(JNIEnv *env, jclass cls,
+                                              jobject lock, jboolean fail) {
+  (void)cls;
+  if ((*env)->MonitorEnter(env, lock) != JNI_OK) {
+    return JNI_FALSE;
+  }
+  if (fail) {
+    jclass error = (*env)->FindClass(env, "java/lang/IllegalArgumentException");
+    if (error) {
+      (*env)->ThrowNew(env, error, "monitor");
+    }
+  }
+  return (*env)->MonitorExit(env, lock) == JNI_OK;
+}
+
+JNIEXPORT jthrowable JNICALL BENCH(capture)(JNIEnv *env, jclass cls,
+                                            jthrowable marker) {
+  (void)cls;
+  if ((*env)->Throw(env, marker) != JNI_OK) {
+    return NULL;
+  }
+  jthrowable result = (*env)->ExceptionOccurred(env);
+  (*env)->ExceptionClear(env);
+  return result;
+}
 
 JNIEXPORT jboolean JNICALL BENCH(initializeCalls)(JNIEnv *env, jclass cls) {
   widen = (*env)->GetStaticMethodID(env, cls, "widen", "(I)J");

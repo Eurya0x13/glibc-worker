@@ -202,10 +202,12 @@ an integer array acquire and abort, object array reads and writes, and
 byte array allocation. String cases cover UTF-16 and modified UTF-8,
 including embedded NUL, critical access and string creation. Other cases
 check global and weak global reference types, class lookup and instance
-checks. A scalar call serves as a control. The warmup and all seven timed
-batches check every result. The handles probe also runs these operations
-with CheckJNI, including a null object element and recovery from an
-out-of-bounds region write.
+checks. The monitor case enters and exits the same Java monitor. The
+exception case throws a preallocated throwable, fetches it, clears the
+exception and returns the identical object. A scalar call serves as a
+control. The warmup and all seven timed batches check every result.
+The handles probe runs the same operations with CheckJNI, including a
+null object element and recovery from an out-of-bounds region write.
 
 Use `--boundary-cost elements` to measure byte and integer array copies
 below, at and above the 1 KiB threshold, plus sizes up to 4 MiB. Abort
@@ -295,14 +297,24 @@ three constructors, 18 instance and static fields and eight primitive
 array types, including commit and abort. `BOUNDARY_ARGUMENTS` exercises all six
 explicit ARM64 integer registers and eight floating-point registers, null
 and non-null reference returns, and a 17-parameter Java callback using an
-argument array, `va_list` and ellipsis. Add `--jvmti-header /path/to/jvmti.h`
+argument array, `va_list` and ellipsis.
+
+`BOUNDARY_SERVICES` exercises recursive monitor entry, release with an
+exception pending and throwable identity. It registers a method on a
+dedicated class twice, calling it and checking that unregistration makes
+it unavailable after each registration. On routed JDK 21 it compares
+`GetModule` with Java's `Class.getModule()`.
+
+Add `--jvmti-header /path/to/jvmti.h`
 from the matching JDK to replace, chain and restore `GetLongField`,
-`CallStaticLongMethodA`, `CallStaticLongMethodV`, `GetIntArrayElements`
-and `ReleaseIntArrayElements` on the live VM.
+`CallStaticLongMethodA`, `CallStaticLongMethodV`, `GetIntArrayElements`,
+`ReleaseIntArrayElements`, `MonitorEnter` and `MonitorExit` on the live VM.
 Expect `BOUNDARY_JVMTI calls=1 restored=1` on each side. Bionic and Guest
 with VM handles report `static_a=1 static_v=1`. The Guest token path
 decodes both calls into argument arrays and reports `static_a=2 static_v=0`.
-Each side must also report `get=1 release=1` for the small integer array.
+Each side must also report `get=1 release=1` for the small integer array and
+`enter=1 exit=1` for the monitor pair.
+
 The same GNU pthread attaches in daemon and regular mode in successive
 cycles. Each cycle checks repeated attachment, thread name, daemon state,
 environment identity and detached GetEnv. With `guest_peer_router=1` on both
