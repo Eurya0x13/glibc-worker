@@ -486,14 +486,14 @@ static __attribute__((noinline, cold)) void fast_callin_marshal_fail(
   fast_callin_unwind_scopes(b, state, tls, provider);
 }
 
-/* Only the VM-owned entries guarantee a fresh JNIHandleBlock scope.
-   The V5 native handle specialization never edits the saved argument image.
-   Scope ownership and close notifications are identical in all three. */
-enum callin_kind { SDK_FRAME, VM_FRAME, VM_NATIVE_HANDLES };
+/* The wrapper owns the local frame only for a VM entry. Native handles
+   independently select the prepared module lease and leave xregs intact,
+   including SDK dispatch for array, FP and synchronized signatures. */
+enum callin_kind { SDK_FRAME, VM_FRAME };
 static inline __attribute__((always_inline)) void *fast_callin_enter(
     struct binding *b, JNIEnv *env, uint64_t *xregs,
-    struct gw_fast_callin_state *state, void **cache, enum callin_kind kind) {
-  const int vm_frame = kind != SDK_FRAME;
+    struct gw_fast_callin_state *state, void **cache, enum callin_kind kind,
+    int native_handles) {
   /* The TLS object outlives context retirement. Only cache its address.
      The Host, domain and module guards below are checked on every call. */
   struct gw_carrier_fast_tls *tls = cache ? *cache : NULL;
@@ -512,17 +512,12 @@ static inline __attribute__((always_inline)) void *fast_callin_enter(
 
   uint64_t provider =
       b->origin.retention == FB_CODE_INDEPENDENT ? b->origin.module : 0;
-  if (vm_frame) {
-    gw_binding_enter_fast(b, &b->active, &state->guard, &tls->binding_thread);
-  } else {
-    gw_host_binding_guard_enter_cached(b, &b->active, &state->guard,
-                                       &tls->binding_thread);
-  }
-  if (kind == VM_NATIVE_HANDLES) {
+  gw_binding_enter_fast(b, &b->active, &state->guard, &tls->binding_thread);
+  if (native_handles) {
     state->lease = gw_dlopen_try_scope(&b->scope, tls->module_thread,
                                         tls->quarantined);
   }
-  if ((kind != VM_NATIVE_HANDLES || !state->lease) &&
+  if ((!native_handles || !state->lease) &&
       __builtin_expect(!gw_dlopen_scope_enter_cached(b->module,
                                                      &tls->module_thread), 0)) {
     gw_host_binding_guard_leave(&state->guard, &b->active);
@@ -582,7 +577,7 @@ static inline __attribute__((always_inline)) void *fast_callin_enter(
   /* Disable the extra lazy PushLocalFrame for a VM-owned invocation.
      Explicit Guest Push/Pop and logical reference retirement still use
      local_depth. A nested non-VM entry installs its own lazy frame. */
-  c->entry_local_depth = vm_frame ? 0 : next_depth;
+  c->entry_local_depth = kind == VM_FRAME ? 0 : next_depth;
   c->entry_vm_frame_pushed = 0;
   c->marshal_error = 0;
   c->depth++;
@@ -591,7 +586,7 @@ static inline __attribute__((always_inline)) void *fast_callin_enter(
 
   /* The VM already supplied JNI handles rooted in its native wrapper.
    * Do not allocate epochs or rewrite the incoming register image. */
-  if (kind == VM_NATIVE_HANDLES || gw_vm_handles) return (void *)b->guest;
+  if (native_handles) return (void *)b->guest;
 #ifndef GW_TEST_LOCAL_REF_COUNTS
   if (__builtin_expect(
           tls->epoch_end - tls->epoch_next >= 8 ||
@@ -676,8 +671,7 @@ static __attribute__((noinline, cold)) uint64_t fast_callin_leave_ref_slow(
 
 static inline __attribute__((always_inline)) uint64_t fast_callin_leave(
     struct binding *b, struct gw_fast_callin_state *state, uint64_t raw_ret,
-    enum callin_kind kind) {
-  const int vm_frame = kind != SDK_FRAME;
+    enum callin_kind kind, int native_handles) {
   struct host_context *c = state->host_ctx;
   struct jni_domain_context *ctx = state->domain_ctx;
   struct gw_carrier_fast_tls *tls = state->tls;
@@ -689,9 +683,9 @@ static inline __attribute__((always_inline)) uint64_t fast_callin_leave(
   c->depth--;
 
   uint64_t out = raw_ret;
-  if (kind == VM_NATIVE_HANDLES || gw_vm_handles) {
+  if (native_handles) {
     /* Only a non-VM wrapper can have pushed an extra lazy JNI frame. */
-    if (!vm_frame && c->entry_vm_frame_pushed) {
+    if (kind == SDK_FRAME && c->entry_vm_frame_pushed) {
       jobject ref = b->plan.result == 'L' ? (jobject)(uintptr_t)raw_ret : NULL;
       ref = (*c->env)->PopLocalFrame(c->env, ref);
       if (b->plan.result == 'L') out = (uint64_t)(uintptr_t)ref;
@@ -721,28 +715,24 @@ static inline __attribute__((always_inline)) uint64_t fast_callin_leave(
   if (__builtin_expect(state->provider != 0, 0)) {
     gw_dlopen_scope_leave_cached(state->provider, tls->module_thread);
   }
-  if (kind == VM_NATIVE_HANDLES && state->lease) {
+  if (native_handles && state->lease) {
     gw_dlopen_end_scope(&b->scope, state->lease);
   } else {
     gw_dlopen_scope_leave_cached(b->module, tls->module_thread);
   }
-  if (vm_frame) {
-    gw_binding_leave_fast(&state->guard, &b->active);
-  } else {
-    gw_host_binding_guard_leave(&state->guard, &b->active);
-  }
+  gw_binding_leave_fast(&state->guard, &b->active);
   return out;
 }
 
 __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
     struct binding *b, JNIEnv *env, uint64_t *xregs,
     struct gw_fast_callin_state *state, void **cache) {
-  return fast_callin_enter(b, env, xregs, state, cache, SDK_FRAME);
+  return fast_callin_enter(b, env, xregs, state, cache, SDK_FRAME, gw_vm_handles);
 }
 
 __attribute__((visibility("hidden"))) uint64_t gw_fast_callin_leave(
     struct binding *b, struct gw_fast_callin_state *state, uint64_t raw_ret) {
-  return fast_callin_leave(b, state, raw_ret, SDK_FRAME);
+  return fast_callin_leave(b, state, raw_ret, SDK_FRAME, gw_vm_handles);
 }
 
 /* This frame lives on the Host stack across Guest callbacks. The JavaThread
@@ -771,7 +761,7 @@ static void *inline_callin_enter(void *binding, JNIEnv *env, uint64_t *xregs,
                                  struct gw_jni_guest_carrier_v3 *carrier) {
   struct inline_callin_frame *frame = storage;
   void *target = fast_callin_enter(binding, env, xregs, &frame->state,
-                                   &carrier->tls, VM_FRAME);
+                                   &carrier->tls, VM_FRAME, gw_vm_handles);
   if (target) {
     frame->carrier = carrier;
     frame->previous_sp = carrier->guest_sp;
@@ -786,7 +776,7 @@ static uint64_t inline_callin_leave(void *binding, void *storage, uint64_t resul
   struct inline_callin_frame *frame = storage;
   frame->carrier->guest_sp = frame->previous_sp;
   frame->carrier->domain = frame->previous_domain;
-  return fast_callin_leave(binding, &frame->state, result, VM_FRAME);
+  return fast_callin_leave(binding, &frame->state, result, VM_FRAME, gw_vm_handles);
 }
 
 static const struct gw_jni_guest_stubs_v3 guest_inline_stubs = {
@@ -800,12 +790,12 @@ _Static_assert(sizeof(struct gw_fast_callin_state) <= 576,
 
 static __attribute__((noinline)) void *vm_compat_enter(
     void *binding, JNIEnv *env, uint64_t *xregs, void *storage, void **cache) {
-  return fast_callin_enter(binding, env, xregs, storage, cache, VM_FRAME);
+  return fast_callin_enter(binding, env, xregs, storage, cache, VM_FRAME, 0);
 }
 
 static __attribute__((noinline)) uint64_t vm_compat_leave(
     void *binding, void *storage, uint64_t result) {
-  return fast_callin_leave(binding, storage, result, VM_FRAME);
+  return fast_callin_leave(binding, storage, result, VM_FRAME, 0);
 }
 
 static void *vm_callin_enter(void *binding, JNIEnv *env, uint64_t *xregs,
@@ -813,13 +803,13 @@ static void *vm_callin_enter(void *binding, JNIEnv *env, uint64_t *xregs,
                              struct gw_jni_guest_carrier_v3 *carrier) {
   if (!gw_vm_handles)
     return vm_compat_enter(binding, env, xregs, storage, &carrier->tls);
-  return fast_callin_enter(binding, env, xregs, storage, &carrier->tls,
-                           VM_NATIVE_HANDLES);
+  return fast_callin_enter(binding, env, xregs, storage, &carrier->tls, VM_FRAME,
+                           1);
 }
 
 static uint64_t vm_callin_leave(void *binding, void *storage, uint64_t result) {
   if (!gw_vm_handles) return vm_compat_leave(binding, storage, result);
-  return fast_callin_leave(binding, storage, result, VM_NATIVE_HANDLES);
+  return fast_callin_leave(binding, storage, result, VM_FRAME, 1);
 }
 
 static const struct gw_jni_guest_stubs_v3 guest_vm_stubs = {
