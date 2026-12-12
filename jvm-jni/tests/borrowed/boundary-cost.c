@@ -21,6 +21,52 @@ static jlong worker_values[3];
 
 #define BENCH(name) Java_probe_borrowed_BoundaryCost_##name
 
+#ifdef GW_TEST_BOUNDARY_MATRIX
+#include <string.h>
+#define C(expr) do { if (!(expr)) return __LINE__; } while (0)
+#define E() C(!(*e)->ExceptionCheck(e))
+#include "fixture_generated.inc"
+
+static jobject construct_v(JNIEnv *e, jclass box, jmethodID ctor, ...) {
+  va_list args;
+  va_start(args, ctor);
+  jobject result = (*e)->NewObjectV(e, box, ctor, args);
+  va_end(args);
+  return result;
+}
+
+JNIEXPORT jint JNICALL BENCH(checkMatrix)(JNIEnv *e, jclass cls) {
+  (void)cls;
+  int error = method_matrix(e);
+  if (error) return error;
+  error = fields_arrays(e);
+  if (error) return error;
+  /* The shared matrix already constructs a Child with NewObject. Check
+     both remaining constructor forms with mixed and promoted arguments. */
+  jclass box = (*e)->FindClass(e, "conformance/Box");
+  C(box);
+  jmethodID ctor = (*e)->GetMethodID(e, box, "<init>", "(ZBCSIJFDLjava/lang/Object;)V");
+  C(ctor);
+  jfieldID value = (*e)->GetFieldID(e, box, "l", "Ljava/lang/Object;");
+  C(value);
+  jvalue args[] = {{.z = JNI_TRUE}, {.b = -7}, {.c = 0x4e2d}, {.s = -2000},
+                   {.i = 12345}, {.j = INT64_C(0x123456789abc)}, {.f = 1.25f},
+                   {.d = 2.5}, {.l = box}};
+  jobject first = (*e)->NewObjectA(e, box, ctor, args);
+  E();
+  C(first);
+  jobject second = construct_v(e, box, ctor, JNI_TRUE, -7, 0x4e2d, -2000, 12345,
+                               INT64_C(0x123456789abc), 1.25, 2.5, first);
+  E();
+  C(second);
+  C((*e)->IsSameObject(e, (*e)->GetObjectField(e, first, value), box));
+  C((*e)->IsSameObject(e, (*e)->GetObjectField(e, second, value), first));
+  return 0;
+}
+#undef E
+#undef C
+#endif
+
 JNIEXPORT jboolean JNICALL BENCH(initializeCalls)(JNIEnv *env, jclass cls) {
   widen = (*env)->GetStaticMethodID(env, cls, "widen", "(I)J");
   if (!widen) return JNI_FALSE;

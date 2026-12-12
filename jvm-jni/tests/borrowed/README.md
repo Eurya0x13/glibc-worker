@@ -242,7 +242,10 @@ source at sizes from 1 byte to 1 MiB.
 
 The handles probe also checks all eight primitive field types, reflected
 IDs, cached slots across a separately attached GNU thread and virtual
-thread detection on routed JDK 21. `BOUNDARY_ARGUMENTS` exercises all six
+thread detection on routed JDK 21. `BOUNDARY_MATRIX` runs the shared
+conformance fixture on both sides with all 90 method invocation forms,
+three constructors, 18 instance and static fields and eight primitive
+array types, including commit and abort. `BOUNDARY_ARGUMENTS` exercises all six
 explicit ARM64 integer registers and eight floating-point registers, null
 and non-null reference returns, and a 17-parameter Java callback using both
 an argument array and varargs. Add `--jvmti-header /path/to/jvmti.h`

@@ -10,6 +10,7 @@ public final class BoundaryCost {
   private static native int threadId();
   private static native long environment();
   private static native boolean virtualThread(Thread thread);
+  private static native int checkMatrix();
   private native boolean verifyInvocations(Object value);
   private native boolean verifyCritical(byte[] source, byte[] destination);
   private static native Object echoTail(Object first, long wide, Object absent, int value,
@@ -368,6 +369,9 @@ public final class BoundaryCost {
       }
     }
     receivers[0].expectedEnv = env;
+    int failedLine = checkMatrix();
+    if (failedLine != 0) throw new AssertionError("JNI matrix failed at line " + failedLine);
+    System.out.printf("BOUNDARY_MATRIX,%s,methods=90,constructors=3,fields=18,arrays=8%n", side);
     if (!receivers[0].verifyInvocations(receivers[1])) {
       throw new AssertionError("Reflected method or mixed JNI invocation failed");
     }

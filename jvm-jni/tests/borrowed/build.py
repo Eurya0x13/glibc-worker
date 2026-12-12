@@ -82,6 +82,11 @@ def compile_java(java, tools, android, workspace, helpers, boundary_cost):
     for directory in (launcher, methods, art, dex):
         directory.mkdir()
 
+    matrix_classes = []
+    if boundary_cost == "handles":
+        run(sys.executable, HERE.parent / "scripts/gen-fixture.py", "--output", workspace)
+        matrix_classes = [workspace / "java/conformance" / name for name in ("Box.java", "Child.java")]
+
     run(
         java / "javac",
         "--release",
@@ -101,6 +106,7 @@ def compile_java(java, tools, android, workspace, helpers, boundary_cost):
         methods,
         HERE / "NativeMethods.java",
         *([HERE / "BoundaryCost.java"] if boundary_cost else []),
+        *matrix_classes,
     )
     for name, classes in [("launcher", launcher), ("methods", methods)]:
         run(java / "jar", "cf", workspace / (name + ".jar"), "-C", classes, ".")
@@ -228,6 +234,7 @@ def stage_native(args, workspace, lib, target, profile, ndk):
                 "-Werror",
                 "-fPIC",
                 *compile_flags,
+                *(["-DGW_TEST_BOUNDARY_MATRIX"] if args.boundary_cost == "handles" else []),
                 "-I" + str(workspace),
                 "-shared",
                 "-Wl,-z,now,-z,defs",
