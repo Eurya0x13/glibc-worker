@@ -84,8 +84,7 @@ gw_host_callout:
     mov x0, x6
     blr x5
 
-    /* Overlap the Host reads with reloading this callback's frame. */
-    mrs x13, fpsr
+    /* Read Host FPCR while reloading. Restore Guest status unconditionally. */
     mrs x17, fpcr
     ldr x14, [sp, #48]
     ldp x15, x16, [sp, #80]
@@ -98,10 +97,7 @@ gw_host_callout:
     b.eq 3f
     msr fpcr, x15
 3:
-    cmp x16, x13
-    b.eq 4f
     msr fpsr, x16
-4:
     str x10, [x14, #0]
     str x11, [x14, #256]
 
