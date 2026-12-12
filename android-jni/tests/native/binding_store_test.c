@@ -1160,8 +1160,81 @@ static void recursive_guards(void) {
   assert(!gw_host_binding_in_use(&a));
 }
 
+/* Exercise the exact path used by ARM64 call-ins against the real Zig
+ * retirement scan. Nested entries continue to use the ordinary stack. */
+static void cached_guard_stack(void) {
+  _Atomic int active[17] = {0};
+  struct gw_binding_guard guards[17], same;
+  void *cache = NULL;
+  gw_binding_enter_fast(&active[0], &active[0], &guards[0], &cache);
+  assert(cache && gw_host_binding_in_use(&active[0]));
+  gw_binding_leave_fast(&guards[0], &active[0]);
+  for (unsigned i = 0; i < 17; ++i) {
+    gw_binding_enter_fast(&active[i], &active[i], &guards[i], &cache);
+    if (i < 16) {
+      assert(guards[i].node == cache && guards[i].index == i);
+      assert(gw_host_binding_in_use(&active[i]));
+      gw_binding_enter_fast(&active[i], &active[i], &same, &cache);
+      assert(!same.node && !same.used_fallback);
+      gw_binding_leave_fast(&same, &active[i]);
+    } else {
+      assert(guards[i].used_fallback && atomic_load(&active[i]) == 1);
+    }
+    assert(gw_host_binding_in_use(&active[0]));
+  }
+  for (int i = 16; i >= 0; --i) {
+    gw_binding_leave_fast(&guards[i], &active[i]);
+    assert(!atomic_load(&active[i]) && !gw_host_binding_in_use(&active[i]));
+  }
+  /* The assembly error path unwinds even an inlined guard in Zig. */
+  gw_binding_enter_fast(&active[0], &active[0], &guards[0], &cache);
+  assert(gw_host_binding_in_use(&active[0]));
+  gw_host_binding_guard_leave(&guards[0], &active[0]);
+  assert(!gw_host_binding_in_use(&active[0]));
+}
+
+struct guard_scan {
+  pthread_barrier_t step;
+  _Atomic int active;
+};
+
+static void *hold_cached_guard(void *opaque) {
+  struct guard_scan *scan = opaque;
+  struct gw_binding_guard guard;
+  void *cache = NULL;
+  gw_binding_enter_fast(scan, &scan->active, &guard, &cache);
+  gw_binding_leave_fast(&guard, &scan->active);
+  gw_binding_enter_fast(scan, &scan->active, &guard, &cache);
+  pthread_barrier_wait(&scan->step);
+  pthread_barrier_wait(&scan->step);
+  gw_binding_leave_fast(&guard, &scan->active);
+  pthread_barrier_wait(&scan->step);
+  pthread_barrier_wait(&scan->step);
+  /* Simulate thread termination with an outstanding cached publication. */
+  gw_binding_enter_fast(scan, &scan->active, &guard, &cache);
+  return NULL;
+}
+
+static void concurrent_guard_scan(void) {
+  struct guard_scan scan = {0};
+  pthread_t worker;
+  assert(!pthread_barrier_init(&scan.step, NULL, 2));
+  assert(!pthread_create(&worker, NULL, hold_cached_guard, &scan));
+  pthread_barrier_wait(&scan.step);
+  assert(gw_host_binding_in_use(&scan));
+  pthread_barrier_wait(&scan.step);
+  pthread_barrier_wait(&scan.step);
+  assert(!gw_host_binding_in_use(&scan));
+  pthread_barrier_wait(&scan.step);
+  assert(!pthread_join(worker, NULL));
+  assert(!gw_host_binding_in_use(&scan));
+  assert(!pthread_barrier_destroy(&scan.step));
+}
+
 int main(void) {
   recursive_guards();
+  cached_guard_stack();
+  concurrent_guard_scan();
   native_argument_paths();
   guest_plan_descriptors();
   guest_plan_publication();

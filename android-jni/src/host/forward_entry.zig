@@ -6,11 +6,20 @@ const admission = @import("borrowed_admission.zig");
 const max_thread_slots = 128;
 const max_nested_bindings = 16;
 
-const BindingThread = struct {
+// Shared with gw_binding_thread in forward_entry.h.
+const BindingThread = extern struct {
     in_use: std.atomic.Value(bool) align(64) = .init(false),
     depth: std.atomic.Value(u32) = .init(0),
     stack: [max_nested_bindings]std.atomic.Value(usize) = @splat(.init(0)),
 };
+
+comptime {
+    if (@offsetOf(BindingThread, "depth") != 4 or
+        @offsetOf(BindingThread, "stack") != 8 or
+        @alignOf(BindingThread) != 64 or @sizeOf(BindingThread) != 192 or
+        @sizeOf(std.atomic.Value(usize)) != 8)
+        @compileError("binding thread publication C ABI");
+}
 
 var binding_threads: [max_thread_slots]BindingThread = @splat(.{});
 var binding_high_water: std.atomic.Value(usize) = .init(0);

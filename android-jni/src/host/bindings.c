@@ -505,8 +505,12 @@ static inline __attribute__((always_inline)) void *fast_callin_enter(
 
   uint64_t provider =
       b->origin.retention == FB_CODE_INDEPENDENT ? b->origin.module : 0;
-  gw_host_binding_guard_enter_cached(b, &b->active, &state->guard,
-                                     &tls->binding_thread);
+  if (vm_frame) {
+    gw_binding_enter_fast(b, &b->active, &state->guard, &tls->binding_thread);
+  } else {
+    gw_host_binding_guard_enter_cached(b, &b->active, &state->guard,
+                                       &tls->binding_thread);
+  }
   if (__builtin_expect(
           !gw_dlopen_scope_enter_cached(b->module, &tls->module_thread), 0)) {
     gw_host_binding_guard_leave(&state->guard, &b->active);
@@ -656,7 +660,8 @@ static __attribute__((noinline, cold)) uint64_t fast_callin_leave_ref_slow(
 }
 
 static inline __attribute__((always_inline)) uint64_t fast_callin_leave(
-    struct binding *b, struct gw_fast_callin_state *state, uint64_t raw_ret) {
+    struct binding *b, struct gw_fast_callin_state *state, uint64_t raw_ret,
+    int vm_frame) {
   struct host_context *c = state->host_ctx;
   struct jni_domain_context *ctx = state->domain_ctx;
   struct gw_carrier_fast_tls *tls = state->tls;
@@ -693,7 +698,11 @@ static inline __attribute__((always_inline)) uint64_t fast_callin_leave(
     gw_dlopen_scope_leave_cached(state->provider, tls->module_thread);
   }
   gw_dlopen_scope_leave_cached(b->module, tls->module_thread);
-  gw_host_binding_guard_leave(&state->guard, &b->active);
+  if (vm_frame) {
+    gw_binding_leave_fast(&state->guard, &b->active);
+  } else {
+    gw_host_binding_guard_leave(&state->guard, &b->active);
+  }
   return out;
 }
 
@@ -705,7 +714,7 @@ __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
 
 __attribute__((visibility("hidden"))) uint64_t gw_fast_callin_leave(
     struct binding *b, struct gw_fast_callin_state *state, uint64_t raw_ret) {
-  return fast_callin_leave(b, state, raw_ret);
+  return fast_callin_leave(b, state, raw_ret, 0);
 }
 
 /* This frame lives on the Host stack across Guest callbacks. The JavaThread
@@ -749,7 +758,7 @@ static uint64_t inline_callin_leave(void *binding, void *storage, uint64_t resul
   struct inline_callin_frame *frame = storage;
   frame->carrier->guest_sp = frame->previous_sp;
   frame->carrier->domain = frame->previous_domain;
-  return fast_callin_leave(binding, &frame->state, result);
+  return fast_callin_leave(binding, &frame->state, result, 1);
 }
 
 static const struct gw_jni_guest_stubs_v3 guest_inline_stubs = {

@@ -2,6 +2,7 @@
 #define GW_FORWARD_ENTRY_H
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <jni.h>
 
 struct gw_forward_frame {
@@ -37,5 +38,58 @@ void gw_host_binding_guard_enter_cached(const void *, _Atomic int *,
                                         struct gw_binding_guard *, void **);
 void gw_host_binding_guard_leave(const struct gw_binding_guard *,
                                  _Atomic int *);
+extern _Atomic uint8_t gw_binding_membarrier_state;
 #pragma GCC visibility pop
+
+/* Same node scanned by bindingInUse and released by the pthread destructor.
+   Only its owner pushes/pops. Nested calls and first use stay in Zig. */
+struct gw_binding_thread {
+  _Alignas(64) _Atomic _Bool in_use;
+  _Atomic uint32_t depth;
+  _Atomic uintptr_t stack[16];
+};
+
+_Static_assert(offsetof(struct gw_binding_thread, depth) == 4 &&
+                   offsetof(struct gw_binding_thread, stack) == 8 &&
+                   _Alignof(struct gw_binding_thread) == 64 &&
+                   sizeof(struct gw_binding_thread) == 192,
+               "binding thread publication Zig ABI");
+
+static inline int gw_binding_barrier_ready(void) {
+  return atomic_load_explicit(&gw_binding_membarrier_state,
+                              memory_order_relaxed) == 2;
+}
+
+static inline void gw_binding_enter_fast(const void *binding,
+                                         _Atomic int *active,
+                                         struct gw_binding_guard *guard,
+                                         void **cache) {
+  struct gw_binding_thread *node = *cache;
+  if (__builtin_expect(
+          !node || atomic_load_explicit(&node->depth, memory_order_relaxed) ||
+              !gw_binding_barrier_ready(),
+          0)) {
+    gw_host_binding_guard_enter_cached(binding, active, guard, cache);
+    return;
+  }
+  atomic_store_explicit(&node->stack[0], (uintptr_t)binding,
+                        memory_order_relaxed);
+  atomic_store_explicit(&node->depth, 1, memory_order_relaxed);
+  atomic_signal_fence(memory_order_seq_cst);
+  *guard = (struct gw_binding_guard){.node = node};
+}
+
+static inline void gw_binding_leave_fast(const struct gw_binding_guard *guard,
+                                         _Atomic int *active) {
+  struct gw_binding_thread *node = guard->node;
+  if (__builtin_expect(!node || guard->index || !gw_binding_barrier_ready(),
+                       0)) {
+    gw_host_binding_guard_leave(guard, active);
+    return;
+  }
+  atomic_signal_fence(memory_order_seq_cst);
+  atomic_store_explicit(&node->depth, 0, memory_order_relaxed);
+  atomic_store_explicit(&node->stack[0], 0, memory_order_relaxed);
+  atomic_signal_fence(memory_order_seq_cst);
+}
 #endif

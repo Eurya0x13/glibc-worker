@@ -255,6 +255,10 @@ comptime {
         @sizeOf(Reader) != 16 or @offsetOf(Reader, "next") != 8 or
         @sizeOf(Admission) != 48 or @offsetOf(Admission, "carriers") != 16)
         @compileError("borrowed carrier admission C ABI");
+    // Fast binding publication uses the same dynamic readiness test.
+    if (@intFromEnum(MembarrierState.ready) != 2 or @sizeOf(@TypeOf(membarrier_state)) != 1)
+        @compileError("binding membarrier state C ABI");
+    @export(&membarrier_state, .{ .name = "gw_binding_membarrier_state", .visibility = .hidden });
     @export(&fastEnter, .{ .name = "gw_borrowed_fast_enter", .visibility = .hidden });
     @export(&enterLocked, .{ .name = "gw_borrowed_enter_locked", .visibility = .hidden });
     @export(&leave, .{ .name = "gw_borrowed_leave", .visibility = .hidden });
