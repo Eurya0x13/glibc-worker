@@ -19,7 +19,10 @@ import java.util.concurrent.TimeUnit;
 
 public final class Runner extends Instrumentation {
   private static final CountDownLatch visible = new CountDownLatch(1);
-  private static native void runHotSpot(String nativeDirectory, String aliases, String files);
+  private boolean shellForeground;
+  private boolean originalStubs;
+  private static native void runHotSpot(
+      String nativeDirectory, String aliases, String files, boolean originalStubs);
 
   public static final class Foreground extends Activity {
     @Override
@@ -41,6 +44,8 @@ public final class Runner extends Instrumentation {
   @Override
   public void onCreate(Bundle args) {
     super.onCreate(args);
+    shellForeground = args != null && "true".equals(args.getString("shellForeground"));
+    originalStubs = args != null && "off".equals(args.getString("guestWrappers"));
     start();
   }
 
@@ -52,11 +57,13 @@ public final class Runner extends Instrumentation {
     int pid = Process.myPid();
     int tid = Process.myTid();
     String[] assets = context.getAssets().list("");
-    if (Arrays.asList(assets).contains("snappy.jar") || Arrays.asList(assets).contains("zstd.jar")
-        || Arrays.asList(assets).contains("boundary-cost")) {
-      context.startActivity(
-          new Intent(context, Foreground.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-      if (!visible.await(5, TimeUnit.SECONDS)) {
+    if (shellForeground || Arrays.asList(assets).contains("snappy.jar")
+        || Arrays.asList(assets).contains("zstd.jar") || Arrays.asList(assets).contains("boundary-cost")) {
+      if (!shellForeground) {
+        context.startActivity(
+            new Intent(context, Foreground.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      }
+      if (!visible.await(shellForeground ? 20 : 5, TimeUnit.SECONDS)) {
         throw new IllegalStateException("Codec test could not come to the foreground");
       }
     }
@@ -77,7 +84,7 @@ public final class Runner extends Instrumentation {
     Os.setenv("GW_DOMAIN_JAR",
         new File(files, "launcher.jar") + ":" + new File(files, "helpers.jar"), true);
     System.loadLibrary("borrowed_test");
-    runHotSpot(nativeDirectory, aliases.toString(), files.toString());
+    runHotSpot(nativeDirectory, aliases.toString(), files.toString(), originalStubs);
     if (pid != Process.myPid() || tid != Process.myTid()) {
       throw new AssertionError("ART carrier changed");
     }

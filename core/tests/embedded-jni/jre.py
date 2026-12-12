@@ -119,7 +119,10 @@ def profile_for(name):
     if name not in BAMBOO_JRES:
         raise ValueError(f"Unknown Snappy test artifact: {name}")
 
-    abi, major, family, libjava, libjvm, classes = BAMBOO_JRES[name]
+    return bamboo_layout(name, *BAMBOO_JRES[name])
+
+
+def bamboo_layout(name, abi, major, family, libjava, libjvm, classes):
     boot_lib = "lib"
     if major == 8:
         boot_lib = "lib/aarch64" if abi == "arm64-v8a" else "lib/amd64"

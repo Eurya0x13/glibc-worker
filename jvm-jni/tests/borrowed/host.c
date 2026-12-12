@@ -15,6 +15,7 @@
 #include "runtime_bridge.h"
 #include "rpc_metrics.h"
 #include "jvm_adapter.h"
+#include "jni_vm_adapter.h"
 #include "profile.h"
 #include "vm-start.h"
 #ifdef GW_TEST_SNAPPY_SIGNAL
@@ -31,12 +32,45 @@
 
 struct trial {
   JavaVM *art;
+  jboolean original_stubs;
   const char *native, *aliases, *files;
   const char *failed;
   int error;
 };
 
 static int report = -1;
+
+#ifdef GW_TEST_BAMBOO_STUBS
+/* Test-only control. Both arms load identical binaries in fresh processes.
+ * Remove the table before the first Guest binding, then restore it after
+ * retiring every Guest module so the normal shutdown can release it. */
+typedef const struct gw_jni_guest_stubs_v1 *StubTable;
+static jint (*exchange_stubs)(StubTable, StubTable);
+static jlong (*wrapper_count)(void);
+static StubTable stubs;
+static jlong initial_wrappers;
+
+static int prepare_wrappers(jboolean original) {
+  stubs = gw_jni_get_guest_stubs_v1();
+  exchange_stubs = dlsym(RTLD_DEFAULT, "JVM_BambooExchangeGuestStubsV1");
+  wrapper_count = dlsym(RTLD_DEFAULT, "JVM_BambooGuestWrapperCountV1");
+  if (!stubs || !exchange_stubs || !wrapper_count) return ENOSYS;
+  struct gw_jni_guest_stubs_v1 other = *stubs;
+  if (exchange_stubs(NULL, stubs) != JNI_ERR ||
+      exchange_stubs(&other, NULL) != JNI_ERR) return EPROTO;
+  if (original && exchange_stubs(stubs, NULL) != JNI_OK) return EPROTO;
+  initial_wrappers = wrapper_count();
+  return 0;
+}
+
+static int check_wrappers(jboolean original) {
+  jlong generated = wrapper_count() - initial_wrappers;
+  printf("BAMBOO_GUEST_WRAPPERS enabled=%d generated=%lld\n",
+         !original, (long long)generated);
+  if (original && exchange_stubs(NULL, stubs) != JNI_OK) return EPROTO;
+  return (original ? generated == 0 : generated > 0) ? 0 : EPROTO;
+}
+#endif
 
 #ifdef GW_TEST_BOUNDARY_COST
 static void JNICALL boundary_usage(JNIEnv *env, jclass cls, jlongArray result) {
@@ -419,6 +453,12 @@ static void *run(void *opaque) {
   struct gw_loader_error error = {0};
   t->failed = "start SDK runtime";
   t->error = runtime_start(t, env, &error);
+#ifdef GW_TEST_BAMBOO_STUBS
+  if (!t->error) {
+    t->failed = "verify Guest wrapper registration";
+    t->error = prepare_wrappers(t->original_stubs);
+  }
+#endif
 #ifdef GW_TEST_SNAPPY_SIGNAL
   if (!t->error) {
     t->failed = "verify SDK entry before ART";
@@ -429,6 +469,12 @@ static void *run(void *opaque) {
     t->failed = "invoke and retire Guest library";
     t->error = run_payload(env, jar, image);
   }
+#ifdef GW_TEST_BAMBOO_STUBS
+  if (!t->error) {
+    t->failed = "verify Guest wrapper generation";
+    t->error = check_wrappers(t->original_stubs);
+  }
+#endif
   if (!t->error) {
     t->failed = "verify SDK diagnostic capability";
     t->error = verify_rpc_profile();
@@ -460,9 +506,10 @@ static void *run(void *opaque) {
 }
 
 JNIEXPORT void JNICALL Java_dev_glibcworker_borrowed_Runner_runHotSpot(
-    JNIEnv *env, jclass cls, jstring native, jstring aliases, jstring files) {
+    JNIEnv *env, jclass cls, jstring native, jstring aliases, jstring files,
+    jboolean original_stubs) {
   (void)cls;
-  struct trial t = {0};
+  struct trial t = {.original_stubs = original_stubs};
   const jstring strings[] = {native, aliases, files};
   const char **const paths[] = {&t.native, &t.aliases, &t.files};
   for (size_t i = 0; i < 3; i++) {

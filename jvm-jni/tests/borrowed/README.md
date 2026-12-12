@@ -38,6 +38,33 @@ HotSpot collects a different module's class loader. Another caller can still
 enter Guest. The image stays mapped until the callback returns, and the
 fixture then checks unload, carrier retirement and re-admission.
 
+For a local BambooJDK 21 build, unpack its archive into `JRE_HOME` and
+add `--bamboo-profile /path/to/jre21-android-arm64.guest.json` to the
+`build.py` command on ARM64. Use the matching x86_64 manifest for x86_64.
+This option and `--artifact` are mutually exclusive. The test checks
+libjava, libjvm and the class image against the supplied manifest.
+It exports only the short symbol for two overloads with compatible ABIs.
+Look for `BAMBOO_GUEST_LOADER abi=1 descriptor=hotspot` and
+`LOAD_PROXY restored=1` in the native log. Pinned legacy tests export
+the two long JNI names instead.
+
+With `guest_stubs=1` and a direct ARM64 SDK, the fixture checks ownership
+and requires a positive `BAMBOO_GUEST_WRAPPERS` generation count. For the
+control, pass `-e guestWrappers off` to `am instrument` in a fresh process
+using the same APK. This temporarily removes the table before binding any
+Guest methods and reinstalls it after retirement. The count must remain
+zero. Both modes exercise the same loader, JNI calls and shutdown.
+
+If the device blocks the test app from bringing its own Activity forward,
+pass `-e shellForeground true` and start its test window from a second
+shell after the instrumentation process appears. The runner waits up to
+20 seconds for onResume. This window is restricted to the app and callers
+with the system DUMP permission, including adb shell.
+
+```sh
+adb -s "$ANDROID_SERIAL" shell 'am start -W -n "dev.glibcworker.borrowed/.Runner\$Foreground"'
+```
+
 Use `--artifact` to select BambooJDK 8, 17, 21 or 25. For BambooJDK 21
 v0.1.1 on ARM64 use `--artifact bamboojdk-21-060c4f7-arm64-v8a` with its
 matching `--jre` directory. The x86_64 CI matrix also

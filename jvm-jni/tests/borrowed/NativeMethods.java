@@ -11,6 +11,8 @@ public final class NativeMethods {
   private static native long export(int base, long offset, double weight, long tp, int tid);
   private static native int registered(String value);
   private static native boolean verifyCurrentCpu();
+  private static native Object shared(Object value);
+  private static native String shared(String value);
   private static native Object echoForLoad(Object value);
   private static native double roundingProbe(boolean nested);
 
@@ -205,6 +207,11 @@ public final class NativeMethods {
 
     if (checkRegistered() != 4) {
       throw new AssertionError("RegisterNatives dispatch failed");
+    }
+    Object token = new Object();
+    String text = "descriptor";
+    if (shared(token) != token || shared(text) != text) {
+      throw new AssertionError("Overloaded JNI descriptor resolution failed");
     }
     if (!verifyCurrentCpu()) {
       throw new AssertionError("Guest sched_getcpu disagrees with getcpu on a borrowed thread");

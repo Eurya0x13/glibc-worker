@@ -19,7 +19,26 @@ sys.path.insert(0, str(JRE_FIXTURE))
 sys.path.insert(0, str(CORE / "tests/embedded-jni"))
 from apk_build import create_header, package, run, stage_jre
 from artifact import JAR_SHA, NATIVES, ZSTD_1_5_7_4_SHA, stage_codecs
-from jre import BAMBOO_JRES, DEFAULT_JRE, profile_for
+from jre import BAMBOO_JRES, DEFAULT_JRE, bamboo_layout, profile_for
+
+
+def bamboo_profile(path, abi):
+    """Use a separately supplied BambooJDK build manifest, never hashes from the test device."""
+    spec = json.loads(path.read_text())
+    if (spec["abi"], spec["major"], spec["family"], spec["guest_loader"]) != (abi, 21, 6, 1):
+        raise ValueError("Expected BambooJDK 21 guest loader v1 for " + abi)
+    for name in ("libjava", "libjvm", "classes"):
+        digest = spec[name]
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("Invalid BambooJDK SHA-256 for " + name)
+    if "guest_stubs" in spec and (abi != "arm64-v8a" or spec["guest_stubs"] != 1):
+        raise ValueError("Expected ARM64 Guest stub ABI v1")
+    profile = bamboo_layout(
+        f"bamboojdk-21-guest-{spec['libjvm'][:12]}-{abi}", abi, 21, 6,
+        spec["libjava"], spec["libjvm"], spec["classes"],
+    )
+    profile["guest_stubs"] = spec.get("guest_stubs", 0)
+    return profile
 
 
 def compile_java(java, tools, android, workspace, helpers, boundary_cost):
@@ -121,6 +140,7 @@ def stage_native(args, workspace, lib, target, profile, ndk):
         "-I" + str(workspace),
         "-shared",
         "-Wl,-z,now,-z,defs",
+        *(["-DGW_TEST_BAMBOO_LOADER"] if args.bamboo_profile else []),
         HERE / "guest.c",
         "-lm",
         "-o",
@@ -243,6 +263,8 @@ def stage_native(args, workspace, lib, target, profile, ndk):
         "-I" + str(vm),
         "-I" + str(ROOT / "jvm-jni/tests/native/harness"),
         HERE / "host.c",
+        *(["-DGW_TEST_BAMBOO_STUBS"] if profile.get("guest_stubs") and not
+          manifest["capabilities"].get("rpc_profile", False) else []),
         f"-DGW_TEST_RPC_PROFILE={int(manifest['capabilities'].get('rpc_profile', False))}",
         *(
             [
@@ -286,7 +308,9 @@ def stage_native(args, workspace, lib, target, profile, ndk):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--abi", choices=DEFAULT_JRE, required=True)
-    parser.add_argument("--artifact", choices=BAMBOO_JRES)
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument("--artifact", choices=BAMBOO_JRES)
+    runtime.add_argument("--bamboo-profile", type=Path, help="BambooJDK 21 .guest.json build manifest")
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--jre", type=Path, required=True)
     parser.add_argument(
@@ -329,7 +353,8 @@ def main():
     tools = sdk / "build-tools/36.0.0"
     android = sdk / "platforms/android-36/android.jar"
     target = json.loads((CORE / "config/targets.json").read_text())[args.abi]
-    profile = profile_for(args.artifact or DEFAULT_JRE[args.abi])
+    profile = (bamboo_profile(args.bamboo_profile, args.abi) if args.bamboo_profile
+               else profile_for(args.artifact or DEFAULT_JRE[args.abi]))
     if profile["abi"] != args.abi:
         parser.error("JRE artifact must match the SDK ABI")
     if args.codecs and args.abi != "x86_64":

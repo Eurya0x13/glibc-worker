@@ -10,6 +10,32 @@ static _Thread_local int calls;
 static _Thread_local jobject outer_reference, saved_reference;
 static _Thread_local jobject outer_argument;
 
+// ABI-compatible reference arguments, different Java descriptors. The
+// integrated build exports only the ambiguous short name. Reflection
+// cannot select a descriptor for it, so an accidental fallback must fail.
+#ifdef GW_TEST_BAMBOO_LOADER
+JNIEXPORT jobject JNICALL Java_probe_borrowed_NativeMethods_shared(
+    JNIEnv *env, jclass cls, jobject value) {
+  (void)env;
+  (void)cls;
+  return value;
+}
+#else
+JNIEXPORT jobject JNICALL Java_probe_borrowed_NativeMethods_shared__Ljava_lang_Object_2(
+    JNIEnv *env, jclass cls, jobject value) {
+  (void)env;
+  (void)cls;
+  return value;
+}
+
+JNIEXPORT jstring JNICALL Java_probe_borrowed_NativeMethods_shared__Ljava_lang_String_2(
+    JNIEnv *env, jclass cls, jstring value) {
+  (void)env;
+  (void)cls;
+  return value;
+}
+#endif
+
 JNIEXPORT jboolean JNICALL
 Java_probe_borrowed_NativeMethods_verifyCurrentCpu(JNIEnv *env, jclass cls) {
   (void)env;
