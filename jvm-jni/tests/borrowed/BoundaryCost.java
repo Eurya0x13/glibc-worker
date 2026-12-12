@@ -11,6 +11,7 @@ public final class BoundaryCost {
   private static native long environment();
   private static native boolean virtualThread(Thread thread);
   private native boolean verifyInvocations(Object value);
+  private native boolean verifyCritical(byte[] source, byte[] destination);
   private native long handleBits(boolean copy);
   private native Object roundTripHandles(Object value);
   private static native int scalar(int value);
@@ -230,13 +231,84 @@ public final class BoundaryCost {
   private float testFloat;
   private double testDouble;
   private long expectedEnv;
+  private int handleDepth;
+  private CountDownLatch entered, resume;
+  private RuntimeException pending;
 
   private Object handleCallback(Object value) {
     if (environment() != expectedEnv) {
       throw new AssertionError("Nested entry changed JNIEnv");
     }
-    System.gc();
+    if (handleDepth > 0) {
+      --handleDepth;
+      return roundTripHandles(value);
+    }
+    if (entered != null) {
+      entered.countDown();
+      try {
+        if (!resume.await(10, TimeUnit.SECONDS)) throw new AssertionError("Stack walk timed out");
+      } catch (InterruptedException e) {
+        throw new AssertionError(e);
+      }
+    } else {
+      System.gc();
+    }
+    if (pending != null) throw pending;
     return value;
+  }
+
+  private void checkNestedHandles(Object value, String side) throws Exception {
+    final int frames = 6;
+    Thread carrier = Thread.currentThread();
+    entered = new CountDownLatch(1);
+    resume = new CountDownLatch(1);
+    Throwable[] failure = new Throwable[1];
+    Thread observer = new Thread(() -> {
+      try {
+        if (!entered.await(10, TimeUnit.SECONDS)) throw new AssertionError("Callback timed out");
+        for (int pass = 0; pass < 3; ++pass) {
+          System.gc();
+          int natives = 0, callbacks = 0;
+          for (StackTraceElement frame : carrier.getStackTrace()) {
+            if (!BoundaryCost.class.getName().equals(frame.getClassName())) continue;
+            if (frame.getMethodName().equals("roundTripHandles") && frame.isNativeMethod()) natives++;
+            if (frame.getMethodName().equals("handleCallback")) callbacks++;
+          }
+          if (natives != frames || callbacks != frames) {
+            throw new AssertionError("Lost nested frames " + natives + "/" + callbacks);
+          }
+        }
+      } catch (Throwable error) {
+        failure[0] = error;
+      } finally {
+        resume.countDown();
+      }
+    }, "boundary-stack-walk");
+    handleDepth = frames - 1;
+    observer.start();
+    Object returned;
+    try {
+      returned = roundTripHandles(value);
+    } finally {
+      observer.join();
+      entered = resume = null;
+    }
+    if (failure[0] != null) throw new AssertionError(failure[0]);
+    if (returned != value || handleDepth != 0) throw new AssertionError("Nested handle changed");
+    pending = new IllegalStateException("nested callback");
+    handleDepth = frames - 1;
+    try {
+      roundTripHandles(value);
+      throw new AssertionError("Nested exception disappeared");
+    } catch (RuntimeException error) {
+      if (error != pending) throw error;
+    } finally {
+      pending = null;
+    }
+    if (handleDepth != 0 || roundTripHandles(value) != value) {
+      throw new AssertionError("Handle state did not recover after throw");
+    }
+    System.out.printf("BOUNDARY_NESTED,%s,frames=%d,walks=3,exception=true%n", side, frames);
   }
 
   private Object mixedCallback(long wide, Object value, double fp, int i) {
@@ -271,6 +343,16 @@ public final class BoundaryCost {
     if (receivers[0].roundTripHandles(receivers[1]) != receivers[1]) {
       throw new AssertionError("Handle identity lost across nested JNI and GC");
     }
+    receivers[0].checkNestedHandles(receivers[1], side);
+    for (int size : new int[] {1, 128, 4096, 1048576}) {
+      byte[] source = new byte[size], destination = new byte[size];
+      Arrays.fill(source, (byte) -71);
+      if (!receivers[0].verifyCritical(source, destination)
+          || destination[0] != -71 || destination[size - 1] != -71) {
+        throw new AssertionError("Nested primitive array access failed at size " + size);
+      }
+    }
+    System.out.printf("BOUNDARY_CRITICAL,%s,pairs=4%n", side);
     for (boolean copy : new boolean[] {false, true}) {
       int reused = 0;
       long last = 0;

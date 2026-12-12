@@ -211,6 +211,14 @@ reference is used in a JNI call. The counts describe slot reuse, not object
 identity or speed. Use `guestInterpreter=on` to repeat with the interpreter
 on BambooJDK profiles supporting that mode.
 
+The same probe holds six nested native and Java frames while a second
+thread requests GC and walks the carrier stack three times. It checks
+that a pending exception reaches the caller unchanged and that the next
+callback can still promote a local reference. Look for `BOUNDARY_NESTED`
+on both sides. `BOUNDARY_CRITICAL` checks nested primitive array access
+with non-null copy flags, a writable destination and an aborted read-only
+source at sizes from 1 byte to 1 MiB.
+
 The handles probe also checks all eight primitive field types, reflected
 IDs, cached slots across a separately attached GNU thread and virtual
 thread detection on routed JDK 21. Add `--jvmti-header /path/to/jvmti.h`

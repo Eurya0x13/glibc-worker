@@ -70,6 +70,26 @@ JNIEXPORT jboolean JNICALL BENCH(verifyInvocations)(JNIEnv *env, jobject self,
   return !(*env)->ExceptionCheck(env) && (*env)->IsSameObject(env, b, value);
 }
 
+JNIEXPORT jboolean JNICALL BENCH(verifyCritical)(JNIEnv *env, jobject self,
+                                                jbyteArray source,
+                                                jbyteArray destination) {
+  (void)self;
+  jsize len = (*env)->GetArrayLength(env, source);
+  if (len < 1 || len != (*env)->GetArrayLength(env, destination)) return JNI_FALSE;
+  jboolean src_copy = 2, dst_copy = 2;
+  jbyte *src = (*env)->GetPrimitiveArrayCritical(env, source, &src_copy);
+  if (!src) return JNI_FALSE;
+  jbyte *dst = (*env)->GetPrimitiveArrayCritical(env, destination, &dst_copy);
+  int acquired = dst != NULL;
+  if (dst) {
+    dst[0] = src[0];
+    dst[len - 1] = src[len - 1];
+    (*env)->ReleasePrimitiveArrayCritical(env, destination, dst, 0);
+  }
+  (*env)->ReleasePrimitiveArrayCritical(env, source, src, JNI_ABORT);
+  return acquired && src_copy <= JNI_TRUE && dst_copy <= JNI_TRUE;
+}
+
 JNIEXPORT jlong JNICALL BENCH(environment)(JNIEnv *env, jclass cls) {
   (void)cls;
   JavaVM *machine = NULL;
