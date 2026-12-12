@@ -28,6 +28,61 @@ static jlong worker_values[3];
 #define E() C(!(*e)->ExceptionCheck(e))
 #include "fixture_generated.inc"
 
+/* Exercise both copy directions, including the word tails of 32-byte blocks.
+   Skew the two endpoints independently. A first/last check alone misses a
+   skipped or duplicated pair in the middle of a vectorized copy. */
+static int check_int_copies(JNIEnv *e) {
+  static const int lengths[] = {
+      0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 255, 256, 257, 1023, 1024, 1025};
+  enum { capacity = 1025 + 8 };
+  _Alignas(16) jint data[capacity], result[capacity];
+  for (int i = 0; i < capacity; ++i)
+    data[i] = (jint)(UINT32_C(0x9e3779b9) * (i + 1));
+
+  for (size_t k = 0; k < sizeof(lengths) / sizeof(*lengths); ++k) {
+    int n = lengths[k];
+    jintArray a = (*e)->NewIntArray(e, n);
+    C(a);
+    jboolean copy = n == 0;
+    jint *p = (*e)->GetIntArrayElements(e, a, &copy);
+    C(p);
+    /* HotSpot returns a non-dereferenceable sentinel for an empty array. */
+    for (int i = 0; i < n; ++i) p[i] = data[i];
+    (*e)->ReleaseIntArrayElements(e, a, p, 0);
+    E();
+    C(copy == (n != 0));
+    (*e)->GetIntArrayRegion(e, a, 0, n, result);
+    E();
+    C(!memcmp(result, data, n * sizeof(jint)));
+    (*e)->DeleteLocalRef(e, a);
+
+    for (int start = 1; start <= 4; ++start) {
+      for (int offset = 1; offset <= 4; ++offset) {
+        int size = start + n + 1;
+        a = (*e)->NewIntArray(e, size);
+        C(a);
+        (*e)->SetIntArrayRegion(e, a, start, n, data + offset);
+        E();
+        p = (*e)->GetIntArrayElements(e, a, NULL);
+        C(p);
+        int valid = !memcmp(p + start, data + offset, n * sizeof(jint));
+        for (int i = 0; i < start; ++i) valid &= p[i] == 0;
+        valid &= p[size - 1] == 0;
+        (*e)->ReleaseIntArrayElements(e, a, p, JNI_ABORT);
+        E();
+        C(valid);
+        memset(result, 0xff, sizeof(result));
+        (*e)->GetIntArrayRegion(e, a, start, n, result + offset);
+        E();
+        C(!memcmp(result + offset, data + offset, n * sizeof(jint)));
+        C(result[offset - 1] == -1 && result[offset + n] == -1);
+        (*e)->DeleteLocalRef(e, a);
+      }
+    }
+  }
+  return 0;
+}
+
 static jobject construct_v(JNIEnv *e, jclass box, jmethodID ctor, ...) {
   va_list args;
   va_start(args, ctor);
@@ -41,6 +96,8 @@ JNIEXPORT jint JNICALL BENCH(checkMatrix)(JNIEnv *e, jclass cls) {
   int error = method_matrix(e);
   if (error) return error;
   error = fields_arrays(e);
+  if (error) return error;
+  error = check_int_copies(e);
   if (error) return error;
   /* The shared matrix already constructs a Child with NewObject. Check
      both remaining constructor forms with mixed and promoted arguments. */
