@@ -9,6 +9,7 @@
  * Offsets into struct jni_domain_context (verified in direct_callout.h):
  *   0   : exchange.host.sp
  *   120 : exchange.host.saved[12] (ARM64 Host x18)
+ *   192 : exchange.host.saved[21..22] (ARM64 FPCR/FPSR)
  *   248 : exchange.host.saved[28] (struct host_context *)
  *   256 : exchange.guest.sp
  */
@@ -29,7 +30,7 @@ gw_host_callout:
      * asynchronous signal arriving after mov sp sees a live Host x18. */
     mov x12, x18
     ldr x18, [x0, #120]
-    sub x13, x10, #64
+    sub x13, x10, #96
     and x13, x13, #-16
     mov sp, x13
 
@@ -39,10 +40,36 @@ gw_host_callout:
     str x0, [sp, #48]
     str x13, [x0, #0]
 
+    /* A callback may enter another Guest method, overwriting the shared
+     * Host save area. Keep both sides' controls in this invocation's frame. */
+    mrs x14, fpcr
+    mrs x15, fpsr
+    stp x14, x15, [sp, #64]
+    ldp x16, x17, [x0, #192]
+    stp x16, x17, [sp, #80]
+    cmp x14, x16
+    b.eq 1f
+    msr fpcr, x16
+1:  cmp x15, x17
+    b.eq 2f
+    msr fpsr, x17
+2:
     ldr x0, [x0, #248]
     blr x5
 
     ldr x14, [sp, #48]
+    ldp x15, x16, [sp, #80]
+    stp x15, x16, [x14, #192]
+    ldp x15, x16, [sp, #64]
+    mrs x17, fpcr
+    cmp x15, x17
+    b.eq 3f
+    msr fpcr, x15
+3:  mrs x17, fpsr
+    cmp x16, x17
+    b.eq 4f
+    msr fpsr, x16
+4:
     ldp x11, x12, [sp, #32]
     ldp x9, x10, [sp, #16]
     ldp x29, x30, [sp, #0]

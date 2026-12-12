@@ -57,6 +57,9 @@ const Snapshot = extern struct {
 const Pool = struct {
     mutex: c.pthread_mutex_t = .{},
     enabled: std.atomic.Value(bool) = .init(false),
+    // Published under mutex before returning a cached pointer. A caller
+    // handing the pointer to another thread must also synchronize that handoff.
+    leased_count: std.atomic.Value(u8) = .init(0),
     slots: [slot_count]Slot = @splat(.empty),
     stats: Snapshot = .{},
 
@@ -66,6 +69,12 @@ const Pool = struct {
 
     fn unlock(self: *Pool) void {
         _ = c.pthread_mutex_unlock(&self.mutex);
+    }
+
+    fn publishLocked(self: *Pool, index: usize, lease: Lease) Owned {
+        self.slots[index] = .{ .leased = lease };
+        self.leased_count.store(self.leased_count.load(.monotonic) + 1, .release);
+        return .{ .index = index, .lease = lease };
     }
 
     fn reserve(self: *Pool, request: Request, size: usize) Selection {
@@ -93,9 +102,8 @@ const Pool = struct {
 
         if (best) |entry| {
             const lease = Lease{ .bytes = entry.bytes, .request = request };
-            self.slots[entry.index] = .{ .leased = lease };
             self.stats.hits +%= 1;
-            return .{ .reuse = .{ .index = entry.index, .lease = lease } };
+            return .{ .reuse = self.publishLocked(entry.index, lease) };
         }
         if (replace) |reservation| {
             const old_size = if (reservation.previous) |bytes| bytes.len else 0;
@@ -120,8 +128,7 @@ const Pool = struct {
         if (memory) |pointer| {
             const bytes: [*]align(buffer_alignment) u8 = @ptrCast(@alignCast(pointer));
             const lease = Lease{ .bytes = bytes[0..size], .request = request };
-            slot.* = .{ .leased = lease };
-            return .{ .index = reservation.index, .lease = lease };
+            return self.publishLocked(reservation.index, lease);
         }
 
         self.stats.retained_bytes -= size;
@@ -143,6 +150,7 @@ const Pool = struct {
     }
 
     fn find(self: *Pool, pointer: ?*const anyopaque, kind: Primitive) ?Owned {
+        if (self.leased_count.load(.acquire) == 0) return null;
         self.lock();
         defer self.unlock();
 
@@ -162,6 +170,7 @@ const Pool = struct {
         const slot = &self.slots[owned.index];
         std.debug.assert(slot.* == .leased and slot.leased.bytes.ptr == owned.lease.bytes.ptr);
         slot.* = .{ .idle = owned.lease.bytes };
+        self.leased_count.store(self.leased_count.load(.monotonic) - 1, .release);
     }
 
     fn snapshotLocked(self: *const Pool) Snapshot {
@@ -250,11 +259,7 @@ fn Elements(comptime kind: Primitive) type {
         }
 
         fn release(env: Env, array: Object, pointer: ?[*]T, mode: i32) callconv(.c) void {
-            const owned = if (pool.enabled.load(.acquire))
-                pool.find(pointer, kind)
-            else
-                null;
-            if (owned) |entry| {
+            if (pool.find(pointer, kind)) |entry| {
                 // COMMIT keeps the lease; ABORT discards the modified copy.
                 if (mode != 2) copyBack(env, array, entry.lease.request.length, pointer.?);
                 if (mode != 1) pool.recycle(entry);

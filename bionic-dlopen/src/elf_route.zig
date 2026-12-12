@@ -73,7 +73,6 @@ const glibc_names = std.StaticStringMap(void).initComptime(.{
     .{"libutil.so.1"},
     .{"libanl.so.1"},
     .{"libBrokenLocale.so.1"},
-    .{"libc_malloc_debug.so.0"},
     .{"libthread_db.so.1"},
     .{"libnss_compat.so.2"},
     .{"libnss_db.so.2"},

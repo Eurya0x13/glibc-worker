@@ -9,6 +9,31 @@ static _Thread_local int calls;
 static _Thread_local jobject outer_reference, saved_reference;
 static _Thread_local jobject outer_argument;
 
+#if defined(__aarch64__)
+JNIEXPORT jdouble JNICALL Java_probe_borrowed_NativeMethods_roundingProbe(
+    JNIEnv *env, jclass cls, jboolean nested) {
+  jmethodID method =
+      (*env)->GetStaticMethodID(env, cls, "roundingCallback", "(DDZ)D");
+  if (!method) {
+    return -1;
+  }
+  jvalue args[] = {{.d = 1.0}, {.d = 0x1.8p-53}, {.z = nested}};
+  uint64_t original, status, resumed, resumed_status;
+  __asm__ volatile("mrs %0, fpcr; mrs %1, fpsr" : "=r"(original), "=r"(status));
+  uint64_t down = (original & ~(3UL << 22)) | (2UL << 22);
+  __asm__ volatile("msr fpcr, %0; msr fpsr, xzr" : : "r"(down) : "memory");
+  jdouble value = (*env)->CallStaticDoubleMethodA(env, cls, method, args);
+  __asm__ volatile("mrs %0, fpcr; mrs %1, fpsr; msr fpcr, %2; msr fpsr, %3"
+                   : "=&r"(resumed), "=&r"(resumed_status)
+                   : "r"(original), "r"(status)
+                   : "memory");
+  if (value != 0x1.0000000000001p0) {
+    return value;
+  }
+  return resumed == down && !resumed_status ? value : -2;
+}
+#endif
+
 static int is_carrier_local(jobject token) {
   return token && (uint32_t)(uintptr_t)token >= UINT32_C(0xffffffe0);
 }

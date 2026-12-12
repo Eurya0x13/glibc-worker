@@ -18,7 +18,7 @@ from borrowed_runtime import (
 from borrowed_runtime.retirement import patch_retirement
 from borrowed_runtime.signal_mask import patch_signal_masks
 from borrowed_runtime.threads import patch_threads
-from install_runtime import install_shared_libraries
+from install_runtime import EXCLUDED_SONAMES, install_shared_libraries
 
 CORE = Path(__file__).resolve().parents[1]
 FRAGMENTS = CORE / "src/runtime/borrowed"
@@ -286,7 +286,7 @@ if args.sdk_runtime:
             obj, sdk, guest_prefix, args.jobs, log, build_programs=False
         )
     base = json.loads((args.baseline / "manifest.json").read_text())
-    if libraries.keys() != base["libraries"].keys():
+    if libraries.keys() != base["libraries"].keys() - EXCLUDED_SONAMES:
         raise SystemExit(
             "Borrowed glibc and baseline provide different SONAMEs"
         )

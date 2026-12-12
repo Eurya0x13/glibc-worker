@@ -105,6 +105,7 @@ callout_apis = {
     "GetObjectClass",
 }
 
+
 def emit_rpc_body(out, idx, ret_type, arg_types):
     assert len(arg_types) <= 8
     if arg_types:
@@ -155,11 +156,18 @@ for i, (ret, name, ts) in enumerate(api):
         emit_rpc_body(g, i, ret, ts)
         g.append("}")
         g.append(f"static {ret} fg_{name}(" + ",".join(params) + ") {")
-        g.append(" if (__builtin_expect(env != NULL && *env == &fg_table.base, 1)) {")
-        g.append("  const struct gw_guest_env_box *ge = (const struct gw_guest_env_box *)env;")
+        g.append(
+            " if (__builtin_expect(env != NULL && *env == &fg_table.base, 1)) {"
+        )
+        g.append(
+            "  const struct gw_guest_env_box *ge = (const struct gw_guest_env_box *)env;"
+        )
         g.append("  const struct gw_host_callout_table *co = ge->callout;")
-        g.append("  if (__builtin_expect(co != NULL && ge->depth >= 0 && ge->owner_tp == gw_guest_tp(), 1)) {")
-        g.append("   struct jni_domain_context *dctx = ge->dctx;")
+        g.append(
+            "  if (__builtin_expect(co != NULL && ge->depth >= 0 && ge->owner_tp == gw_guest_tp(), 1)) {"
+        )
+        if name != "GetVersion":
+            g.append("   struct jni_domain_context *dctx = ge->dctx;")
         fp_arg = None
         int_args = []
         for k, t in enumerate(ts):
@@ -170,8 +178,16 @@ for i, (ret, name, ts) in enumerate(api):
         while len(int_args) < 4:
             int_args.append("0")
         call_args = ", ".join(["co", "dctx", *int_args, f"co->{name}"])
-        if fp_arg is not None:
-            fn_sym = "gw_call_host_setf" if fp_arg[0] == "jfloat" else "gw_call_host_setd"
+        if name == "GetVersion":
+            # full_guest_start receives the negotiated value before admitting
+            # carriers. Profiling and nonlocal recovery still use the RPC path.
+            g.append("   return guest_jni_version;")
+        elif fp_arg is not None:
+            fn_sym = (
+                "gw_call_host_setf"
+                if fp_arg[0] == "jfloat"
+                else "gw_call_host_setd"
+            )
             g.append(f"   {fn_sym}({call_args}, {fp_arg[1]}); return;")
         elif ret == "jfloat":
             g.append(f"   return gw_call_host_f({call_args});")
@@ -282,7 +298,9 @@ for i, (ret, name, ts) in enumerate(api):
         "PopLocalFrame",
     )
     if needs_local_frame:
-        h.append(" if(c->marshal_error||!ensure_vm_local_frame(c)){r->error=2;break;}")
+        h.append(
+            " if(c->marshal_error||!ensure_vm_local_frame(c)){r->error=2;break;}"
+        )
     else:
         h.append(" if(c->marshal_error){r->error=2;break;}")
     discard = {

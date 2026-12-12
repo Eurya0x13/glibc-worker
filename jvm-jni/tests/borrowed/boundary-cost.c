@@ -68,6 +68,18 @@ JNIEXPORT jint JNICALL BENCH(array)(JNIEnv *env, jclass cls, jbyteArray source,
   return size ? bytes[0] + bytes[size - 1] : 0;
 }
 
+JNIEXPORT jint JNICALL BENCH(elements)(JNIEnv *env, jclass cls,
+                                       jbyteArray src) {
+  (void)cls;
+  jbyte *p = (*env)->GetByteArrayElements(env, src, NULL);
+  if (!p) {
+    return -1;
+  }
+  jint result = p[0] + p[127];
+  (*env)->ReleaseByteArrayElements(env, src, p, JNI_ABORT);
+  return result;
+}
+
 JNIEXPORT jlong JNICALL BENCH(address)(JNIEnv *env, jclass cls,
                                        jobject buffer) {
   (void)cls;
@@ -84,6 +96,11 @@ JNIEXPORT jint JNICALL BENCH(tls)(JNIEnv *env, jclass cls, jint value) {
 JNIEXPORT jint JNICALL BENCH(version)(JNIEnv *env, jclass cls) {
   (void)cls;
   return (*env)->GetVersion(env);
+}
+
+JNIEXPORT jboolean JNICALL BENCH(exceptionPending)(JNIEnv *env, jclass cls) {
+  (void)cls;
+  return (*env)->ExceptionCheck(env);
 }
 
 JNIEXPORT jint JNICALL BENCH(localFrame)(JNIEnv *env, jclass cls, jint value) {

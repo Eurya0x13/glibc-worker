@@ -7,10 +7,9 @@
 enum gw_host_bridge_flags {
   GW_HOST_VM_ADAPTER = 1,
   GW_HOST_DIRECT_IMAGES = 2,
-  /* Retained for callers that explicitly enabled the former opt-in mode. */
+  /* Force size-based caching even when the selected JNI table is ART's. */
   GW_HOST_ARRAY_COPY_CACHE = 4,
-  /* Automatic size selection is the default. This flag opts out and takes
-     precedence over GW_HOST_ARRAY_COPY_CACHE. */
+  /* Force VM Elements for all sizes. Takes precedence over the enable bit. */
   GW_HOST_DISABLE_ARRAY_COPY_CACHE = 8
 };
 

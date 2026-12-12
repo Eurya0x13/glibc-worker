@@ -14,6 +14,9 @@ from pathlib import Path
 UNWIND_IMAGE = "libguest_unwind.so"
 STDCXX_IMAGE = "libguest_stdcpp.so"
 STDCXX_SONAME = "libstdc++.so.6"
+# Older provider manifests and incremental outputs may still include this DSO.
+RETIRED_SONAME = "libc_malloc_debug.so.0"
+RETIRED_IMAGE = "libguest_libc_malloc_debug_so_0.so"
 SONAME = re.compile(r"(lib|ld-linux)[A-Za-z0-9_.+-]+\.so(\.[0-9]+)*")
 REGISTER_X18 = re.compile(r"\b(?:x18|w18)\b")
 INSTRUCTION = re.compile(r"^\s*[\da-f]+:\s+[\da-f]{8}\s+(.*)")
@@ -68,18 +71,19 @@ def prepare_aliases(directory, aliases):
         raise ValueError(f"Expected a real alias directory: {directory}")
 
     links = {name: Path("..") / image for name, image in aliases.items()}
-    stale_stdcxx = None
+    removable = {STDCXX_SONAME: STDCXX_IMAGE, RETIRED_SONAME: RETIRED_IMAGE}
+    stale = []
     for entry in directory.iterdir():
         if entry.is_symlink():
             target = entry.readlink()
             if target == links.get(entry.name):
                 continue
             if (
-                entry.name == STDCXX_SONAME
-                and STDCXX_SONAME not in links
-                and target == Path("..") / STDCXX_IMAGE
+                entry.name in removable
+                and entry.name not in links
+                and target == Path("..") / removable[entry.name]
             ):
-                stale_stdcxx = entry
+                stale.append(entry)
                 continue
         raise ValueError(f"Conflicting Guest library alias: {entry}")
 
@@ -88,8 +92,8 @@ def prepare_aliases(directory, aliases):
         if not link.is_symlink():
             link.symlink_to(target)
 
-    if stale_stdcxx:
-        stale_stdcxx.unlink()
+    for entry in stale:
+        entry.unlink()
 
 
 def publish_gconv(stage, output):
@@ -145,6 +149,7 @@ def package(
         images["libguest_libc.so"] = (borrowed / "obj/libc.so", "libc.so.6")
 
     installed = base.get("libraries", {})
+    installed.pop(RETIRED_SONAME, None)
     packaged = {soname for _, soname in images.values()}
     for soname, expected in installed.items():
         if not SONAME.fullmatch(soname):
@@ -189,9 +194,12 @@ def package(
         if machine == 183:
             check_arm64_register(dispatch, "libguest_dispatch.so")
 
-    stale_image = output / STDCXX_IMAGE
-    if not stdcxx and stale_image.is_dir() and not stale_image.is_symlink():
-        raise ValueError(f"Conflicting Guest library image: {stale_image}")
+    stale_images = [output / RETIRED_IMAGE]
+    if not stdcxx:
+        stale_images.append(output / STDCXX_IMAGE)
+    for image in stale_images:
+        if image.is_dir() and not image.is_symlink():
+            raise ValueError(f"Conflicting Guest library image: {image}")
 
     # Prepare every image and hash before changing an existing package.
     with tempfile.TemporaryDirectory(
@@ -250,8 +258,8 @@ def package(
         prepare_aliases(output / "glibc-libs", aliases)
         for image in files:
             (stage / image).replace(output / image)
-        if not stdcxx:
-            stale_image.unlink(missing_ok=True)
+        for image in stale_images:
+            image.unlink(missing_ok=True)
         if not dispatch:
             (output / "libguest_dispatch.so").unlink(missing_ok=True)
         if installed:

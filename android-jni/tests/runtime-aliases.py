@@ -76,6 +76,15 @@ def exercise(package, helpers, runner, root, release_package):
     manifest = json.loads((package / "domain-runtime.json").read_text())
     abi = manifest["runtime"]["abi"]
     aliases_manifest = manifest["glibc_aliases"]
+    retired = "libc_malloc_debug.so.0"
+    if (
+        retired in manifest["runtime"].get("libraries", {})
+        or retired in aliases_manifest
+        or (package / "libguest_libc_malloc_debug_so_0.so").exists()
+        or (package / "glibc-libs" / retired).is_symlink()
+        or retired in (package / "glibc-libs.tsv").read_text()
+    ):
+        raise SystemExit("Obsolete allocator debugger in Guest package")
     stdcxx = aliases_manifest.get("libstdc++.so.6")
     if release_package:
         installed = manifest["runtime"]["libraries"]

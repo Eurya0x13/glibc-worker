@@ -10,7 +10,9 @@
 
 按数组总字节数选择 1 MiB 至 8 MiB 的数组，包含两个边界。最多 8 槽、32 MiB 数据容量，按需分配；预算不包含 malloc 元数据、JVM 堆和回退给 JVM 的临时副本。小数组、超大数组、槽或预算不足以及缓存分配失败均使用真实 JVM 的原始 Elements 路径。
 
-默认自动选择。宿主设置 `GW_HOST_DISABLE_ARRAY_COPY_CACHE` 关闭；该位优先于保留的旧 `GW_HOST_ARRAY_COPY_CACHE` 启用位。不需要修改公开配置结构或 Guest 协议。
+Android 宿主启动时，检查当前 JNI 表中 `GetByteArrayElements` 所属的动态库。识别到 `libart.so` 或 `libartd.so` 时，默认交给 ART 处理全部大小的数组，让 ART 自行决定是否复制。HotSpot 和无法识别的实现默认沿用上述大小策略。即使同一进程加载了两种 VM，也只依据当前表选择。
+
+`GW_HOST_ARRAY_COPY_CACHE` 强制使用大小策略。`GW_HOST_DISABLE_ARRAY_COPY_CACHE` 强制使用 VM 的 Elements 接口，两个标记同时设置时关闭优先。
 
 缓存持有的是仍处于分配状态的原生缓冲区。Android 分配器可能在 `free` 后保留虚拟地址却归还物理页；再次写入临时副本会触发轻微缺页。复用活跃分配避开这条释放／重新触页路径，不需要更改进程级 allocator 策略或锁定物理页。首次使用仍需分配和触页，实际数组内容仍按 JNI 语义复制。
 
@@ -26,13 +28,13 @@ Host 用自己的 allocator 创建缓冲区，通过真实 JNI GetArrayRegion �
 | `JNI_ABORT` | 不回写，归还槽 |
 | `JNI_COMMIT` | 回写，继续保有同一个副本，随后仍须最终释放 |
 
-覆盖八种基本类型。释放时通过活跃指针和类型识别所有权，允许有效的跨调用、跨线程释放。缓存不保留 JNIEnv、类加载器或 JNI 对象引用；调用方仍须保证传入数组引用有效。持缓存锁时不调用 JVM。
+覆盖八种基本类型。释放时通过活跃指针和类型识别所有权，允许有效的跨调用、跨线程释放。缓存不保留 JNIEnv、类加载器或 JNI 对象引用；调用方仍须保证传入数组引用有效。持缓存锁时不调用 JVM。没有借出的缓存副本时，Release 跳过缓存锁。跨线程传递副本时，调用方须同步指针的交接。
 
 存在 pending exception 时，回写阶段保存并恢复原异常对象。shutdown 在 Host helper 静止后释放空闲容量；未归还的活跃副本保留并输出诊断，不能强行释放后留下悬空指针。正常退出要求 `active=0 retained_bytes=0`。
 
 ## 宿主使用与验证
 
-宿主通过 `gw_host_bridge_config.flags` 选择关闭位。测试应用的 `--array-copy-cache auto|on|off` 只是测试配置入口；产品运行时不读取这些测试标记。
+宿主通过 `gw_host_bridge_config.flags` 指定策略。测试应用的 `--array-copy-cache auto|on|off` 只是测试配置入口；产品运行时不读取这些测试标记。
 
 严格语义夹具位于本项目 `tests/native/array_copy_checks.c` 和 `tests/java/benchmark/PayloadModule.java`，由 jvm-jni 的真实 VM 宿主组合运行。覆盖八类型、COMMIT 持有期、释放模式、异常身份、GC、并发租借、跨线程释放和容量回退。运行方法见 [集成测试手册](../../../jvm-jni/tests/README.md)。
 

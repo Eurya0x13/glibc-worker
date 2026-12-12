@@ -214,8 +214,9 @@ and the GNU loader checks required symbol versions when loading a module.
 If you set `GW_DOMAIN_RUNTIME` when packaging the C++ library, use a runtime
 built from this SDK so the loader can verify its own SONAME as a dependency.
 
-The archive includes the shared libraries installed by the matching glibc
-build, including the resolver, vector math, NSS and compatibility libraries.
+The archive includes the matching glibc runtime, including the resolver,
+vector math, NSS and compatibility libraries. It omits the optional
+allocator debugger.
 Read `glibc-libs.tsv` for the exact SONAMEs for an ABI. The `compat/gconv/`
 directory contains the matching character conversion modules and configuration.
 To use those modules, deploy that directory intact and set the Guest

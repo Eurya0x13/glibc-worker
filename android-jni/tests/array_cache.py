@@ -52,6 +52,7 @@ def main():
         str(root / "android-jni/tests/native/array_cache_limits.c"),
         str(store),
         "-Wl,--wrap=malloc",
+        "-Wl,--wrap=pthread_mutex_lock",
         "-o",
         str(out / "array-cache-limits"),
     ]

@@ -3,6 +3,7 @@
  */
 #include "domain_transport.h"
 #include "host_internal.h"
+#include "direct_handoff.h"
 #include "loader_image.h"
 #include "signals.h"
 #include "signal-router.h"
@@ -38,6 +39,8 @@ extern DOMAIN_INTERNAL _Atomic int fail_next_context, expected_errors;
 #include "borrowed_admission.h"
 #include "dlopen_backend.h"
 
+extern DOMAIN_INTERNAL int gw_domain_borrowed_x18;
+#if GW_DIRECT_HANDOFF
 struct gw_borrowed_host_stack;
 
 struct gw_carrier_fast_tls {
@@ -56,7 +59,6 @@ struct gw_carrier_fast_tls {
   struct gw_borrowed_admission *admission;
 };
 
-extern DOMAIN_INTERNAL int gw_domain_borrowed_x18;
 extern DOMAIN_INTERNAL __thread struct gw_carrier_fast_tls gw_carrier_tls;
 DOMAIN_INTERNAL int gw_domain_fast_enter_slow(struct gw_carrier_fast_tls *tls,
                                               enum gw_borrowed_plan plan,
@@ -115,6 +117,7 @@ static inline void gw_domain_fast_leave_tls(struct gw_carrier_fast_tls *tls,
     gw_borrowed_leave(adm, tls->borrowed_carrier, GW_BORROWED_READ);
   }
 }
+#endif
 #endif
 DOMAIN_INTERNAL int gw_domain_host_active(void);
 DOMAIN_INTERNAL int gw_domain_borrowed(void);

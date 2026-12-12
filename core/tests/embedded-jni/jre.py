@@ -6,6 +6,7 @@ BAMBOO_8 = "bamboojdk-8-c99cfa9-arm64-v8a"
 BAMBOO_ID = "bamboojdk-17-ef766d3-arm64-v8a"
 BAMBOO_17_V011 = "bamboojdk-17-bce66e3-arm64-v8a"
 BAMBOO_21 = "bamboojdk-21-9f51230-arm64-v8a"
+BAMBOO_21_V011 = "bamboojdk-21-060c4f7-arm64-v8a"
 BAMBOO_25 = "bamboojdk-25-294a81f-arm64-v8a"
 BAMBOO_X86_8 = "bamboojdk-8-3db4472-x86_64"
 BAMBOO_X86_17 = "bamboojdk-17-022ffe5-x86_64"
@@ -43,6 +44,14 @@ BAMBOO_JRES = {
         6,
         "9c133baaaf0638cdc44305a67b4625c5940b640a04efc4d66f28d66bda7ecebf",
         "79ee7f45847f7edd728ecd28d22e7274097f944dd281d09d241e6125aa3e1958",
+        "68f0a3de6d7f7046132220ade7b210663bd305604c2f79dea13d887a9ad453d1",
+    ),
+    BAMBOO_21_V011: (
+        "arm64-v8a",
+        21,
+        6,
+        "9c133baaaf0638cdc44305a67b4625c5940b640a04efc4d66f28d66bda7ecebf",
+        "cd335e51549c5b9136fa5531860d50feeb850232720b18a31b142c1a4bb911af",
         "68f0a3de6d7f7046132220ade7b210663bd305604c2f79dea13d887a9ad453d1",
     ),
     BAMBOO_25: (

@@ -10,7 +10,9 @@ The C ABI check verifies the JNI table slots against the Host header.
 
 Arrays totaling 1 MiB through 8 MiB, inclusive, qualify. At most eight slots and 32 MiB of data capacity are allocated on demand; this excludes malloc metadata, JVM heap and fallback VM copies. Smaller/larger arrays, slot/budget exhaustion and allocation failure use the real JVM Elements path.
 
-Selection is automatic by default. `GW_HOST_DISABLE_ARRAY_COPY_CACHE` disables it and takes precedence over the retained legacy enable bit `GW_HOST_ARRAY_COPY_CACHE`. Public configuration structures and Guest protocol are unchanged.
+On Android, startup checks which library provides `GetByteArrayElements` in the selected JNI table. If it resolves to `libart.so` or `libartd.so`, ART handles every size and decides when a copy is necessary. HotSpot and unidentified providers retain the size policy above. This works when both VMs share a process.
+
+`GW_HOST_ARRAY_COPY_CACHE` forces the size policy. `GW_HOST_DISABLE_ARRAY_COPY_CACHE` forces the VM Elements path and takes precedence when both flags are set.
 
 Buffers remain actively allocated. Android allocators may retain virtual addresses after free while returning physical pages; rewriting later temporary copies causes minor faults. Reusing live allocations avoids repeated free/page-touch without changing process allocator policy or locking physical pages. First use still allocates/touches memory and JNI content copying remains.
 
@@ -26,13 +28,13 @@ Host allocates with its own allocator, fills via real GetArrayRegion and reports
 | JNI_ABORT | Return slot without copy-back |
 | JNI_COMMIT | Copy back while retaining the same copy; final release remains required |
 
-All eight primitive types are covered. Active pointer/type identify ownership, supporting valid cross-call/cross-thread release. The cache holds no JNIEnv, ClassLoader or JNI object references; callers keep array references valid. No VM call occurs under the cache lock.
+All eight primitive types are covered. Active pointer/type identify ownership, supporting valid cross-call/cross-thread release. The cache holds no JNIEnv, ClassLoader or JNI object references; callers keep array references valid. No VM call occurs under the cache lock. Release skips the lock when there are no outstanding cache leases. Synchronize pointer handoffs between threads.
 
 Copy-back preserves an existing pending exception's identity. Shutdown frees idle capacity after Host helpers quiesce; outstanding active copies are retained with diagnostics rather than freed into dangling pointers. Normal exit requires `active=0 retained_bytes=0`.
 
 ## Use and validation
 
-Set the disable bit in gw_host_bridge_config.flags. Test-app `--array-copy-cache auto|on|off` options are fixture inputs, not production runtime flags.
+Select the policy in `gw_host_bridge_config.flags`. Test-app `--array-copy-cache auto|on|off` options are fixture inputs, not production runtime flags.
 
 `tests/native/array_copy_checks.c` and `tests/java/benchmark/PayloadModule.java` run under jvm-jni's real VM host: eight types, COMMIT lifetime, release modes, exception identity, GC, concurrent borrows, cross-thread return and capacity fallback. See the [integration manual](../../../jvm-jni/tests/README.md).
 

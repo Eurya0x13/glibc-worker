@@ -8,6 +8,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include "host_internal.h"
+#include "array_copy_policy.h"
 #include "dlopen_backend.h"
 #include "jni_vm_adapter.h"
 #include "image_policy.h"
@@ -652,7 +653,7 @@ static int start_bridge(struct full_bridge **bridge, JNIEnv *env,
                         const struct gw_host_bridge_config *options) {
   const char *dir = options->native_directory;
   use_vm_adapter = (options->flags & GW_HOST_VM_ADAPTER) != 0;
-  fh_array_copy_start((options->flags & GW_HOST_DISABLE_ARRAY_COPY_CACHE) == 0);
+  fh_array_copy_start(fh_array_copy_enabled(env, options->flags));
   printf("BINDING_REGISTRY backend=%s\n", fh_binding_backend());
 
   gw_host_bridge = mmap(NULL, sizeof *gw_host_bridge, PROT_READ | PROT_WRITE,

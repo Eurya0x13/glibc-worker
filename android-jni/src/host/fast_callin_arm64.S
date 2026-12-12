@@ -1,7 +1,8 @@
 /* Direct register-passthrough forward call-in for Android ARM64 borrowed
  * carriers. Eliminates Host libffi closure marshalling, 2880-byte fb_call
  * framing, and coroutine domain_swap on the common register-argument path. */
-#if defined(__ANDROID__) && defined(__aarch64__)
+#include "direct_handoff.h"
+#if defined(__ANDROID__) && defined(__aarch64__) && GW_DIRECT_HANDOFF
 .text
 
 .balign 16

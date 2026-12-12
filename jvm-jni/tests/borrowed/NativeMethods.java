@@ -11,6 +11,14 @@ public final class NativeMethods {
   private static native long export(int base, long offset, double weight, long tp, int tid);
   private static native int registered(String value);
   private static native Object echoForLoad(Object value);
+  private static native double roundingProbe(boolean nested);
+
+  private static double roundingCallback(double a, double b, boolean nested) {
+    if (nested && checkRegistered() != 4) {
+      throw new AssertionError("Nested rounding probe failed");
+    }
+    return a + b;
+  }
 
   private static native int wide(int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7,
       int a8, int a9, int a10, int a11, int a12, int a13, int a14, int a15, int a16, int a17,
@@ -187,6 +195,15 @@ public final class NativeMethods {
     verifyTlsAdmission("borrowed_tls_dtor");
     verifyTlsAdmission("borrowed_tls_parent");
     new NativeMethods().verifyEntryReferences();
+    if ("aarch64".equals(System.getProperty("os.arch"))) {
+      for (boolean nested : new boolean[] {false, true}) {
+        double sum = roundingProbe(nested);
+        if (sum != 0x1.0000000000001p0) {
+          throw new AssertionError("Guest rounding leaked into Java, nested=" + nested
+              + ", sum=" + Double.toHexString(sum));
+        }
+      }
+    }
     if (wide(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
             24, 25, 26, 27, 28, 29, 30, 31, 32, 2.5, NativeMethods.class)
         != 4) {

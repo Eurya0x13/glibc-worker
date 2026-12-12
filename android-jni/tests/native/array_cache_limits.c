@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "array_copy_abi.h"
+#include "array_copy_policy.h"
 #include "host_internal.h"
 
 struct array {
@@ -15,11 +16,18 @@ struct array {
 };
 
 static _Atomic unsigned fallback_gets, fallback_releases;
+static _Atomic unsigned locks;
 static jthrowable pending;
 static int fail_region;
 static int fail_cache_allocation;
 
 void *__real_malloc(size_t);
+int __real_pthread_mutex_lock(pthread_mutex_t *);
+
+int __wrap_pthread_mutex_lock(pthread_mutex_t *mutex) {
+  atomic_fetch_add(&locks, 1);
+  return __real_pthread_mutex_lock(mutex);
+}
 
 void *__wrap_malloc(size_t bytes) {
   if (fail_cache_allocation && bytes == 1048576) {
@@ -136,6 +144,10 @@ static void *release_thread(void *arg) {
 }
 
 int main(void) {
+  assert(fh_array_copy_enabled(&vm, 0));
+  assert(fh_array_copy_enabled(&vm, GW_HOST_ARRAY_COPY_CACHE));
+  assert(!fh_array_copy_enabled(
+      &vm, GW_HOST_ARRAY_COPY_CACHE | GW_HOST_DISABLE_ARRAY_COPY_CACHE));
   fh_array_copy_start(1);
   struct array a = make_array(1048576);
   jboolean copy = JNI_FALSE;
@@ -157,9 +169,11 @@ int main(void) {
   fail_region = 0;
   pending = NULL;
   a.length--;
+  unsigned previous_locks = locks;
   p = fh_get_byte_elements(&vm, (jbyteArray)&a, NULL);
   assert(fallback_gets == 1);
   fh_release_byte_elements(&vm, (jbyteArray)&a, p, JNI_ABORT);
+  assert(locks == previous_locks);
   free(a.data);
   fh_array_copy_finish();
   assert(!stats().retained_bytes);

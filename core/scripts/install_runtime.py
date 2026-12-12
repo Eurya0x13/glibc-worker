@@ -8,6 +8,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+# The optional glibc allocator debugger isn't a Guest runtime dependency.
+EXCLUDED_SONAMES = {"libc_malloc_debug.so.0"}
+
 
 def install_shared_libraries(
     obj, runtime, guest_prefix, jobs, log, *, build_programs=True
@@ -53,6 +56,8 @@ def install_shared_libraries(
                 r"(lib|ld-linux)[A-Za-z0-9_.+-]+\.so(\.[0-9]+)*", name
             ):
                 raise SystemExit(f"Unexpected glibc SONAME: {name}")
+            if name in EXCLUDED_SONAMES:
+                continue
             if name in libraries:
                 raise SystemExit(f"Duplicate glibc SONAME: {name}")
             libraries[name] = hashlib.sha256(image.read_bytes()).hexdigest()

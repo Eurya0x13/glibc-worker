@@ -78,6 +78,11 @@ add_library(android_jni_objects OBJECT src/host/domain_runtime.c
   src/host/image_policy.c)
 add_dependencies(android_jni_objects jni_tables)
 target_compile_definitions(android_jni_objects PRIVATE GW_DOMAIN_JNI)
+# The workspace supplies protocol defines in CMAKE_C_FLAGS. Keep the fast
+# entry assembly on the same side of GW_DIRECT_HANDOFF as its C helpers.
+separate_arguments(jni_c_flags NATIVE_COMMAND "${CMAKE_C_FLAGS}")
+list(FILTER jni_c_flags INCLUDE REGEX "^-DGW_RPC_PROFILE(=|$)")
+target_compile_options(android_jni_objects PRIVATE "$<$<COMPILE_LANGUAGE:ASM>:${jni_c_flags}>")
 option(GW_NATIVE_UNWIND_INTEGRATION "Enable incomplete native nonlocal recovery validation" OFF)
 if(GW_NATIVE_UNWIND_INTEGRATION)
   target_compile_definitions(android_jni_objects PRIVATE GW_DOMAIN_NONLOCAL)

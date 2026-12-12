@@ -15,9 +15,11 @@ public final class BoundaryCost {
       int value, long number, float weight, double offset, long address, Object reference);
   private static native boolean reference(Object value);
   private static native int array(byte[] buffer, int size);
+  private static native int elements(byte[] buffer);
   private static native long address(ByteBuffer buffer);
   private static native int tls(int value);
   private static native int version();
+  private static native boolean exceptionPending();
   private static native int localFrame(int value);
   private native int reenter(int depth);
   private native long readField();
@@ -195,7 +197,11 @@ public final class BoundaryCost {
     sample(side, "int", i -> scalar(i), i -> i + 1, false, true);
     sample(side, "long_to_int", i -> scalarLong((long) i << 32), i -> i + 1, false, true);
     sample(side, "reverse", i -> version(), i -> jniVersion, false, true);
+    sample(side, "exception_check", i -> exceptionPending() ? 1 : 0, i -> 0, false, true);
     sample(side, "array4096", i -> array(bytes, bytes.length), i -> 74, false, true);
+    byte[] small = new byte[128];
+    Arrays.fill(small, (byte) 37);
+    sample(side, "elements128", i -> elements(small), i -> 74, false, true);
     sample(side, "reentry4", i -> fixture.reenter(4), i -> 5, false, true);
   }
 

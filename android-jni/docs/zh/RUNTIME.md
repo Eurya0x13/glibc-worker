@@ -154,7 +154,7 @@ GW_PACKAGE_LIBSTDCXX=1 scripts/build-runtime.sh --module jvm-jni
 启用 C++ 库并显式设置 `GW_DOMAIN_RUNTIME` 时，使用由当前 SDK 构建的运行时，
 以便 GNU loader 在依赖解析时校验自己的 SONAME 别名。
 
-归档包含匹配的 glibc 构建所安装的共享库，包括解析器、向量数学库、NSS 和兼容库。
+归档包含匹配的 glibc 运行库，包括解析器、向量数学库、NSS 和兼容库。可选的内存分配调试库已从归档移除。
 每种 ABI 的完整 SONAME 见 `glibc-libs.tsv`。`compat/gconv/` 包含匹配的字符转换模块
 和配置。使用这些模块时，完整部署该目录，并在第一次调用 `iconv_open` 前设置 Guest
 的 `GCONV_PATH`。

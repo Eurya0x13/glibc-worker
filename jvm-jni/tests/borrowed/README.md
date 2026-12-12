@@ -29,13 +29,18 @@ two fresh ClassLoaders in a single embedded HotSpot. The first uses
 `System.load` and the second uses `System.loadLibrary`. Both require
 `JNI_OnLoad`, a registered native, an exported native with mixed arguments,
 logical Guest TLS, and a Java callback on the original bionic carrier.
+On ARM64 the Guest switches to downward rounding before a Java callback.
+The test checks Java rounding and the restored Guest FPCR and FPSR, both
+with and without nested Guest entry.
 The fixture checks `JNI_OnUnload` and requires removal from process mappings
 before reloading or shutting down. It holds a Guest-to-Java callback while
 HotSpot collects a different module's class loader. Another caller can still
 enter Guest. The image stays mapped until the callback returns, and the
 fixture then checks unload, carrier retirement and re-admission.
 
-Use `--artifact` to select BambooJDK 8, 17, 21 or 25. The x86_64 CI matrix also
+Use `--artifact` to select BambooJDK 8, 17, 21 or 25. For BambooJDK 21
+v0.1.1 on ARM64 use `--artifact bamboojdk-21-060c4f7-arm64-v8a` with its
+matching `--jre` directory. The x86_64 CI matrix also
 passes `--codecs` with the pinned Snappy, LZ4 and Zstd JARs. Each original JAR
 extracts its own library and completes a compression round-trip across two
 class loaders using the package from the release workflow.
@@ -77,8 +82,12 @@ Use `GW_BORROWED_TEST_TIMEOUT` to allow the larger benchmark batches.
 Use `--boundary-cost parallel` to alternate one and four carriers on the same
 four-level reentry workload. The runner records aggregate caller CPU time
 across the participating carriers.
-Use `--boundary-cost switch` for scalar entry, reverse JNI, a 4 KiB array
-copy and four-level reentry. Use `--boundary-cost stages` for local-frame
+Use `--boundary-cost switch` for scalar entry, version lookup, an exception check, a 4 KiB array
+region copy, a 128-byte Elements acquire/release with `JNI_ABORT`, and
+four-level reentry. The historical `reverse` label measures `GetVersion`.
+Direct Guest calls now read the negotiated version locally. Use
+`exception_check` to measure a call that always consults the Host VM.
+Use `--boundary-cost stages` for local-frame
 and primitive field access controls. The field methods call HotSpot through
 its JNI table and verify the resulting Java values.
 

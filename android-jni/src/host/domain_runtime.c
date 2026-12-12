@@ -761,7 +761,7 @@ int gw_domain_context_start(struct host_context *host) {
     return JNI_ERR;
   }
   REQUIRE(ready > 0);
-#if defined(__ANDROID__) && defined(__aarch64__)
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
   _Static_assert(sizeof(_Atomic uint8_t) == sizeof(uint8_t) &&
                      sizeof(_Atomic int) == sizeof(int) &&
                      sizeof(_Atomic uintptr_t) == sizeof(uintptr_t),
@@ -874,7 +874,7 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
                   2 * 1024 * 1024 + 2 * page));
   free(c);
   current = NULL;
-#if defined(__ANDROID__) && defined(__aarch64__)
+#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
   gw_carrier_tls.host = NULL;
   gw_carrier_tls.domain = NULL;
   gw_carrier_tls.platform_tp_slot = NULL;
