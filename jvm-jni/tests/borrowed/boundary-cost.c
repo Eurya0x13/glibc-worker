@@ -11,6 +11,7 @@ static JavaVM *vm;
 static jmethodID callback, worker_callback;
 static jmethodID widen, increment, identity;
 static jfieldID field_value, output_position;
+static jfieldID static_number;
 static jobject worker_receiver, worker_group;
 static jmethodID worker_environment;
 static pthread_t worker;
@@ -368,6 +369,70 @@ JNIEXPORT jlong JNICALL BENCH(readField)(JNIEnv *env, jobject self) {
 JNIEXPORT void JNICALL BENCH(writeField)(JNIEnv *env, jobject self,
                                          jlong value) {
   (*env)->SetLongField(env, self, field_value, value);
+}
+
+JNIEXPORT jboolean JNICALL BENCH(initializeData)(JNIEnv *env, jclass cls) {
+  static_number = (*env)->GetStaticFieldID(env, cls, "staticNumber", "I");
+  return static_number != NULL;
+}
+
+JNIEXPORT jint JNICALL BENCH(readStatic)(JNIEnv *env, jclass cls) {
+  return (*env)->GetStaticIntField(env, cls, static_number);
+}
+
+JNIEXPORT void JNICALL BENCH(writeStatic)(JNIEnv *env, jclass cls, jint value) {
+  (*env)->SetStaticIntField(env, cls, static_number, value);
+}
+
+JNIEXPORT jint JNICALL BENCH(readRegion)(JNIEnv *env, jclass cls, jintArray src) {
+  (void)cls;
+  jint value = 0;
+  (*env)->GetIntArrayRegion(env, src, 0, 1, &value);
+  return value;
+}
+
+JNIEXPORT void JNICALL BENCH(writeRegion)(JNIEnv *env, jclass cls, jintArray dst,
+                                          jint value) {
+  (void)cls;
+  (*env)->SetIntArrayRegion(env, dst, 1, 1, &value);
+}
+
+JNIEXPORT jint JNICALL BENCH(intElements)(JNIEnv *env, jclass cls, jintArray src) {
+  (void)cls;
+  jint *values = (*env)->GetIntArrayElements(env, src, NULL);
+  if (!values) return 0;
+  jint value = values[0];
+  (*env)->ReleaseIntArrayElements(env, src, values, JNI_ABORT);
+  return value;
+}
+
+JNIEXPORT jobject JNICALL BENCH(readObject)(JNIEnv *env, jclass cls,
+                                            jobjectArray src) {
+  (void)cls;
+  return (*env)->GetObjectArrayElement(env, src, 0);
+}
+
+JNIEXPORT void JNICALL BENCH(writeObject)(JNIEnv *env, jclass cls,
+                                          jobjectArray dst, jobject value) {
+  (void)cls;
+  (*env)->SetObjectArrayElement(env, dst, 1, value);
+}
+
+JNIEXPORT jint JNICALL BENCH(textLength)(JNIEnv *env, jclass cls, jstring text) {
+  (void)cls;
+  return (*env)->GetStringLength(env, text);
+}
+
+JNIEXPORT jint JNICALL BENCH(textBytes)(JNIEnv *env, jclass cls, jstring text) {
+  (void)cls;
+  return (*env)->GetStringUTFLength(env, text);
+}
+
+JNIEXPORT jint JNICALL BENCH(textRegion)(JNIEnv *env, jclass cls, jstring text) {
+  (void)cls;
+  jchar value = 0;
+  (*env)->GetStringRegion(env, text, 2, 1, &value);
+  return value;
 }
 
 /* Mirror the reverse JNI calls in a streaming codec without timing the

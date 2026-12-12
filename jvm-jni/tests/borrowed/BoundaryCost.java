@@ -40,6 +40,18 @@ public final class BoundaryCost {
   private native int reenter(int depth);
   private native long readField();
   private native void writeField(long value);
+  private static int staticNumber;
+  private static native boolean initializeData();
+  private static native int readStatic();
+  private static native void writeStatic(int value);
+  private static native int readRegion(int[] src);
+  private static native void writeRegion(int[] dst, int value);
+  private static native int intElements(int[] src);
+  private static native Object readObject(Object[] src);
+  private static native void writeObject(Object[] dst, Object value);
+  private static native int textLength(String text);
+  private static native int textBytes(String text);
+  private static native int textRegion(String text);
   private native int criticalPair(byte[] src, byte[] dst, boolean positions);
   private native boolean initialize();
   private native boolean startWorker(boolean verify, ThreadGroup group);
@@ -374,6 +386,7 @@ public final class BoundaryCost {
     receivers[0].expectedEnv = env;
     int failedLine = checkMatrix();
     if (failedLine != 0) throw new AssertionError("JNI matrix failed at line " + failedLine);
+    verifyData();
     System.out.printf("BOUNDARY_MATRIX,%s,methods=90,constructors=3,fields=18,arrays=8%n", side);
     if (!receivers[0].verifyInvocations(receivers[1])) {
       throw new AssertionError("Reflected method or mixed JNI invocation failed");
@@ -480,6 +493,59 @@ public final class BoundaryCost {
     sample(side, "varargs", i -> fixture.varargCall(i), i -> i + 1, false, true);
     sample(side, "nonvirtual_a", i -> fixture.nonvirtualCall(BoundaryCost.class, value)
         == value ? 1 : 0, i -> 1, false, true);
+  }
+
+  private static void verifyData() {
+    if (!initializeData()) throw new AssertionError("Static field lookup failed");
+    int[] ints = {-7, 31};
+    Object[] refs = {ints, null};
+    String text = "A\0中";
+    writeStatic(-43);
+    writeRegion(ints, 29);
+    writeObject(refs, text);
+    if (staticNumber != -43 || readStatic() != -43 || readRegion(ints) != -7 || ints[1] != 29
+        || intElements(ints) != -7 || readObject(refs) != ints || refs[1] != text
+        || textLength(text) != 3 || textBytes(text) != 6 || textRegion(text) != '中') {
+      throw new AssertionError("JNI data round trip");
+    }
+    writeObject(refs, null);
+    if (refs[1] != null) throw new AssertionError("JNI null array value");
+    try {
+      writeRegion(new int[1], 42);
+      throw new AssertionError("Array bounds exception missing");
+    } catch (ArrayIndexOutOfBoundsException expected) {
+      if (readRegion(ints) != -7) throw new AssertionError("Recovery after array exception");
+    }
+  }
+
+  public static void measureData(String image, String side) {
+    System.load(image);
+    verifyThread(side);
+    verifyData();
+    int[] ints = {37, 0};
+    Object[] refs = {ints, null};
+    String text = "A\0中";
+    sample(side, "int", i -> scalar(i), i -> i + 1, false, true);
+    sample(side, "get_static", i -> readStatic(), i -> -43, false, true);
+    sample(side, "set_static", i -> {
+      writeStatic(i);
+      return staticNumber;
+    }, i -> i, false, true);
+    sample(side, "get_region", i -> readRegion(ints), i -> 37, false, true);
+    sample(side, "set_region", i -> {
+      writeRegion(ints, i);
+      return ints[1];
+    }, i -> i, false, true);
+    sample(side, "int_elements", i -> intElements(ints), i -> 37, false, true);
+    sample(side, "object_get", i -> readObject(refs) == ints ? 1 : 0, i -> 1, false, true);
+    sample(side, "object_set", i -> {
+      Object value = (i & 1) == 0 ? null : ints;
+      writeObject(refs, value);
+      return refs[1] == value ? 1 : 0;
+    }, i -> 1, false, true);
+    sample(side, "string_length", i -> textLength(text), i -> 3, false, true);
+    sample(side, "string_bytes", i -> textBytes(text), i -> 6, false, true);
+    sample(side, "string_region", i -> textRegion(text), i -> '中', false, true);
   }
 
   public static void measureStages(String image, String side) {

@@ -194,6 +194,13 @@ two writes after release. Java checks both positions and the copied byte
 on every iteration. These cases measure the JNI operations in isolation
 and do not measure compression throughput.
 
+Use `--boundary-cost data` for static integer fields, one-element regions,
+an integer array acquire and abort, object array reads and writes, UTF-16
+length and region reads, and modified UTF-8 length. It includes a scalar
+control. The warmup and all seven timed batches check every result. The
+handles probe also checks these operations with CheckJNI, including a null
+object element and recovery from an out-of-bounds region write.
+
 Use `--boundary-cost signatures` to separate native dispatch from Java
 callbacks. The first four cases return a double, mix argument types, fill
 the ARM64 argument registers or return the last reference. The remaining

@@ -602,6 +602,8 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
                                 "runBoundarySwitch",
 #elif defined(GW_TEST_BOUNDARY_STAGES)
                                 "runBoundaryStages",
+#elif defined(GW_TEST_BOUNDARY_DATA)
+                                "runBoundaryData",
 #elif defined(GW_TEST_BOUNDARY_SIGNATURES)
                                 "runBoundarySignatures",
 #elif defined(GW_TEST_BOUNDARY_ZSTD)

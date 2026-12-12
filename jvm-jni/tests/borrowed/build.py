@@ -376,7 +376,7 @@ def main():
         "--boundary-cost",
         nargs="?",
         const="serial",
-        choices=("serial", "parallel", "switch", "stages", "signatures", "handles", "zstd"),
+        choices=("serial", "parallel", "switch", "stages", "data", "signatures", "handles", "zstd"),
         help="run a JNI boundary probe or measure the original Guest Zstd streams",
     )
     parser.add_argument(
