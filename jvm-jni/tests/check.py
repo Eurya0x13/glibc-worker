@@ -456,8 +456,11 @@ def verify(
             r"JNI_COVERAGE index=(\d+) name=(\S+) calls=(\d+)", report
         )
     }
-    if group == "coverage" and len(slots) != 235:
-        raise ValueError("Incomplete JNI/VM slot inventory")
+    if group == "coverage":
+        # Older SDKs end with the five invocation slots at indices 230..234.
+        count = 236 if slots.get(235, {}).get("name") == "IsVirtualThread" else 235
+        if set(slots) != set(range(count)):
+            raise ValueError("Incomplete JNI/VM slot inventory")
 
     native_result = None
     if native_jar:

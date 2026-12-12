@@ -13,6 +13,9 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class Payload {
   private static native long hostTp();
   public static native int hostTid();
+  public static native int guestJniMode();
+  public static native int watchField(boolean enable);
+  public static native boolean matchesHostEnv(long candidate);
   private static native int reportDescriptor();
   private static native int unloaded();
   static native boolean mappedImage(String name);
@@ -350,6 +353,10 @@ public final class Payload {
 
   public static void runBoundaryStages(String jar, String image) throws Throwable {
     runBoundaryOnCarrier(jar, image, "measureStages");
+  }
+
+  public static void runBoundaryHandles(String jar, String image) throws Throwable {
+    runBoundaryOnCarrier(jar, image, "measureHandles");
   }
 
   private static void runBoundaryOnCarrier(String jar, String image, String method)

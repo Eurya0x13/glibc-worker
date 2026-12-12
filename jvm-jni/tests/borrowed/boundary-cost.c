@@ -2,6 +2,7 @@
 #include <jni.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -12,9 +13,114 @@ static jfieldID field_value, output_position;
 static jobject worker_receiver;
 static pthread_t worker;
 static int worker_started;
+static jboolean (JNICALL *carrier_same)(JNIEnv *, jobject, jobject);
+static jboolean (JNICALL *worker_same)(JNIEnv *, jobject, jobject);
 static jlong worker_values[3];
 
 #define BENCH(name) Java_probe_borrowed_BoundaryCost_##name
+
+JNIEXPORT jboolean JNICALL BENCH(virtualThread)(JNIEnv *env, jclass cls, jobject thread) {
+  (void)cls;
+  if ((*env)->GetVersion(env) < 0x00130000) return JNI_FALSE;
+  return ((jboolean (*)(JNIEnv *, jobject))((void **)*env)[234])(env, thread);
+}
+
+static jobject invoke_v(JNIEnv *env, jobject self, jmethodID method, ...) {
+  va_list args;
+  va_start(args, method);
+  jobject result = (*env)->CallObjectMethodV(env, self, method, args);
+  va_end(args);
+  return result;
+}
+
+JNIEXPORT jboolean JNICALL BENCH(verifyInvocations)(JNIEnv *env, jobject self,
+                                                   jobject value) {
+  jclass cls = (*env)->GetObjectClass(env, self);
+  if (!cls) return JNI_FALSE;
+  // Exercise each ARM64 argument/return class, including FP-only setters.
+#define CHECK_FIELD(Name, Type, Descriptor, Value)                             \
+  do {                                                                        \
+    jfieldID id = (*env)->GetFieldID(env, cls, "test" #Name, Descriptor);      \
+    if (!id) return JNI_FALSE;                                                \
+    (*env)->Set##Name##Field(env, self, id, (Type)(Value));                    \
+    if ((*env)->Get##Name##Field(env, self, id) != (Type)(Value))              \
+      return JNI_FALSE;                                                       \
+  } while (0)
+  CHECK_FIELD(Boolean, jboolean, "Z", JNI_TRUE);
+  CHECK_FIELD(Byte, jbyte, "B", -117);
+  CHECK_FIELD(Char, jchar, "C", 0xfffe);
+  CHECK_FIELD(Short, jshort, "S", -30123);
+  CHECK_FIELD(Int, jint, "I", -987654);
+  CHECK_FIELD(Long, jlong, "J", INT64_C(0x123456789abcdef));
+  CHECK_FIELD(Float, jfloat, "F", -3.125f);
+  CHECK_FIELD(Double, jdouble, "D", 0x1.0000000000001p0);
+#undef CHECK_FIELD
+  jmethodID mid = (*env)->GetMethodID(env, cls, "mixedCallback",
+                                     "(JLjava/lang/Object;DI)Ljava/lang/Object;");
+  if (!mid) return JNI_FALSE;
+  jobject member = (*env)->ToReflectedMethod(env, cls, mid, JNI_FALSE);
+  if (!member) return JNI_FALSE;
+  jmethodID reflected = (*env)->FromReflectedMethod(env, member);
+  if (!reflected) return JNI_FALSE;
+  jlong wide = INT64_C(0x123456789abcdef);
+  jobject a = (*env)->CallObjectMethod(env, self, mid, wide, value, -2.25, -777);
+  if ((*env)->ExceptionCheck(env) || !(*env)->IsSameObject(env, a, value)) return JNI_FALSE;
+  jobject b = invoke_v(env, self, reflected, wide, value, -2.25, -777);
+  return !(*env)->ExceptionCheck(env) && (*env)->IsSameObject(env, b, value);
+}
+
+JNIEXPORT jlong JNICALL BENCH(environment)(JNIEnv *env, jclass cls) {
+  (void)cls;
+  JavaVM *machine = NULL;
+  void *current = NULL;
+  JNIEnv *attached = NULL;
+  if ((*env)->GetJavaVM(env, &machine) != JNI_OK || !machine ||
+      (*machine)->GetEnv(machine, &current, JNI_VERSION_1_6) != JNI_OK ||
+      current != env ||
+      (*machine)->AttachCurrentThread(machine, &attached, NULL) != JNI_OK ||
+      attached != env) {
+    return 0;
+  }
+  attached = NULL;
+  if ((*machine)->AttachCurrentThreadAsDaemon(machine, &attached, NULL) != JNI_OK ||
+      attached != env) {
+    return 0;
+  }
+  return (jlong)(uintptr_t)env;
+}
+
+/* Capture bits while the local is live. Never turn the result back into a
+   reference. The native frame owns and retires the optional copy. */
+JNIEXPORT jlong JNICALL BENCH(handleBits)(JNIEnv *env, jobject self,
+                                         jboolean copy) {
+  jobject ref = copy ? (*env)->NewLocalRef(env, self) : self;
+  return (jlong)(uintptr_t)ref;
+}
+
+JNIEXPORT jobject JNICALL BENCH(roundTripHandles)(JNIEnv *env, jobject self,
+                                                 jobject value) {
+  jboolean (JNICALL *same)(JNIEnv *, jobject, jobject) = (*env)->IsSameObject;
+  jclass cls = (*env)->GetObjectClass(env, self);
+  if (!cls) return NULL;
+  jmethodID callback_id = (*env)->GetMethodID(
+      env, cls, "handleCallback", "(Ljava/lang/Object;)Ljava/lang/Object;");
+  if (!callback_id || (*env)->PushLocalFrame(env, 8) != JNI_OK) return NULL;
+  jobject result = NULL;
+  jobject global = (*env)->NewGlobalRef(env, value);
+  jweak weak = global ? (*env)->NewWeakGlobalRef(env, value) : NULL;
+  if (weak) {
+    jvalue args[] = {{.l = global}};
+    jobject returned = (*env)->CallObjectMethodA(env, self, callback_id, args);
+    if (!(*env)->ExceptionCheck(env) && returned &&
+        same(env, value, returned) && same(env, weak, global) &&
+        !same(env, self, returned)) {
+      result = returned;
+    }
+    (*env)->DeleteWeakGlobalRef(env, weak);
+  }
+  if (global) (*env)->DeleteGlobalRef(env, global);
+  return (*env)->PopLocalFrame(env, result);
+}
 
 JNIEXPORT jint JNICALL BENCH(threadId)(JNIEnv *env, jclass cls) {
   (void)env;
@@ -189,6 +295,11 @@ static void *call_from_worker(void *unused) {
     return NULL;
   }
 
+  worker_same = (*env)->IsSameObject;
+  if (!carrier_same(env, worker_receiver, worker_receiver)) {
+    (*vm)->DetachCurrentThread(vm);
+    return NULL;
+  }
   jlong wall = now(CLOCK_MONOTONIC);
   jlong cpu = now(CLOCK_THREAD_CPUTIME_ID);
   jlong sum = 0;
@@ -212,6 +323,8 @@ static void *call_from_worker(void *unused) {
 }
 
 JNIEXPORT jboolean JNICALL BENCH(startWorker)(JNIEnv *env, jobject self) {
+  carrier_same = (*env)->IsSameObject;
+  worker_same = NULL;
   worker_receiver = (*env)->NewGlobalRef(env, self);
   if (!worker_receiver) {
     return JNI_FALSE;
@@ -230,6 +343,7 @@ JNIEXPORT jlongArray JNICALL BENCH(finishWorker)(JNIEnv *env, jobject self) {
     return NULL;
   }
   worker_started = 0;
+  if (!worker_same || !worker_same(env, worker_receiver, self)) worker_values[2] = -1;
   (*env)->DeleteGlobalRef(env, worker_receiver);
   jlongArray result = (*env)->NewLongArray(env, 3);
   if (result) {

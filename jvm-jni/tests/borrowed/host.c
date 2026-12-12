@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -167,6 +168,62 @@ static int check_wrappers(const struct trial *t) {
   return (compiled ? generated > 0 : generated == 0) ? 0 : EPROTO;
 }
 #endif
+
+#ifdef GW_TEST_JVMTI
+#include <jvmti.h>
+#include <stdatomic.h>
+static jvmtiEnv *tool;
+static jniNativeInterface *saved_jni;
+static jlong (JNICALL *original_read)(JNIEnv *, jobject, jfieldID);
+static _Thread_local unsigned field_calls;
+
+static jlong JNICALL watched_read(JNIEnv *env, jobject obj, jfieldID field) {
+  field_calls++;
+  return original_read(env, obj, field);
+}
+#endif
+
+static jint JNICALL watch_field(JNIEnv *env, jclass cls, jboolean enable) {
+  (void)cls;
+#ifdef GW_TEST_JVMTI
+  if (!enable) {
+    if (!saved_jni || (*tool)->SetJNIFunctionTable(tool, saved_jni)) return -2;
+    (*tool)->Deallocate(tool, (unsigned char *)saved_jni);
+    saved_jni = NULL;
+    printf("BOUNDARY_JVMTI calls=%u restored=1\n", field_calls);
+    return (jint)field_calls;
+  }
+  JavaVM *vm = NULL;
+  if (!tool && ((*env)->GetJavaVM(env, &vm) != JNI_OK ||
+                (*vm)->GetEnv(vm, (void **)&tool, JVMTI_VERSION_1_2) != JNI_OK)) return -2;
+  if (saved_jni || (*tool)->GetJNIFunctionTable(tool, &saved_jni)) return -2;
+  /* Use the full VM-sized allocation. The NDK declares only its JNI 1.6
+   * prefix and its C struct tag differs from the JDK's tag. */
+  struct JNINativeInterface *slots = (void *)saved_jni;
+  original_read = slots->GetLongField;
+  field_calls = 0;
+  slots->GetLongField = watched_read;
+  jvmtiError rc = (*tool)->SetJNIFunctionTable(tool, saved_jni);
+  slots->GetLongField = original_read;
+  return rc ? -2 : 0;
+#else
+  (void)env;
+  (void)enable;
+  return -1;
+#endif
+}
+
+static jint jni_mode;
+static jint JNICALL guest_jni_mode(JNIEnv *env, jclass cls) {
+  (void)env;
+  (void)cls;
+  return jni_mode;
+}
+
+static jboolean JNICALL matches_host_env(JNIEnv *env, jclass cls, jlong candidate) {
+  (void)cls;
+  return (uintptr_t)env == (uintptr_t)candidate;
+}
 
 #ifdef GW_TEST_BOUNDARY_COST
 static void JNICALL boundary_usage(JNIEnv *env, jclass cls, jlongArray result) {
@@ -448,6 +505,9 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
   static const JNINativeMethod methods[] = {
       {"hostTp", "()J", host_tp},
       {"hostTid", "()I", host_tid},
+      {"matchesHostEnv", "(J)Z", matches_host_env},
+      {"guestJniMode", "()I", guest_jni_mode},
+      {"watchField", "(Z)I", watch_field},
       {"reportDescriptor", "()I", report_descriptor},
       {"unloaded", "()I", unloads},
       {"mappedImage", "(Ljava/lang/String;)Z", mapped},
@@ -489,6 +549,8 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
                                 "runBoundarySwitch",
 #elif defined(GW_TEST_BOUNDARY_STAGES)
                                 "runBoundaryStages",
+#elif defined(GW_TEST_BOUNDARY_HANDLES)
+                                "runBoundaryHandles",
 #elif defined(GW_TEST_BOUNDARY_COST)
                                 "runBoundaryCost",
 #elif defined(GW_TEST_BAMBOO_OWNER)
@@ -548,6 +610,19 @@ static int runtime_start(const struct trial *t, JNIEnv *env,
       .native_directory = t->native,
       .image_catalog = catalog,
   };
+  const char *mode = getenv("GW_TEST_JNI_MODE");
+  if (mode && strcmp(mode, "compat")) {
+#ifdef GW_TEST_ENV_ROUTER
+    if (!strcmp(mode, "env")) jni_mode = 16;
+    else if (!strcmp(mode, "handles")) jni_mode = 17;
+    else return EINVAL;
+    bridge.flags |= GW_HOST_VM_ENV;
+    if (jni_mode == 17) bridge.flags |= GW_HOST_VM_HANDLES;
+#else
+    return ENOTSUP;
+#endif
+  }
+  printf("BAMBOO_JNI_MODE version=%d\n", jni_mode);
   struct gw_host_runtime_config runtime = {
 #ifdef GW_TEST_BORROWED_X18
       .version = GW_HOST_RUNTIME_CONFIG_V3,
@@ -704,14 +779,15 @@ static void *run(void *opaque) {
 
   JNIEnv *env = NULL;
   JavaVM *vm = NULL;
-#ifdef GW_TEST_BOUNDARY_COST
+#if defined(GW_TEST_BOUNDARY_COST) && !defined(GW_TEST_BOUNDARY_HANDLES)
   const enum domain_vm_mode mode = VM_BENCHMARK_EMBEDDED;
 #else
   const enum domain_vm_mode mode =
       t->interpreted ? VM_CHECK_JNI_INTERPRETED : VM_CHECK_JNI_EMBEDDED;
 #endif
   if (t->interpreted) {
-#if defined(GW_TEST_BAMBOO_INTERPRETER) && defined(GW_TEST_INLINE_CALLS)
+#if defined(GW_TEST_BAMBOO_INTERPRETER) && \
+    (defined(GW_TEST_INLINE_CALLS) || defined(GW_TEST_BOUNDARY_HANDLES))
     printf("BAMBOO_GUEST_INTERPRETER Xint=1 check_jni=1\n");
 #else
     t->failed = "unsupported Guest interpreter probe";

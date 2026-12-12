@@ -8,6 +8,11 @@ import java.util.function.IntToLongFunction;
 
 public final class BoundaryCost {
   private static native int threadId();
+  private static native long environment();
+  private static native boolean virtualThread(Thread thread);
+  private native boolean verifyInvocations(Object value);
+  private native long handleBits(boolean copy);
+  private native Object roundTripHandles(Object value);
   private static native int scalar(int value);
   private static native int scalarLong(long value);
   private static native double fraction(double value);
@@ -207,6 +212,92 @@ public final class BoundaryCost {
     sample(side, "reentry4", i -> fixture.reenter(4), i -> 5, false, true);
   }
 
+  private boolean testBoolean;
+  private byte testByte;
+  private char testChar;
+  private short testShort;
+  private int testInt;
+  private long testLong;
+  private float testFloat;
+  private double testDouble;
+  private long expectedEnv;
+
+  private Object handleCallback(Object value) {
+    if (environment() != expectedEnv) {
+      throw new AssertionError("Nested entry changed JNIEnv");
+    }
+    System.gc();
+    return value;
+  }
+
+  private Object mixedCallback(long wide, Object value, double fp, int i) {
+    if (wide != 0x123456789abcdefL || fp != -2.25 || i != -777) {
+      throw new AssertionError("Varargs corrupted");
+    }
+    return value;
+  }
+
+  public static void measureHandles(String image, String side) throws Exception {
+    System.load(image);
+    verifyThread(side);
+    long env = environment();
+    boolean hostEnv = Payload.matchesHostEnv(env);
+    boolean routed = Payload.guestJniMode() >= 16;
+    if (env == 0 || hostEnv != (routed || "bionic".equals(side))) {
+      throw new AssertionError("GetEnv disagrees with the native entry");
+    }
+    BoundaryCost[] receivers = {new BoundaryCost(), new BoundaryCost()};
+    if (routed) {
+      Object builder = Thread.class.getMethod("ofVirtual").invoke(null);
+      Thread unstarted = (Thread) Class.forName("java.lang.Thread$Builder")
+          .getMethod("unstarted", Runnable.class).invoke(builder, (Runnable) () -> {});
+      if (!virtualThread(unstarted) || virtualThread(Thread.currentThread())) {
+        throw new AssertionError("IsVirtualThread dispatch failed");
+      }
+    }
+    receivers[0].expectedEnv = env;
+    if (!receivers[0].verifyInvocations(receivers[1])) {
+      throw new AssertionError("Reflected method or mixed JNI invocation failed");
+    }
+    if (receivers[0].roundTripHandles(receivers[1]) != receivers[1]) {
+      throw new AssertionError("Handle identity lost across nested JNI and GC");
+    }
+    for (boolean copy : new boolean[] {false, true}) {
+      int reused = 0;
+      long last = 0;
+      int pairs = 100000;
+      for (int i = 0; i <= pairs; i++) {
+        long bits = receivers[i & 1].handleBits(copy);
+        if (bits == 0) {
+          throw new AssertionError("Missing local handle");
+        }
+        if (bits == last) {
+          reused++;
+        }
+        last = bits;
+      }
+      System.out.printf("BOUNDARY_HANDLES,%s,%s,host_env=%b,pairs=%d,reused=%d%n",
+          side, copy ? "new_local" : "receiver", hostEnv, pairs, reused);
+    }
+    if (!receivers[0].initialize()) throw new AssertionError("Missing callback");
+    receivers[0].fieldValue = 73;
+    int watch = Payload.watchField(true);
+    if (watch == 0) {
+      try {
+        if (receivers[0].readField() != 73) throw new AssertionError("JVMTI field result");
+      } finally {
+        if (Payload.watchField(false) != 1) throw new AssertionError("JVMTI callback count");
+      }
+    } else if (watch != -1) {
+      throw new AssertionError("JVMTI installation failed");
+    }
+    if (receivers[0].readField() != 73) throw new AssertionError("Field after restore");
+    checkWorker(receivers[0], side);
+    if (environment() != env) {
+      throw new AssertionError("JNIEnv changed on the same carrier");
+    }
+  }
+
   public static void measureStages(String image, String side) {
     System.load(image);
     verifyThread(side);
@@ -281,6 +372,10 @@ public final class BoundaryCost {
     sample(side, "callback", i -> fixture.reenter(1), i -> 2, false);
     sample(side, "reentry4", i -> fixture.reenter(4), i -> 5, false);
     sample(side, "reentry12", i -> fixture.reenter(12), i -> 13, false);
+    checkWorker(fixture, side);
+  }
+
+  private static void checkWorker(BoundaryCost fixture, String side) throws InterruptedException {
     if (!fixture.startWorker()) {
       throw new AssertionError("Could not start native callback thread");
     }

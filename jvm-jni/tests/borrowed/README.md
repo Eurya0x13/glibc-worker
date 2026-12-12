@@ -192,6 +192,30 @@ two writes after release. Java checks both positions and the copied byte
 on every iteration. These cases measure the JNI operations in isolation
 and do not measure compression throughput.
 
+With the ARM64 BambooJDK 21 profile advertising `guest_env_router=1`,
+pass `-e guestJni compat`, `-e guestJni env` or `-e guestJni handles`
+to `am instrument` for the default, V16 or V17 mode. Verify
+`BAMBOO_JNI_MODE version=0`, `16` or `17` respectively. A mode change
+requires a fresh process. Use the same APK for all three modes.
+
+Use `--boundary-cost handles` for a CheckJNI identity probe. It compares the
+entry JNIEnv with GetEnv, both forms of repeated AttachCurrentThread and a
+Host method on the same carrier. It exercises a cached IsSameObject pointer,
+local frame promotion and strong and weak globals across Java reentry and a
+GC request. Then two different receivers alternate on one call site.
+`BOUNDARY_HANDLES` reports adjacent equal bit patterns for incoming receivers
+and NewLocalRef results. Only integers survive each invocation. No expired
+reference is used in a JNI call. The counts describe slot reuse, not object
+identity or speed. Use `guestInterpreter=on` to repeat with the interpreter
+on BambooJDK profiles supporting that mode.
+
+The handles probe also checks all eight primitive field types, reflected
+IDs, cached slots across a separately attached GNU thread and virtual
+thread detection on routed JDK 21. Add `--jvmti-header /path/to/jvmti.h`
+from the matching JDK to replace, chain and restore GetLongField on the
+live VM. Expect `BOUNDARY_JVMTI calls=1 restored=1` for each side.
+Keep these checks separate from normal JIT timing with `--boundary-cost stages`.
+
 The normal SDK run records batch wall time, caller CPU time and scheduler
 switches. A diagnostic SDK with stage counters bound to the adopted carrier
 also records sampled bridge stages and per-API dispatch counts. Counter

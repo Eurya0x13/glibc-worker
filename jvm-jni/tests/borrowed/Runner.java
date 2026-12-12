@@ -23,6 +23,7 @@ public final class Runner extends Instrumentation {
   private boolean originalStubs;
   private boolean originalTls;
   private boolean originalInline;
+  private String jniMode;
   private boolean interpreted;
   private boolean destroyVm;
   private static native void runHotSpot(
@@ -53,6 +54,7 @@ public final class Runner extends Instrumentation {
     originalStubs = args != null && "off".equals(args.getString("guestWrappers"));
     originalTls = args != null && "off".equals(args.getString("guestTls"));
     originalInline = args != null && "off".equals(args.getString("guestInline"));
+    jniMode = args == null ? "compat" : args.getString("guestJni", "compat");
     interpreted = args != null && "on".equals(args.getString("guestInterpreter"));
     destroyVm = args != null && "destroy".equals(args.getString("guestExit"));
     start();
@@ -90,6 +92,7 @@ public final class Runner extends Instrumentation {
 
     File aliases = GuestLibraries.prepare(
         files, new File(nativeDirectory), context.getAssets().open("glibc-libs.tsv"));
+    Os.setenv("GW_TEST_JNI_MODE", jniMode, true);
     Os.setenv("GW_DOMAIN_JAR",
         new File(files, "launcher.jar") + ":" + new File(files, "helpers.jar"), true);
     System.loadLibrary("borrowed_test");

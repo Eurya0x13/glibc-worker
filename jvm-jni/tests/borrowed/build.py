@@ -45,7 +45,7 @@ def bamboo_profile(path, abi):
     if "guest_owner" in spec and (spec["guest_owner"] != 1 or not spec.get("guest_runtime")):
         raise ValueError("Expected Guest owner v1 with runtime support")
     profile["guest_owner"] = spec.get("guest_owner", 0)
-    for capability in ("guest_detach", "guest_exit", "guest_hotspot_loader"):
+    for capability in ("guest_detach", "guest_exit", "guest_hotspot_loader", "guest_env_router"):
         if capability in spec and (spec[capability] != 1 or not profile["guest_owner"]):
             raise ValueError(f"Expected {capability} v1 with a VM-owned runtime")
         profile[capability] = spec.get(capability, 0)
@@ -157,6 +157,8 @@ def stage_native(args, workspace, lib, target, profile, ndk):
     guest = lib / "libborrowed_probe.so"
     include = ndk / "toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include"
     shutil.copyfile(include / "jni.h", workspace / "jni.h")
+    if args.jvmti_header:
+        shutil.copyfile(args.jvmti_header, workspace / "jvmti.h")
     run(
         target["guest_cc"],
         "-O2",
@@ -295,9 +297,11 @@ def stage_native(args, workspace, lib, target, profile, ndk):
         "-I" + str(vm),
         "-I" + str(ROOT / "jvm-jni/tests/native/harness"),
         HERE / "host.c",
+        *(["-DGW_TEST_JVMTI"] if args.jvmti_header else []),
         *(["-DGW_TEST_BAMBOO_RUNTIME"] if profile.get("guest_runtime") else []),
         *(["-DGW_TEST_BAMBOO_OWNER"] if profile.get("guest_owner") else []),
         *(["-DGW_TEST_BAMBOO_DETACH"] if profile.get("guest_detach") else []),
+        *(["-DGW_TEST_ENV_ROUTER"] if profile.get("guest_env_router") else []),
         *(["-DGW_TEST_BAMBOO_EXIT"] if profile.get("guest_exit") else []),
         *(["-DGW_TEST_BAMBOO_HOTSPOT_LOADER"] if profile.get("guest_hotspot_loader") else []),
         *(["-DGW_TEST_BAMBOO_INLINE"] if profile.get("guest_inline") else []),
@@ -357,7 +361,7 @@ def main():
         "--boundary-cost",
         nargs="?",
         const="serial",
-        choices=("serial", "parallel", "switch", "stages"),
+        choices=("serial", "parallel", "switch", "stages", "handles"),
         help="measure the current SDK against a Bionic build of the same fixture",
     )
     parser.add_argument(
@@ -379,8 +383,12 @@ def main():
         type=Path,
         help="directory of pinned original x86_64 codec JARs",
     )
+    parser.add_argument("--jvmti-header", type=Path,
+                        help="probe live JNI table replacement using the matched JDK jvmti.h")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.jvmti_header and args.boundary_cost != "handles":
+        parser.error("--jvmti-header needs --boundary-cost handles")
     if args.boundary_cost and args.zstd_debug_elf:
         parser.error(
             "--boundary-cost and --zstd-debug-elf select different test runs"
