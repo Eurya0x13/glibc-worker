@@ -26,7 +26,7 @@ GW_ABI=arm64-v8a scripts/build-runtime.sh --module jvm-jni
 
 Selecting an upper layer builds its dependencies in order. Individual `build.sh` entrypoints are also available; see the project guides and [workspace builds](BUILD.md).
 
-The jvm-jni composition additionally provides the single `libglibc_bridge.so` and helper JAR used by legacy embedders. This upper-layer compatibility artifact is not core and must not coexist with the modular DSOs in one process.
+Both JNI compositions provide a single `libglibc_bridge.so` and helper JAR. Select `android-jni` for BambooJDK 21 ARM64 with `guest_runtime=1`. Select `jvm-jni` for the private loading adapter. Load one composition per process to keep a single bridge instance.
 
 Real validation primarily covers Android HotSpot. Separating public JNI from private JRE interfaces does not prove full ART compatibility. Pojav and real-mod integration live in external validation projects; this workspace contains no launcher source.
 

@@ -11,6 +11,36 @@ GW_ABI=arm64-v8a scripts/build-runtime.sh --module android-jni
 GW_ABI=arm64-v8a scripts/build-runtime.sh --module jvm-jni
 ```
 
+BambooJDK 21 ARM64 的清单包含 `guest_runtime=1` 时，选择
+`--module android-jni`。产物在 `android-jni/build/<ABI>/compat/`，包含单一桥接库与公共辅助类，
+省去私有适配器。宿主在加载 VM 前校验归档和清单，桥接库保持映射至 VM 退出。
+
+清单含 `guest_hotspot_loader=1` 时，HotSpot 沿 ClassLoader 路径接管 JNI 库的加载、
+符号查找和卸载。直接集成使用加载器 ABI，无需私有 JRE 指纹配置。
+平台库和 VM 代理继续使用原有的查找规则。
+
+清单含 `guest_inline=1` 时，ARM64 VM 可与 SDK 协商 V3 表，为符合条件的已编译整数
+JNI 调用直接生成 Guest 切栈代码。JavaThread 保存嵌套调用期间的线程状态。
+SDK 仍负责引用校验和两侧 JNI 环境的隔离。
+
+清单含 `guest_interpreter=1` 时，解释执行也可使用 V3 切栈。
+HotSpot 管理每次 V3 内联调用的本地 JNI 引用帧，Guest 显式创建的局部帧保持原有语义。
+
+清单另含 `guest_owner=1` 时，`libjava` 创建专用守护线程执行启动和停机。
+启动调用方可以直接运行应用 JNI。
+当清单含 `guest_detach=1` 且 SDK 导出 `gw_host_runtime_detach_v1` 时，
+HotSpot 会在原生线程执行 `DetachCurrentThread` 前尝试释放其空闲 Guest 上下文。
+失败时线程仍附着，调用方应处理 `JNI_ERR`。其他组合仍需在脱离前显式调用
+`gw_host_runtime_release_thread`。
+停止接收新调用、等待在途调用完成并关闭模块后，从同一 VM 的任一已附着线程显式调用
+`BambooJDK_StopGuestV1`。返回 `EBUSY` 时保留映射，待工作完成后重试。
+
+清单含 `guest_exit=1` 时，若已满足相同的静默条件且退出钩子不会再调用 Guest，
+宿主也可调用 `BambooJDK_ArmGuestExitV1(env)`，让 `DestroyJavaVM` 在退出钩子结束后
+尝试停机一次。仍忙时不强制卸载。需要检查停机结果时使用显式 Stop。
+此选项不覆盖 `System.exit`、`Runtime.halt` 或复用 VM 的应用会话结束。
+详见[直接装载测试](../../jvm-jni/tests/borrowed/README.md)。
+
 默认 `all` 与 `jvm-jni` 相同。每项的对象、库、生成头、辅助 JAR、CMake 安装包在 `<project>/build/<ABI>/`。依赖通过各自 `install/` 的 CMake 包读取；没有公共安装前缀，也不在下层拼入上层源码。
 
 core 的 GNU 运行时在 `core/build/glibc-runtime/<ABI>/`，两侧 libffi 在 `core/build/ffi-{android,linux}/<ABI>/`；android-jni 的 JNI 生成物在 `android-jni/build/`；Android 测试应用、测试 JRE 与集成结果在 `jvm-jni/build/`。根目录不保留 build/work/vendor。格式工具的缓存单独在 `scripts/build/tools/`。

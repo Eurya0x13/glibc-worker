@@ -11,6 +11,45 @@ GW_ABI=arm64-v8a scripts/build-runtime.sh --module android-jni
 GW_ABI=arm64-v8a scripts/build-runtime.sh --module jvm-jni
 ```
 
+For an ARM64 BambooJDK 21 manifest with `guest_runtime=1`, select
+`--module android-jni`. The flat SDK in `android-jni/build/<ABI>/compat/`
+contains the bridge and public helpers without the private adapter. Verify
+the archive and the manifest before loading the VM. Keep the matching
+bridge mapped for the VM lifetime.
+
+With `guest_hotspot_loader=1`, HotSpot handles JNI library load, symbol
+lookup and unload through the ClassLoader path. The direct runtime uses
+the loader ABI. It needs no private JRE fingerprint profile. Platform
+libraries and VM agents keep their normal lookup rules.
+
+With `guest_inline=1`, the ARM64 VM can generate the Guest stack switch
+for eligible compiled integer JNI calls. It negotiates the optional V3
+table with the SDK. The JavaThread stores carrier state across nested calls.
+The SDK still validates references and isolates the two JNI environments.
+
+With `guest_interpreter=1`, interpreted calls can also use the V3 stack
+switch. HotSpot owns the local JNI handle scope for each V3 inline call.
+Explicit Guest local frames keep their usual JNI behavior.
+
+With `guest_owner=1`, libjava starts and stops the bridge on a dedicated
+daemon. The caller can run application JNI after startup.
+With `guest_detach=1` and the SDK export `gw_host_runtime_detach_v1`,
+HotSpot tries to release the calling native thread's idle Guest context
+before `DetachCurrentThread`. On failure, handle `JNI_ERR` while the
+thread is still attached. Other combinations require an explicit
+`gw_host_runtime_release_thread` before detach. After stopping
+new calls, draining active calls and closing modules, explicitly call
+`BambooJDK_StopGuestV1` from any attached thread of the same VM. On
+`EBUSY`, retain the mappings and retry after outstanding work finishes.
+
+With `guest_exit=1` the host can instead call `BambooJDK_ArmGuestExitV1(env)`
+under the same quiescence conditions, provided shutdown hooks will make no
+further Guest calls. `DestroyJavaVM` then attempts one stop after those hooks.
+Busy modules remain mapped. Use explicit Stop when the result matters.
+This option does not cover `System.exit`, `Runtime.halt` or the end of a
+session that reuses the VM.
+See the [direct loader test](../../jvm-jni/tests/borrowed/README.md).
+
 The default `all` matches `jvm-jni`. Objects, libraries, generated headers, helper JARs and CMake installations stay under `<project>/build/<ABI>/`. Dependencies come through each project's `install/`; there is no shared installation prefix or upper-layer source compiled into a lower layer.
 
 GNU runtime artifacts use `core/build/glibc-runtime/<ABI>/`; libffi uses `core/build/ffi-{android,linux}/<ABI>/`. JNI generation belongs to `android-jni/build/`; Android applications, JREs and integration results belong to `jvm-jni/build/`. No root build/work/vendor directories are retained. Formatter tools use `scripts/build/tools/`.

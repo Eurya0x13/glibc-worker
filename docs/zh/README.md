@@ -26,7 +26,7 @@ GW_ABI=arm64-v8a scripts/build-runtime.sh --module jvm-jni
 
 上层选择会按顺序构建所需依赖。也可直接使用各项目的 `build.sh`，参见各自 README 与 [组合构建](BUILD.md)。
 
-`jvm-jni` 的组合构建额外提供旧宿主使用的单文件 `libglibc_bridge.so` 和辅助 JAR。这是上层兼容制品，不属于 core，也不能与模块化 DSOs 在同一个进程重复加载。
+两种 JNI 组合都提供 `libglibc_bridge.so` 和辅助 JAR。BambooJDK 21 ARM64 清单包含 `guest_runtime=1` 时可选 `android-jni`。需要私有装载适配器的宿主使用 `jvm-jni`。每个进程只加载一种组合，避免重复创建桥接实例。
 
 当前真实验证仍主要覆盖 Android HotSpot。公开 JNI 层已与 JRE 私有接口分离，这不等于 ART 的完整 JNI 桥已验证。Pojav 与真实模组接入在外部验证工程，本工作区不包含启动器源码。
 

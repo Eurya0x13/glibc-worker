@@ -32,6 +32,11 @@ GNU 侧由本项目 `build-guest.sh` 单独构建，通过环境变量显式指�
 
 当前协议、导出名和公开 JNI loader ABI 保留。`host_bridge.h` v2 中的历史 `jre_library_path` 字段仅传给可选适配层；不会被本项目用于推断 JRE 私有布局。
 
+ARM64 虚拟机可以通过同一头文件查询桩表。先查 V3，缺少导出符号时依次尝试 V2 和 V1。
+若已导出的查询函数返回空指针，则禁用 Guest 包装器生成。只要生成的代码还可能调用桥接库，
+就需要保留映射。V3 记录载体线程的 TLS 和嵌套调用的 Guest 栈状态。
+虚拟机管理本地引用帧，桥接库仍检查模块生命周期、隔离 JNI 引用并处理回调。
+
 ## 测试与验证边界
 
 `tests/native/`、`tests/java/` 保存本项目的 JNI 功能矩阵、引用/异常/线程/重入、SQLite 和数组夹具；由真实 VM 集成宿主组合运行，不复制进 jvm-jni。`tests/check-boundary.py` 可检查已构建 DSO/JAR 没有混入 JRE 私有实现。
