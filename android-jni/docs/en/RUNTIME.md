@@ -72,7 +72,7 @@ registry expands in blocks and reuses retired slots. Ordinary JNI calls can
 execute concurrently. Reentry on the current carrier uses nested call frames.
 A symbol lookup uses the GNU owner and needs no carrier on the calling thread.
 
-With the [shared environment and VM handles](README.md#optional-bamboojdk-21-jni-routing),
+With the [shared environment and VM handles](README.md#optional-bamboojdk-jni-routing),
 HotSpot keeps the original JNI handles live through each call. On ARM64 the
 bridge counts integer and floating-point arguments separately at binding time.
 When an argument exceeds its register bank, the full entry copies just the

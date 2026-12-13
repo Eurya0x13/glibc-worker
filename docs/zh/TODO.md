@@ -52,7 +52,7 @@ Host 负责 VM 入口、JNI 引用、异常和进程信号链。Guest 负责 GNU
 ## HotSpot 源码级 JNI 接入
 
 以下进度针对 Android ARM64 上配套的 BambooJDK 21 和
-[虚拟机句柄模式](../../android-jni/docs/zh/README.md#bamboojdk-21-的可选-jni-路由)。
+[虚拟机句柄模式](../../android-jni/docs/zh/README.md#bamboojdk-的可选-jni-路由)。
 兼容模式仍支持私有环境和引用令牌。
 
 - [x] HotSpot 管理类加载器与装载路径，在执行 `JNI_OnLoad` 前确定 JNI 环境和

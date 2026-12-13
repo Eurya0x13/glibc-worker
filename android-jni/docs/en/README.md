@@ -48,7 +48,21 @@ use ordinary JNI wrappers. Keep the bridge mapped while generated code can
 call it. The VM owns the frame. The bridge checks module lifetime and routes
 callbacks. Private Guest environments and reference tokens remain the default.
 
-### Optional BambooJDK 21 JNI routing
+### Optional BambooJDK JNI routing
+
+On ARM64, the SDK selects the table size from HotSpot's `GetVersion`.
+The four supported BambooJDK builds expose different JNI revisions.
+Counts include the four reserved slots.
+
+| BambooJDK | JNI | Slots | Last entry |
+| --- | --- | --- | --- |
+| 8 | 1.8 | 233 | `GetObjectRefType` |
+| 17 | 10 | 234 | `GetModule` |
+| 21 | 21 | 235 | `IsVirtualThread` |
+| 25 | 24 | 236 | `GetStringUTFLengthAsLong` |
+
+Shared environments reject unknown table layouts at startup. A private
+Guest environment continues to advertise at most JNI 10.
 
 Use matched Host and Guest libraries on Android ARM64 with a VM advertising
 `guest_env_router=1`. Set `gw_host_bridge_config.flags` before startup.

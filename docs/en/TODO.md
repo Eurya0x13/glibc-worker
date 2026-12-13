@@ -76,7 +76,7 @@ unload, and cleanup failures. Order the work by correctness dependencies.
 ## Source-level HotSpot JNI integration
 
 This status covers the matching BambooJDK 21 runtime on Android ARM64 with
-[VM handles](../../android-jni/docs/en/README.md#optional-bamboojdk-21-jni-routing).
+[VM handles](../../android-jni/docs/en/README.md#optional-bamboojdk-jni-routing).
 Compatibility modes still support a private environment and reference tokens.
 
 - [x] HotSpot owns class loaders and load paths. The runtime selects the JNI

@@ -38,9 +38,12 @@ HotSpot collects a different module's class loader. Another caller can still
 enter Guest. The image stays mapped until the callback returns, and the
 fixture then checks unload, carrier retirement and re-admission.
 
-For a local BambooJDK 21 build, unpack its archive into `JRE_HOME` and
-add `--bamboo-profile /path/to/jre21-android-arm64.guest.json` to the
-`build.py` command on ARM64. Use the matching x86_64 manifest for x86_64.
+For a local BambooJDK build, unpack the archive into `JRE_HOME` and pass
+the matching manifest to `build.py`. On ARM64 use
+`--bamboo-profile /path/to/jre<major>-android-arm64.guest.json`, replacing
+`<major>` with 8, 17, 21 or 25. JDK 8 uses `lib/aarch64` and `lib/rt.jar`.
+Later releases use `lib` and `lib/modules`. For the x86_64 adapter use
+the corresponding x86_64 manifest.
 This option and `--artifact` are mutually exclusive. The test checks
 libjava, libjvm and the class image against the supplied manifest.
 It exports only the short symbol for two overloads with compatible ABIs.
@@ -276,7 +279,7 @@ The run must finish with `Zstd benchmark image retired`. Compare matching
 chunk sizes and payloads across builds. This synthetic input measures the
 original codec and JNI together.
 
-When the ARM64 BambooJDK 21 profile advertises `guest_env_router=1`, run
+When the ARM64 BambooJDK profile advertises `guest_env_router=1`, run
 `am instrument` with one of these options. Use the same APK and a fresh
 process for each mode. Check `BAMBOO_JNI_MODE` in the native log.
 
@@ -319,7 +322,11 @@ last write-back.
 
 The handles probe also checks all eight primitive field types, reflected
 IDs, cached slots across a separately attached GNU thread and virtual
-thread detection on routed JDK 21. `BOUNDARY_MATRIX` runs the shared
+thread detection on routed JDK 21 and 25. `BOUNDARY_JNI` reports the Java
+release and verifies the exact JNI revision and `GetEnv` results on each
+side. JDK 25 also checks `GetStringUTFLengthAsLong` with empty and modified
+UTF-8 strings. Private Guest environments stop at JNI 10.
+`BOUNDARY_MATRIX` runs the shared
 conformance fixture on both sides with all 90 method invocation forms,
 three constructors, 18 instance and static fields and eight primitive
 array types, including commit and abort. `BOUNDARY_ARGUMENTS` exercises all six
@@ -336,14 +343,16 @@ after both normal and exceptional returns. A generated static method checks
 `BOUNDARY_SERVICES` exercises recursive monitor entry, release with an
 exception pending and throwable identity. It registers a method on a
 dedicated class twice, calling it and checking that unregistration makes
-it unavailable after each registration. On routed JDK 21 it compares
+it unavailable after each registration. On JNI 9 or later it compares
 `GetModule` with Java's `Class.getModule()`.
 
 Add `--jvmti-header /path/to/jvmti.h`
 from the matching JDK to replace, chain and restore `GetLongField`,
 `CallStaticLongMethodA`, `CallStaticLongMethodV`, `GetIntArrayElements`,
 `ReleaseIntArrayElements`, `MonitorEnter` and `MonitorExit` on the live VM.
-Expect `BOUNDARY_JVMTI calls=1 restored=1` on each side. Bionic and Guest
+Expect `BOUNDARY_JVMTI calls=1 restored=1` on each side. Only reads on the
+test receiver count. The `other_reads` field records unrelated reads on the
+same thread while the table is installed. Bionic and Guest
 with VM handles report `static_a=1 static_v=1`. The Guest token path
 decodes both calls into argument arrays and reports `static_a=2 static_v=0`.
 Each side must also report `get=1 release=1` for the small integer array and
@@ -354,7 +363,8 @@ cycles. Each cycle checks repeated attachment, thread name, daemon state,
 environment identity and detached GetEnv. With `guest_peer_router=1` on both
 sides and routing enabled, expect `BOUNDARY_PEER,guest,host_env=true`.
 Handle mode also checks the supplied thread group. On a VM advertising
-`guest_process_init=1`, the probe loads ProcessImpl after startup and then
+`guest_process_init=1`, the probe loads `UNIXProcess` on JDK 8 or
+`ProcessImpl` on later releases after startup and then
 executes Guest JNI calls to check that the signal snapshot remains valid.
 Keep these checks separate from normal JIT timing with `--boundary-cost stages`.
 

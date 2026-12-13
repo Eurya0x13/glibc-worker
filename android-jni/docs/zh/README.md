@@ -45,7 +45,18 @@ ARM64 虚拟机按下表的顺序查询 `include/jni_vm_adapter.h` 中的可选�
 只要生成的代码还可能调用桥接库，就需要保留映射。虚拟机管理本地引用帧，
 桥接库检查模块生命周期并处理回调。默认使用独立的 Guest 环境和引用令牌。
 
-### BambooJDK 21 的可选 JNI 路由
+### BambooJDK 的可选 JNI 路由
+
+在 ARM64 上，SDK 根据 HotSpot 的 `GetVersion` 选择函数表长度。四个 BambooJDK 构建提供的 JNI 版本如下，槽位数包含四个保留槽。
+
+| BambooJDK | JNI | 槽位数 | 最后一个接口 |
+| --- | --- | --- | --- |
+| 8 | 1.8 | 233 | `GetObjectRefType` |
+| 17 | 10 | 234 | `GetModule` |
+| 21 | 21 | 235 | `IsVirtualThread` |
+| 25 | 24 | 236 | `GetStringUTFLengthAsLong` |
+
+共享环境在启动时拒绝未知的函数表布局。Guest 私有环境仍以 JNI 10 为上限。
 
 在 Android ARM64 上使用配套的 Host 和 Guest 库以及声明 `guest_env_router=1` 的虚拟机。
 启动前设置 `gw_host_bridge_config.flags`，同一次运行中所有模块共用一种引用表示。
