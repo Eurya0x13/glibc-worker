@@ -32,7 +32,7 @@ python3 scripts/format.py
 # 检查格式，不修改文件。
 python3 scripts/format.py --check
 # 补充检查 Bash 的常见错误。
-shellcheck -S warning scripts/*.sh jvm-jni/tests/scripts/*.sh jvm-jni/tests/smoke/run.sh jvm-jni/tests/coverage/run.sh
+shellcheck -S warning scripts/*.sh jvm-jni/tests/scripts/*.sh jvm-jni/tests/coverage/run.sh
 ```
 
 需要安装 `clang-format`、`shfmt` 和 `ruff`；脚本从 PATH 或本地 `scripts/build/tools/` 查找。推荐固定格式工具版本，例如 clang-format 21.1.8、shfmt 3.12.0 和 Ruff 0.17.4。shfmt 来源为 [官方发布页](https://github.com/mvdan/sh/releases/tag/v3.12.0)。

@@ -30,7 +30,7 @@ python3 scripts/format.py
 # Check without modifying files.
 python3 scripts/format.py --check
 # Check common Bash mistakes.
-shellcheck -S warning scripts/*.sh jvm-jni/tests/scripts/*.sh jvm-jni/tests/smoke/run.sh jvm-jni/tests/coverage/run.sh
+shellcheck -S warning scripts/*.sh jvm-jni/tests/scripts/*.sh jvm-jni/tests/coverage/run.sh
 ```
 
 Install clang-format, shfmt and ruff on PATH or under `scripts/build/tools/`. Recommended pinned versions are clang-format 21.1.8, shfmt 3.12.0 and Ruff 0.17.4. Obtain shfmt from its [official release](https://github.com/mvdan/sh/releases/tag/v3.12.0).

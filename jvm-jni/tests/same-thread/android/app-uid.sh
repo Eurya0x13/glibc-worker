@@ -4,9 +4,7 @@ set -eu
 stage=$1
 native=$2
 layout=$3
-fixture=$4
-benchmark=$5
-threads=$6
+threads=$4
 cd "$stage"
 
 home="$stage/jre"
@@ -47,25 +45,6 @@ export GW_THREADS="$threads" GW_BENCH=0
 export LD_LIBRARY_PATH="$native"
 if [ "$layout" = private-readonly ]; then
   export LD_LIBRARY_PATH="$boot/server:$boot:$native"
-fi
-
-if [ "$fixture" = smoke ]; then
-  if [ -n "$benchmark" ]; then
-    export GW_BENCH=1 GW_BENCH_DIRECT=0
-    if [ "$benchmark" = direct ]; then
-      export GW_BENCH_DIRECT=1
-    fi
-  else
-    export GW_BOOTSTRAP_SIGNAL_PRESSURE=1
-    if [ -f "$native/libdomain_soname_guest.so" ]; then
-      ln -s "$native/libguest_dl.so" "$guest/libdl.so.2"
-      export GW_SYSTEM_SONAME_DIR="$native"
-    fi
-  fi
-  export GW_SYSTEM_JAR="$stage/system-fixture.jar"
-  export GW_SYSTEM_IMAGE="$native/libdomain_system_load.so"
-  export GW_SYSTEM_REJECT="$native/libdomain_system_reject.so"
-  export GW_SYSTEM_ORDINARY="$native/libdomain_system_ordinary.so"
 fi
 
 exec /system/bin/linker64 "$native/libdomain_host.so" \

@@ -1,4 +1,4 @@
-"""Build or run the app-UID HotSpot smoke and JNI conformance suites."""
+"""Build or run the app-UID standalone JNI conformance suite."""
 
 import argparse
 import json
@@ -13,7 +13,6 @@ from evidence import RunEvidence
 project = Path(__file__).resolve().parents[1]
 root = project.parent
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--group", choices=["smoke", "coverage"], required=True)
 parser.add_argument("--device")
 parser.add_argument("--abi", choices=["arm64-v8a"])
 phase = parser.add_mutually_exclusive_group()
@@ -46,20 +45,14 @@ def run():
                 f"Unsupported or mismatched device ABI: {detected}"
             )
         abi = detected
-    smoke = args.group == "smoke"
-    base = (
-        project / "build/tests/system-load"
-        if smoke
-        else root / "android-jni/build/tests/same-thread"
-    )
-    native = base / abi
+    native = root / "android-jni/build/tests/same-thread" / abi
     stage = args.jre_build.resolve()
     command = [
         sys.executable,
         project / "tests/same-thread/android.py",
         "--native",
         native,
-        "--system-load" if smoke else "--jni-domain",
+        "--jni-domain",
     ]
     if not args.reuse_apk:
         sdk = os.getenv("ANDROID_HOME") or os.getenv("ANDROID_SDK_ROOT")
@@ -76,7 +69,9 @@ def run():
                 env={**os.environ, "GW_ABI": abi},
                 check=True,
             )
-        package = project / "build" / abi / "compat/domain-runtime.json"
+        package = (
+            root / "android-jni/build" / abi / "standalone/domain-runtime.json"
+        )
         key = json.loads(package.read_text())["runtime"]["key"]
         runtime = root / "core/build/domain-runtime" / abi / key
         jdk = (
@@ -97,7 +92,6 @@ def run():
                 runtime,
                 "--jre-build",
                 stage,
-                *(["--system-load"] if smoke else []),
             ],
             check=True,
         )
@@ -136,7 +130,7 @@ def run():
 if args.build_only:
     run()
 else:
-    output = (args.output or project / "build/tests" / args.group).resolve()
-    with RunEvidence(output, group=args.group) as evidence:
+    output = (args.output or project / "build/tests/coverage").resolve()
+    with RunEvidence(output, group="coverage") as evidence:
         run()
         evidence.finish(json.loads((output / "summary.json").read_text()))

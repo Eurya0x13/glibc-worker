@@ -5,7 +5,6 @@ import hashlib
 import importlib.util
 import json
 import platform
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -19,10 +18,14 @@ jvm = root / "jvm-jni/tests/same-thread"
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--abi", choices=["arm64-v8a"], required=True)
 parser.add_argument("--ndk", type=Path)
-parser.add_argument("--jni-header", type=Path, help="Android JNI header for the Linux fixture")
+parser.add_argument(
+    "--jni-header", type=Path, help="Android JNI header for the Linux fixture"
+)
 parser.add_argument("--jdk", type=Path, required=True)
 parser.add_argument("--runtime", type=Path, required=True)
-parser.add_argument("--system-load", action="store_true")
+parser.add_argument(
+    "--system-load", action="store_true", help="Test the Linux loader adapter"
+)
 parser.add_argument("--profile", action="store_true")
 parser.add_argument(
     "--linux", action="store_true", help="Build a native ARM64 Linux Host"
@@ -36,6 +39,14 @@ parser.add_argument(
 parser.add_argument("--jvm-family", type=int, choices=range(1, 7))
 args = parser.parse_args()
 android = not args.linux
+if args.system_load and android:
+    parser.error(
+        "--system-load requires --linux. Use the borrowed-carrier fixture on Android"
+    )
+if args.system_load and args.jvm_family is None:
+    parser.error("Desktop System.load requires an explicitly reviewed --jvm-family")
+if args.jvm_family is not None and not args.system_load:
+    parser.error("--jvm-family requires --system-load")
 if android and (not args.ndk or args.jni_header):
     parser.error("Android requires --ndk and uses its own JNI header")
 if not android and platform.machine() != "aarch64":
@@ -213,29 +224,18 @@ if args.system_load:
             "python3",
             str(root / "jvm-jni/tests/scripts/build-native.py"),
             str(out),
-            *native_target,
         ],
         check=True,
     )
     host_objects.append(out / "jvm_adapter.o")
-    # Use the explicitly selected artifact and its native-loading family.
-    if android:
-        family = profile["family"]
-        java_hash = profile["libjava"]["sha256"]
-        vm_hash = profile["libjvm"]["sha256"]
-    else:
-        if args.jvm_family is None:
-            parser.error(
-                "Desktop System.load requires an explicitly reviewed --jvm-family"
-            )
-        family = args.jvm_family
-        java_hash = hashlib.sha256(
-            (args.jdk / "lib/libjava.so").read_bytes()
-        ).hexdigest()
-        vm_hash = hashlib.sha256(
-            (args.jdk / "lib/server/libjvm.so").read_bytes()
-        ).hexdigest()
-    profile_name = profile["id"] if android else "same-thread-explicit-desktop"
+    java_hash = hashlib.sha256(
+        (args.jdk / "lib/libjava.so").read_bytes()
+    ).hexdigest()
+    vm_hash = hashlib.sha256(
+        (args.jdk / "lib/server/libjvm.so").read_bytes()
+    ).hexdigest()
+    family = args.jvm_family
+    profile_name = "same-thread-explicit-desktop"
     (out / "jre-adapter-profile.h").write_text(
         f'#define GW_JVM_PROFILE_NAME "{profile_name}"\n'
         + f"#define GW_JVM_PROFILE_FAMILY {family}\n"
@@ -326,7 +326,6 @@ compile(
     ["-shared", "-I" + str(out / "conformance")],
 )
 dependency_fixtures = []
-soname_pair = args.system_load and android
 if args.system_load:
     # Use the measured optimization level for the native workload in both DSOs.
     compile(
@@ -347,14 +346,7 @@ if args.system_load:
         host_cc,
         "system-ordinary.so",
         [jvm / "system-load-fixture.c"],
-        [
-            "-shared",
-            *(
-                ["-Wl,--no-as-needed", "-lc"]
-                if android
-                else ["-nostdlib", "-Wl,--as-needed"]
-            ),
-        ],
+        ["-shared", "-nostdlib", "-Wl,--as-needed"],
         optimization="-O3",
     )
 
@@ -396,39 +388,6 @@ if args.system_load:
                 "-lc",
             ],
         )
-        dependency_fixtures.append(image)
-
-if soname_pair:
-    dl_provider = args.runtime.resolve() / "libdl.so.2"
-    consumer = jvm / "soname-fixture.c"
-    dependency_fixtures.extend([dl_provider, consumer])
-    for label, cc, library, needed in (
-        ("guest", guest_cc, str(dl_provider), "libdl.so.2"),
-        ("bionic", host_cc, "-ldl", "libdl.so"),
-    ):
-        image = out / f"soname-{label}.so"
-        command = [
-            cc,
-            "-O2",
-            "-shared",
-            "-fPIC",
-            "-nostdlib",
-            "-I" + str(jni),
-            str(consumer),
-            "-Wl,-z,defs,--no-as-needed",
-            library,
-            "-o",
-            str(image),
-        ]
-        commands.append(command)
-        subprocess.run(command, check=True)
-
-        dynamic = subprocess.check_output(["readelf", "-dW", image], text=True)
-        if (
-            re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", dynamic) != [needed]
-            or "(VERNEED)" in dynamic
-        ):
-            raise ValueError(f"Expected only unversioned {needed} in {image}")
         dependency_fixtures.append(image)
 
 unwind = Path(
@@ -572,7 +531,6 @@ if android:
 manifest = {
     "signal_bootstrap": True,
     "system_load": args.system_load,
-    "soname_pair": soname_pair,
     "abi": args.abi,
     "host_libc": "bionic" if android else "glibc",
     "default_backend": "domain",

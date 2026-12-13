@@ -8,7 +8,6 @@ import statistics
 import subprocess
 import tempfile
 import zipfile
-from contextlib import ExitStack
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent
@@ -124,35 +123,13 @@ def analyze(output):
     }
 
 
-def benchmark(args, manifest, evidence, env, execute, *, adb, remote, payload):
+def benchmark(args, manifest, evidence, env, execute):
     jar = args.zstd_roundtrip.resolve()
-    with ExitStack() as cleanup:
-        stage = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
+    with tempfile.TemporaryDirectory() as directory:
+        stage = Path(directory)
         prepare(jar, manifest["abi"], args.jdk.resolve(), stage)
 
         location = str(stage)
-        if adb:
-            location = remote
-            subprocess.run([*adb, "shell", "mkdir", remote], check=True)
-            cleanup.callback(
-                subprocess.run, [*adb, "shell", "rm", "-r", remote], check=True
-            )
-            subprocess.run(
-                [*adb, "push", str(payload) + "/.", remote], check=True
-            )
-            subprocess.run(
-                [
-                    *adb,
-                    "push",
-                    stage / "workload.jar",
-                    stage / "zstd.jar",
-                    stage / "zstd.so",
-                    Path(manifest["runtime"]) / "libpthread.so.0",
-                    remote + "/",
-                ],
-                check=True,
-            )
-
         settings = {
             **env,
             "GW_THREADS": "1",

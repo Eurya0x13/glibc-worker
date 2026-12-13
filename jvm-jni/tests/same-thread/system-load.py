@@ -5,8 +5,6 @@ import datetime
 import hashlib
 import json
 import os
-import shlex
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -41,7 +39,6 @@ root = source.parents[2]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--build", type=Path, required=True)
 parser.add_argument("--jdk", type=Path, required=True)
-parser.add_argument("--serial")
 parser.add_argument(
     "--zstd-roundtrip",
     type=Path,
@@ -56,9 +53,8 @@ if not manifest.get("system_load"):
 for name, digest in manifest["sha256"].items():
     if hashlib.sha256(Path(name).read_bytes()).hexdigest() != digest:
         parser.error(f"Changed build input: {name}; rebuild before measuring")
-android = manifest["host_libc"] == "bionic"
-if android != bool(args.serial):
-    parser.error("Android requires --serial; desktop must omit it")
+if manifest["host_libc"] != "glibc":
+    parser.error("This fixture requires a Linux glibc Host")
 identity = hashlib.sha256((build / "manifest.json").read_bytes()).hexdigest()[
     :16
 ]
@@ -69,113 +65,36 @@ evidence.mkdir(parents=True)
 runtime = Path(manifest["runtime"])
 environment = os.environ.copy()
 environment.pop("GW_DOMAIN_MODE", None)
-adb = remote = payload = None
-if android:
-    adb = ["adb", "-s", args.serial]
-    remote = "/data/local/tmp/gw-production-jni-" + (
-        stamp if args.zstd_roundtrip else identity
-    )
-    payload = build / "payload"
-    payload.mkdir(exist_ok=True)
-    home = payload / "jre"
-    (home / "lib/server").mkdir(parents=True, exist_ok=True)
-    assets = Path(manifest["jre_build"]) / "tests/android/assets/android-jre"
-    libs = (
-        Path(manifest["jre_build"]) / "tests/android/jniLibs" / manifest["abi"]
-    )
-    for item in ["release", "conf", "lib/modules", "lib/tzdb.dat"]:
-        if (assets / item).is_dir():
-            shutil.copytree(assets / item, home / item, dirs_exist_ok=True)
-        else:
-            shutil.copyfile(assets / item, home / item)
-    for name in ["jvm", "java", "verify", "net", "nio", "zip", "jimage"]:
-        filename = "lib" + name + ".so"
-        shutil.copyfile(
-            libs / filename,
-            home / "lib" / ("server/" if name == "jvm" else "") / filename,
-        )
-    for name in [
-        "host",
-        "guest",
-        "probe.so",
-        "conformance.so",
-        "system-load.so",
-        "system-reject.so",
-        "system-ordinary.so",
-        "system-fixture.jar",
-        "domain-probe.jar",
-        "libgcc_s.so.1",
-    ]:
-        shutil.copyfile(build / name, payload / name)
-    shutil.copytree(
-        build / "system-dependencies",
-        payload / "system-dependencies",
-        dirs_exist_ok=True,
-    )
-    for name in [manifest["loader"], "libc.so.6", "libm.so.6"]:
-        shutil.copyfile(runtime / name, payload / name)
-    if not args.zstd_roundtrip:
-        subprocess.run([*adb, "shell", "mkdir", "-p", remote], check=True)
-        subprocess.run([*adb, "push", str(payload) + "/.", remote], check=True)
-    env = {
-        "GW_CONFORMANCE": remote + "/conformance.so",
-        "GW_JAVA_HOME": remote + "/jre",
-        "GW_JVM_LIB": remote + "/jre/lib/server/libjvm.so",
-        "GW_JAVA_BOOT_LIB": remote + "/jre/lib",
-        "GW_DOMAIN_JAR": remote + "/domain-probe.jar",
-        "LD_LIBRARY_PATH": remote + "/jre/lib:" + remote + "/jre/lib/server",
-    }
-    native = [
-        "/system/bin/linker64",
-        remote + "/host",
-        remote + "/" + manifest["loader"],
-        remote,
-        remote + "/guest",
-        remote + "/probe.so",
-    ]
-else:
-    home = args.jdk.resolve()
-    environment["LC_ALL"] = "C.UTF-8"
-    env = {
-        "GW_CONFORMANCE": str(build / "conformance.so"),
-        "GW_JAVA_HOME": str(home),
-        "GW_JVM_LIB": str(home / "lib/server/libjvm.so"),
-        "GW_JAVA_BOOT_LIB": str(home / "lib"),
-        "GW_DOMAIN_JAR": str(build / "domain-probe.jar"),
-    }
-    native = [
-        str(build / "host"),
-        str(runtime / manifest["loader"]),
-        str(runtime) + ":" + str(build),
-        str(build / "guest"),
-        str(build / "probe.so"),
-    ]
+home = args.jdk.resolve()
+environment["LC_ALL"] = "C.UTF-8"
+env = {
+    "GW_CONFORMANCE": str(build / "conformance.so"),
+    "GW_JAVA_HOME": str(home),
+    "GW_JVM_LIB": str(home / "lib/server/libjvm.so"),
+    "GW_JAVA_BOOT_LIB": str(home / "lib"),
+    "GW_DOMAIN_JAR": str(build / "domain-probe.jar"),
+}
+native = [
+    str(build / "host"),
+    str(runtime / manifest["loader"]),
+    str(runtime) + ":" + str(build),
+    str(build / "guest"),
+    str(build / "probe.so"),
+]
 
 
-location = remote if android else str(build)
+location = str(build)
 env.update(
     GW_SYSTEM_JAR=location + "/system-fixture.jar",
     GW_SYSTEM_IMAGE=location + "/system-load.so",
     GW_SYSTEM_REJECT=location + "/system-reject.so",
-    GW_SYSTEM_ORDINARY=location + "/system-ordinary.so" if android else "",
+    GW_SYSTEM_ORDINARY="",
 )
 
 
 def execute(settings):
-    command = (
-        [
-            *adb,
-            "shell",
-            "cd "
-            + shlex.quote(remote)
-            + " && /system/bin/timeout -s KILL 120 env -u GW_DOMAIN_MODE "
-            + shlex.join([k + "=" + v for k, v in settings.items()] + native),
-        ]
-        if android
-        else native
-    )
     return subprocess.run(
-        command,
+        native,
         env={**environment, **settings},
         cwd=build,
         capture_output=True,
@@ -188,16 +107,7 @@ def execute(settings):
 if args.zstd_roundtrip:
     from zstd_roundtrip import benchmark
 
-    benchmark(
-        args,
-        manifest,
-        evidence,
-        env,
-        execute,
-        adb=adb,
-        remote=remote,
-        payload=payload,
-    )
+    benchmark(args, manifest, evidence, env, execute)
     print(evidence)
     raise SystemExit(0)
 
@@ -246,7 +156,7 @@ for requested in (None, "domain"):
         or rows[0]["cycles"] != 3
         or rows[0]["active_modules"]
         or rows[0]["live_closures"]
-        or rows[0]["bionic_passthrough"] != android
+        or rows[0]["bionic_passthrough"]
         or regressions
         != [
             {
@@ -282,7 +192,7 @@ for requested in (None, "domain"):
         {
             "result": "PASS",
             "build": identity,
-            "execution": "android-shell" if android else "desktop-linux",
+            "execution": "desktop-linux",
             "results": results,
             "production_ready": False,
         },

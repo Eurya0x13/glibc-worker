@@ -71,11 +71,9 @@ def run_fixture(
     apk,
     native_dir,
     profile,
-    fixture,
     timeout,
     log_path,
     *,
-    benchmark="",
     threads=8,
 ):
     uid = int(subprocess.check_output(app_command(adb, "id", "-u"), text=True))
@@ -105,8 +103,6 @@ def run_fixture(
                     stage,
                     native_dir,
                     profile.get("deployment", "installed"),
-                    fixture,
-                    benchmark,
                     str(threads),
                 ),
                 stdout=log,

@@ -31,12 +31,9 @@ parser.add_argument(
     action="store_true",
     help="Validate the production JNI transport fixture",
 )
-parser.add_argument("--system-load", action="store_true")
 args = parser.parse_args()
 if not args.build_only and not args.serial:
     parser.error("--serial is required unless --build-only is selected")
-if args.system_load and args.jni_domain:
-    parser.error("Choose one fixture")
 native = args.native.resolve()
 manifest = json.loads((native / "manifest.json").read_text())
 abi = manifest["abi"]
@@ -44,16 +41,10 @@ if abi != "arm64-v8a" or manifest["host_libc"] != "bionic":
     parser.error("This APK fixture requires a built Android bionic Host")
 output = project / "build/tests/same-thread"
 profile = manifest["jre_artifact"]
-fixture = (
-    "smoke"
-    if args.system_load
-    else "coverage"
-    if args.jni_domain
-    else "hotspot"
-)
+fixture = "coverage" if args.jni_domain else "hotspot"
 apk = output / f"{fixture}-{abi}.apk"
 identity = apk.with_suffix(".json")
-package_schema = 2
+package_schema = 3
 
 
 build_hash = digest_file(native / "manifest.json")
@@ -93,24 +84,6 @@ else:
         }
         if args.jni_domain:
             payload[native / "conformance.so"] = "libdomain_conformance.so"
-        if args.system_load:
-            if not (
-                manifest.get("system_load") and manifest.get("signal_bootstrap")
-            ):
-                parser.error("System.load native fixture required")
-            for item in ("load", "reject", "ordinary"):
-                payload[native / ("system-" + item + ".so")] = (
-                    "libdomain_system_" + item + ".so"
-                )
-            if manifest.get("soname_pair"):
-                payload.update(
-                    {
-                        runtime / "libdl.so.2": "libguest_dl.so",
-                        native / "soname-guest.so": "libdomain_soname_guest.so",
-                        native
-                        / "soname-bionic.so": "libdomain_soname_bionic.so",
-                    }
-                )
         for path, name in payload.items():
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             if manifest["sha256"].get(str(path)) != digest:
@@ -148,14 +121,6 @@ else:
         ):
             parser.error("Java probe differs from recorded build")
         shutil.copyfile(jar, assets / jar.name)
-        if args.system_load:
-            isolated = native / "system-fixture.jar"
-            if (
-                hashlib.sha256(isolated.read_bytes()).hexdigest()
-                != manifest["sha256"][str(isolated)]
-            ):
-                parser.error("Isolated ClassLoader fixture changed")
-            shutil.copyfile(isolated, assets / isolated.name)
         environment = {**os.environ, "ANDROID_HOME": str(args.sdk.resolve())}
         subprocess.run(
             [
@@ -203,7 +168,6 @@ application_uid, exit_status = run_fixture(
     apk,
     native_dir,
     profile,
-    fixture,
     args.timeout,
     evidence / "native-report.txt",
 )
@@ -211,100 +175,6 @@ application_uid, exit_status = run_fixture(
 report = (evidence / "native-report.txt").read_text(errors="replace")
 
 
-def records(marker):
-    prefix = marker + " "
-    return [
-        json.loads(line[len(prefix) :])
-        for line in report.splitlines()
-        if line.startswith(prefix)
-    ]
-
-
-if args.system_load:
-    bootstrap = records("NATIVE_BOOTSTRAP")
-    pressure = records("NATIVE_SIGNAL_PRESSURE")
-    delivery = records("NATIVE_SIGNAL_DELIVERIES")
-    bionic = records("NATIVE_BIONIC_REGISTRATION")
-    rows = records("SYSTEM_LOAD_RESULT")
-    life = records("SYSTEM_LOAD_LIFECYCLE")
-    jvm = records("JVM_ARTIFACT")
-    soname = records("SONAME_ROUTES")
-    if manifest.get("soname_pair") and soname != [
-        {
-            "cold_guest": True,
-            "guest_loads": 1,
-            "bionic_guest_loads": 0,
-            "returned": 42,
-        }
-    ]:
-        raise SystemExit(f"Cold SONAME routing evidence missing: {evidence}")
-
-    if (
-        [row["stage"] for row in bootstrap]
-        != ["before-vm", "after-vm", "after-guest-jni"]
-        or len({row["pid"] for row in bootstrap}) != 1
-        or any(
-            row["uid"] != application_uid
-            or row["art_loaded"]
-            or not row["router_verified"]
-            for row in bootstrap
-        )
-        or records("JNI_DOMAIN_SELECTION")
-        != [{"requested": "default", "backend": "domain"}]
-        or len(bionic) != 1
-        or bionic[0]["result"] != "PASS"
-        or bionic[0]["deliveries"] < 2
-        or not bionic[0]["host_tls"]
-        or len(pressure) != 3
-        or any(
-            row["result"] != "PASS"
-            or row["threads"] != 8
-            or row["calls"] != 8000
-            or row["guest_overlaps"] < 1
-            for row in pressure
-        )
-        or len(delivery) != 1
-        or delivery[0]["sr_guest"] < 3
-        or len(jvm) != 1
-        or not jvm[0]["resident"]
-        or not jvm[0]["vm_bound"]
-        or jvm[0]["family"] != profile["family"]
-        or jvm[0]["libjava_sha256"] != profile["libjava"]["sha256"]
-        or jvm[0]["libjvm_sha256"] != profile["libjvm"]["sha256"]
-        or len(rows) != 1
-        or rows[0]["result"] != "PASS"
-        or rows[0]["cycles"] != 3
-        or rows[0]["unloads"] != 3
-        or rows[0]["checks"] < 25
-        or not rows[0]["bionic_passthrough"]
-        or rows[0]["active_modules"]
-        or rows[0]["live_closures"]
-        or len(life) != 1
-        or not life[0]["vm_destroyed"]
-        or life[0]["domains_created"] < 2
-        or exit_status != 0
-        or "WARNING in native method" in report
-        or "handler modified" in report
-    ):
-        raise SystemExit(f"System.load application fixture failed: {evidence}")
-    result = {
-        "result": "PASS",
-        "execution": "android-app-uid",
-        "bootstrap": bootstrap,
-        "pressure": pressure,
-        "signal_delivery": delivery[0],
-        "bionic_registration": bionic[0],
-        "application_uid": application_uid,
-        "contract": rows[0],
-        "lifecycle": life[0],
-        "jre": profile["id"],
-        "apk_sha256": apk_sha256,
-    }
-    if soname:
-        result["soname_routes"] = soname[0]
-    (evidence / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
-    print(json.dumps(result, indent=2))
-    raise SystemExit(0)
 if args.jni_domain:
     coverage = [
         json.loads(line.removeprefix("JNI_DOMAIN_COVERAGE "))
