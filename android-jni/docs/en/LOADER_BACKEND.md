@@ -12,7 +12,7 @@ This layer adapts JNI lifecycle/call rules to bionic-dlopen's C backend. Complet
 | host/loader_backend.c | JNI version/descriptor checks and C transport/JNI result adaptation |
 | host/loader_transport.c, host/command.c | Load/unload phases, exception preservation, RPC publication |
 | include/host_bridge.h | Public Host configuration/lifecycle |
-| include/jni_vm_adapter.h | Optional VM extension registration/install/restore |
+| include/jni_vm_adapter.h | VM carrier routing and entry stubs |
 | host/image_policy.c, GuestImages | Match original bytes to deployed images or explicit direct paths |
 | guest/ | GNU JNI proxies, loading and RPC service |
 
@@ -46,8 +46,11 @@ trampolines after close.
 
 ## Startup and shutdown
 
+BambooJDK uses [VM-managed startup](RUNTIME.md#borrowed-carriers-in-an-existing-art-process).
+The standalone same-thread workflow follows these steps.
+
 1. Bootstrap the Host signal router before starting the target VM.
-2. Make the Java helpers visible and register any required VM adapter.
+2. Make the Java helpers visible.
 3. Call `gw_host_runtime_start` on the lifecycle thread with the target VM environment, image policy, signal contract and matching GNU runtime.
 4. Admit module loads after startup succeeds. Close the modules and quiesce calls before calling `gw_host_runtime_shutdown` on the lifecycle thread.
 
@@ -158,7 +161,7 @@ as `OutOfMemoryError`, preserving pending exceptions. See
 
 ## Configuration and limits
 
-v2 retains historical jre_library_path only for the optional adapter. Use GW_HOST_VM_ADAPTER; old names are removed. Requesting an unregistered adapter fails early. GW_HOST_DIRECT_IMAGES permits direct images; default content matching needs predeployed identical original bytes. Android execution policy still applies.
+BambooJDK requires the installed image catalog and matching original bytes. It rejects `GW_HOST_VM_ADAPTER` and `GW_HOST_DIRECT_IMAGES`. Android execution policy applies.
 
 See [array caching](ARRAY_COPY_CACHE.md). Domains share agreed POD/addresses/lengths only, not arbitrary ownership of allocators, FILE, pthread, exception objects or JNI references.
 

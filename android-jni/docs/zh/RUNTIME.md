@@ -2,17 +2,19 @@
 
 [English](../en/RUNTIME.md) | [简体中文](../zh/RUNTIME.md)
 
-安装的 `runtime_bridge.h` 提供 `gw_host_runtime_start` 与 `gw_host_runtime_shutdown`，使用已安装的 core 域目标和正常 JNI 桥，不依赖实验头文件或测试可执行程序。
+BambooJDK 使用 `BambooJDK_StartGuestV1` 和 `BambooJDK_StopGuestV1`。
+独立的同线程 SDK 使用 `runtime_bridge.h` 中的 `gw_host_runtime_start` 和
+`gw_host_runtime_shutdown`。各构建只接受其对应的后端。
 
 启动配置带版本并要求显式输入：
 
 - backend：在 VM 启动前使用 `GW_EXECUTION_SAME_THREAD`（零），在已有 ART 的进程中
   使用 `GW_EXECUTION_BORROWED_CARRIER`。
 - loader_path、library_path、service_path：由宿主部署的匹配 GNU runtime 和服务。
-- bridge：已有映像策略、JNI flags 和可选已注册 VM adapter。
-- signals：与已准备 Host 信号路由器匹配的不可变所有权契约。
+- bridge 提供映像策略和 JNI 标志。
+- signals 在借用载体下为空指针，独立同线程后端使用已准备的 Host 信号路由器的所有权契约。
 
-Host/Guest 私有传输协议版本为 29。部署时须一并替换 Host 和 Guest 服务。普通同线程
+部署时须一并替换 Host 和 Guest 服务。普通同线程
 调用直接将帧交给另一侧栈，接收方先取走帧再派发，让重入回调可以使用独立帧。
 普通反向 JNI 由 Zig 使用当前载体的帧执行，并恢复上层回调状态，VM 调用仍经真实
 JNI 表。跨线程、应急、性能测量及原生恢复路径使用带序号的交接。
@@ -21,7 +23,7 @@ Host 在建立绑定时验证完整的原生方法描述符，为常见整数和
 调用。命令只填充接收者和声明的参数。其余签名及原生展开构建继续使用 Guest libffi
 调用计划。两条路径共用 Host 闭包。Zig 管理普通正向入口，计入在执行的跳板，借用
 注册映像和独立提供者，并在 Guest 执行与重入期间持有 VM 局部帧。JNI 引用归 VM，
-Host 提升返回值、作废帧令牌并恢复上层状态，然后归还借用。调用者的载体由线程释放
+Host 提升返回值并恢复上层状态，然后归还借用。调用者的载体由线程释放
 接口回收。原生展开和详细性能测量继续使用带相应处理的入口。
 Guest 回调只填充生成的 Host 解码器会读取的槽位，实参及复制的 `va_list` 状态
 在响应返回前保持有效。
@@ -30,35 +32,33 @@ Guest 回调只填充生成的 Host 解码器会读取的槽位，实参及复�
 
 使用对应 ABI 的 SDK 归档中的 `borrowed/`。本地构建时，先构建
 [GNU 载体运行时](../../../core/docs/zh/BORROWED_CARRIER.md)，将输出目录通过
-`GW_BORROWED_PROVIDER` 传给 `scripts/build-runtime.sh --module jvm-jni`。用独立的
-`GW_RUNTIME_OUT` 存放此包。部署同包的 `libguest_service.so` 和
+`GW_BORROWED_PROVIDER` 传给 `scripts/build-runtime.sh --module android-jni`。参见
+[构建说明](../../../docs/zh/BUILD.md)。部署同包的 `libguest_service.so` 和
 `libguest_dispatch.so`，将 GNU 别名目录与 dispatcher 的安装目录都加入 `library_path`。
 
 ARM64 的 provider 使用 `--carrier-compat --sdk-runtime` 构建。SDK 编译 glibc 和 GNU
 编译器运行库时保留 x18，打包时检查制品指令。构建 GCC 需要宿主 GMP、MPFR 和 MPC
 开发包。打包检查覆盖随包的库。
 
-在独立的生命周期线程启动内嵌 HotSpot，配置审核过的 JVM adapter profile。调用
-`gw_host_runtime_start` 时使用该 VM 的 `JNIEnv`、借用载体后端和已安装映像清单，
-并设定 `guest_notification` 为零、`signals` 为空指针。部署通过借用载体 GNU TLS
-ABI 审查的模组及依赖。默认配置下，ARM64 代码须保留 x18。Guest 信号投递和
-原生恢复有各自的接入契约。
+ART 和 HotSpot 安装最终信号处置后，将 HotSpot 的 `JNIEnv*`、已打开的
+`libglibc_bridge.so` 句柄和运行时配置传给 `BambooJDK_StartGuestV1(env, bridge_dso, &runtime)`。
+配置已安装映像清单，`signals` 设为空指针。`bridge.flags` 必须同时包含
+`GW_HOST_VM_ENV | GW_HOST_VM_HANDLES`。选择 `GW_EXECUTION_BORROWED_CARRIER`
+后端并设定 `GW_HOST_BORROWED_X18`。HotSpot 通过 `gw_jni_set_carrier_router_v1`
+一次注册普通槽、数组和关联线程路由。注册不全返回 `EINVAL`，重复注册时更换路由
+返回 `EBUSY`。只部署经过借用载体 GNU TLS ABI 审查的模组及依赖。
 
 真实 GNU owner 负责打开、解析和关闭 ELF 映像。VM 调用线程保留 bionic 线程指针，
 执行 JNI 初始化、方法和回调。各载体有独立的 Guest 栈和逻辑 TLS。注册表分块扩容，
 并复用已退役的槽。普通 JNI 调用可以在不同载体上并行执行，当前载体重入时使用嵌套调用帧。
 符号查询由 GNU owner 执行，调用线程无需借用载体。
 
-启用[共享环境和虚拟机句柄](README.md#bamboojdk-的可选-jni-路由)后，
+使用[共享环境和虚拟机句柄](README.md#bamboojdk-的-jni-路由)后，
 HotSpot 在整个调用期间保持原始 JNI 句柄有效。ARM64 绑定时分别统计整数和浮点参数。
 超出对应寄存器容量时，完整入口按原顺序将栈参数槽复制到对齐的 Guest 栈，
 引用槽中保留原始句柄。每次重入使用挂起的 Guest 帧下方的空间。
 桥在参数区下方为原生入口预留 16 KiB，空间不足时在调用目标前抛出
 `StackOverflowError`。
-
-令牌模式把入口局部引用放在调用帧里。同一载体重入时仍能解析外层帧中有效的令牌。
-删除局部引用或退出原生入口后，对应令牌失效。此模式下需要栈参数的签名，
-以及没有可用 ARM64 跳板的绑定，继续使用 libffi。
 
 ELF 构造函数、析构函数和符号解析器在 GNU owner 上执行。它们必须独立于 JNI 及正在等待
 Guest 符号查询的线程完成。需要调用 VM 时，在载体上的 `JNI_OnLoad` 和 `JNI_OnUnload` 中进行。
@@ -68,15 +68,15 @@ Guest 符号查询的线程完成。需要调用 VM 时，在载体上的 `JNI_O
 发生冲突时，JNI 入口可抛出 Java 状态异常，装载事务可返回 `GW_E_BUSY`。
 分配失败仍使用独立的容量错误。
 
-所有调用静止后，在各调用线程从 VM 分离前调用 `gw_host_runtime_release_thread`。
-ClassLoader 卸载时，后端先把映像标记为正在关闭，再由附着到 HotSpot 的守护线程在
-JVM 装载锁之外执行 `JNI_OnUnload` 和清理。重新装载同一映像可在关闭完成后重试。
-等所有排队的卸载完成后，在生命周期线程关闭 SDK。清理期间调用
-`gw_host_runtime_release_thread` 若返回 `EBUSY`，可在装载事务完成后重试。
+HotSpot 在线程分离前请求桥接库回收空闲上下文。若分离失败，保持线程附着并处理未完成的工作。
+ClassLoader 卸载时先将映像标记为正在关闭，随后由附着到 HotSpot 的守护线程在 JVM 装载锁
+之外执行 `JNI_OnUnload` 和清理。停止接收调用并等待卸载完成后，使用同一 VM 中已附着
+线程的 `JNIEnv*` 调用 `BambooJDK_StopGuestV1(env)`。若返回 `EBUSY`，保留映像，
+等待未完成的工作结束后重试。
 
 ### ARM64 Guest 使用 x18
 
-使用 `GW_EXECUTION_BORROWED_CARRIER` 时，可选择 `GW_HOST_RUNTIME_CONFIG_V3`，
+使用 `GW_EXECUTION_BORROWED_CARRIER` 时，须选择 `GW_HOST_RUNTIME_CONFIG_V3`，
 把 `borrowed_options` 设为 `GW_HOST_BORROWED_X18`。在 ART 和 HotSpot 安装好
 最终内核信号处置后启用。SDK 运行时读取这些处置，调用前先恢复挂起的 Host `x18`。
 JNI 回调继续走借用载体的域切换。Guest DSO 可以直接使用，无需机型信号 profile。
@@ -143,14 +143,14 @@ ABI 类型，因此模块卸载时仍可正常释放原生方法。
 
 打包时校验每个随包 Guest 库的架构与完整 `DT_SONAME`。`domain-runtime.json` 中的
 `glibc_aliases` 记录 ABI 库名及其打包文件。`libdl.so.2` 对应
-`libguest_dl.so`。解包使用时，将 `compat/glibc-libs` 加入 `library_path`。移动制品时保留
+`libguest_dl.so`。解包使用时，将 `borrowed/glibc-libs` 加入 `library_path`。移动制品时保留
 目录中的相对符号链接。
 
 `libgcc_s.so.1` 对应随包的 `libguest_unwind.so`。官方 SDK 归档也包含
 `libguest_stdcpp.so` 及其 `libstdc++.so.6` 别名。本地构建可使用相同设置。
 
 ```sh
-GW_PACKAGE_LIBSTDCXX=1 scripts/build-runtime.sh --module jvm-jni
+GW_BORROWED_PROVIDER="$provider" GW_PACKAGE_LIBSTDCXX=1 scripts/build-runtime.sh --module android-jni
 ```
 
 两份编译器运行库都来自目标 ABI 选用的 GNU 工具链。打包时检查它们的
@@ -159,7 +159,7 @@ GW_PACKAGE_LIBSTDCXX=1 scripts/build-runtime.sh --module jvm-jni
 以便 GNU loader 在依赖解析时校验自己的 SONAME 别名。
 
 归档包含匹配的 glibc 运行库，包括解析器、向量数学库、NSS 和兼容库。可选的内存分配调试库已从归档移除。
-每种 ABI 的完整 SONAME 见 `glibc-libs.tsv`。`compat/gconv/` 包含匹配的字符转换模块
+每种 ABI 的完整 SONAME 见 `glibc-libs.tsv`。`borrowed/gconv/` 包含匹配的字符转换模块
 和配置。使用这些模块时，完整部署该目录，并在第一次调用 `iconv_open` 前设置 Guest
 的 `GCONV_PATH`。
 
@@ -173,10 +173,8 @@ GNU loader 通过搜索路径处理裸库名和 `DT_NEEDED`。按路径装载时
 例如 `<别名目录>/libdl.so.2`。内置别名采用完整 ABI 名称。应用按需提供其他依赖，GNU loader
 按宿主配置的目录及依赖的 RUNPATH 查找。
 
-Android ARM64 冒烟套件以已安装测试 APK 的应用 UID 启动 HotSpot。主用例通过
-`System.load` 装载 `DT_NEEDED` 中只有 `libdl.so.2` 的 DSO，检查冷装载会映射
-APK 内的 `libguest_dl.so`。对照 DSO 只依赖 bionic 的 `libdl.so`，Guest 装载增量为零。
-两个 DSO 都使用无版本约束的依赖。[冒烟测试入口](../../../jvm-jni/tests/smoke/run.sh)
+历史冒烟夹具曾对比 `System.load` 装载只依赖 `libdl.so.2` 的 DSO 和只依赖 bionic
+`libdl.so` 的对照库。当前真机验证使用[借用载体套件](../../../jvm-jni/tests/borrowed/README.md)。
 
 随包发布的 GNU loader 为带有 RUNPATH 或适用 RPATH 的 Guest DSO 解析 `DT_NEEDED` 时，
 会在按库名复用已装载的依赖前，按原有优先级检查配置的搜索路径。如果搜索结果是另一份文件，

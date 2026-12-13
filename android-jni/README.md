@@ -6,7 +6,7 @@ A bridge using public JNI APIs: real Host VM reference ownership, exceptions, JN
 
 `src/host/`, `src/guest/`, `src/common/` and `src/java/` contain Host, GNU service, shared internal protocols and Java helpers; `include/` contains public interfaces.
 
-Host and Guest link their own bionic/GNU libc and libffi. The runtime API runs synchronous JNI calls on the calling carrier with an independent Guest stack and TCB. Guest-created pthreads can attach to the VM. Guest JavaVM/JNIEnv are bridge interfaces. The VM-neutral Java helpers provide bridge types, image policy and glibc library staging. See [runtime integration](docs/en/RUNTIME.md) for startup, artifact handshake and signals.
+Host and Guest link their own bionic/GNU libc and libffi. The runtime API runs synchronous JNI calls on the calling carrier with an independent Guest stack and TCB. Guest-created pthreads can attach to the VM. BambooJDK supplies its own `JNIEnv*`. The standalone runtime provides a JNI proxy. The VM-neutral Java helpers provide bridge types, image policy and glibc library staging. See [runtime integration](docs/en/RUNTIME.md) for startup, artifact handshake and signals.
 
 ## Standalone build
 
@@ -26,33 +26,17 @@ Android also needs NDK toolchain options. The JDK builds Java 8 helper JARs only
 
 `build-guest.sh` separately builds the GNU side from explicit environment paths for the GNU compiler/libffi, installed core/loader headers and JNI headers. Core owns libffi builds and `core/build/ffi-{android,linux}/<ABI>/`; this project consumes explicit paths. Workspace composition supplies those inputs.
 
-## Optional VM adapter
+## BambooJDK JNI routing
 
-`include/jni_vm_adapter.h` defines install/restore hooks registered before bridge initialization. They are invoked only for `GW_HOST_VM_ADAPTER`; requesting it without registration fails. The old JRE17 naming alias was removed. Private implementation and pinned profiles belong to jvm-jni.
+The ARM64 release uses `borrowed/`. For [local builds](../docs/en/BUILD.md),
+set `GW_BORROWED_PROVIDER` and build `--module android-jni`. A standalone
+build has a separate startup contract and cannot serve borrowed calls.
 
-With `GW_HOST_BRIDGE_CONFIG_V2`, the bridge forwards `jre_library_path`
-to the optional adapter. The bridge does not infer a private JRE layout.
-
-On ARM64 the VM queries the optional stub tables in `include/jni_vm_adapter.h`
-in this order.
-
-| Export | Carrier state |
-| --- | --- |
-| `gw_jni_get_guest_stubs_v5` | HotSpot publishes and restores the Guest stack and domain. |
-| `gw_jni_get_guest_stubs_v3` | The SDK publishes and restores the pair. |
-| `gw_jni_get_guest_stubs_v2` | The VM caches the native TLS address on the carrier. |
-| `gw_jni_get_guest_stubs_v1` | The wrapper calls the SDK without a TLS cache. |
-
-Try the next export only if the symbol is absent. If a getter returns null,
-use ordinary JNI wrappers. Keep the bridge mapped while generated code can
-call it. The VM owns the frame. The bridge checks module lifetime and routes
-callbacks. Private Guest environments and reference tokens remain the default.
-
-### Optional BambooJDK JNI routing
-
-On ARM64, the SDK selects the table size from HotSpot's `GetVersion`.
-The four supported BambooJDK builds expose different JNI revisions.
-Counts include the four reserved slots.
+Call `BambooJDK_StartGuestV1` with the matching bridge and GNU service.
+Set `gw_host_bridge_config.flags` to `GW_HOST_VM_ENV | GW_HOST_VM_HANDLES`
+and `gw_host_runtime_config.borrowed_options` to `GW_HOST_BORROWED_X18`.
+HotSpot supplies the JavaThread's `JNIEnv*` and native handles. Its
+`GetVersion` determines the table size, including four reserved slots.
 
 | BambooJDK | JNI | Slots | Last entry |
 | --- | --- | --- | --- |
@@ -61,50 +45,17 @@ Counts include the four reserved slots.
 | 21 | 21 | 235 | `IsVirtualThread` |
 | 25 | 24 | 236 | `GetStringUTFLengthAsLong` |
 
-Shared environments reject unknown table layouts at startup. A private
-Guest environment continues to advertise at most JNI 10.
+HotSpot registers ordinary JNI slots, array slots and GNU peer routing in
+one `gw_jni_set_carrier_router_v1` call. Missing routes and unknown table
+layouts fail startup. Local references stay bound to the calling thread and
+local frame. Use global references across threads. Keep the bridge mapped
+while generated code can call it.
 
-Use matched Host and Guest libraries on Android ARM64 with a VM advertising
-`guest_env_router=1`. Set `gw_host_bridge_config.flags` before startup.
-All modules in one runtime must use the same reference representation.
-
-- **Shared environment.** Set `GW_HOST_VM_ENV` to expose the borrowed
-  JavaThread's own `JNIEnv*` to Guest code. HotSpot routes calls by stack.
-  The SDK still translates reference tokens.
-- **Shared environment and VM handles.** Set `GW_HOST_VM_ENV | GW_HOST_VM_HANDLES`
-  to pass JNI handles, method IDs and field IDs through unchanged. Local
-  references obey JNI thread and frame rules. Use global references across
-  threads. Token checks cannot catch expired handles in this mode.
-
-With VM handles, HotSpot can offer the optional `gw_jni_set_slot_router_v1`
-extension at startup. On a borrowed ARM64 thread HotSpot checks the
-environment, owning thread and stack before calling an SDK entry directly.
-The SDK selects eligible signatures and reads the live VM function table.
-Local frames, array copies and critical access retain their normal handling.
-Before GNU TLS teardown the carrier clears its active context. Empty slots,
-older VMs and builds that count JNI hits keep their usual dispatch path.
-
-With VM handles, `gw_jni_set_array_router_v1` lets a VM with its own
-copy cache service all 16 primitive array Elements slots. The VM sees the
-original get and release calls through the live JNI table. The SDK then
-disables its own pools for the whole runtime, including attached helpers.
-Without the offer, the SDK keeps its existing array policy. See
-[array-copy caching](docs/en/ARRAY_COPY_CACHE.md) for the selection and diagnostics.
-
-Independent GNU threads attach through the JavaVM facade. With routing
-enabled and `guest_peer_router=1`, the attached helper registers the GNU
-thread's stack and thread pointer with HotSpot. The GNU thread receives
-the helper's real `JNIEnv*`. Calls still run through the helper. It removes
-the route before releasing its local frame and detaching. In handle mode
-an attach can supply a global reference to a Java thread group. Older VMs
-keep the private environment. Borrowed threads retain internal callback
-state. Requesting handles alone or routing without VM support fails startup.
-
-The manifest flag `guest_inline_v5=1` advertises VM management of the
-Guest stack and domain for compiled and interpreted inline entries.
-Stub selection is independent of the reference mode. With
-`guest_process_init=1`, the VM initializes ProcessImpl before the bridge
-records the process signal dispositions.
+HotSpot restores the Guest stack and domain after nested entries. The SDK
+checks module lifetimes and routes callbacks. Independent GNU threads attach
+through the JavaVM facade. Their attached helpers register a peer stack and
+thread pointer and remove the route before detaching. See
+[array-copy ownership](docs/en/ARRAY_COPY_CACHE.md) and [runtime setup](docs/en/RUNTIME.md).
 
 ## Tests and boundaries
 

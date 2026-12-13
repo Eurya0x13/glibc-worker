@@ -9,7 +9,7 @@
 | [core](../../core/docs/zh/README.md) | 固定 GNU loader 的 bootstrap、架构入口、事件通知与 RPC 诊断原语 | Linux/Android 系统接口，无 JNI/Java |
 | [bionic-dlopen](../../bionic-dlopen/docs/zh/README.md) | C 装载契约、ELF 路由、句柄所有权、装卸载同步 | core，无 JNI/Java |
 | [android-jni](../../android-jni/docs/zh/README.md) | 公开 JNI 的 Host/Guest 桥、引用/异常/回调、GNU service | core、bionic-dlopen、两侧 libffi |
-| [jvm-jni](../../jvm-jni/docs/zh/README.md) | 可选的 HotSpot/JRE 私有装载适配与真实 JRE 集成测试 | android-jni |
+| [jvm-jni](../../jvm-jni/docs/zh/README.md) | Linux 适配器测试和 Android 虚拟机集成夹具 | android-jni |
 
 每个项目的实现源码统一放在 `src/`；公开接口放在 `include/`，测试留在 `tests/`。每个项目都有自己的 `CMakeLists.txt`、`build.sh`、`docs/` 和 `build/`。它们可以分别构建和安装；通过安装的 CMake 包和头文件声明依赖。没有公共 `build/` 或公共测试目录。
 
@@ -21,12 +21,13 @@
 GW_ABI=arm64-v8a scripts/build-runtime.sh --module core
 GW_ABI=arm64-v8a scripts/build-runtime.sh --module bionic-dlopen
 GW_ABI=arm64-v8a scripts/build-runtime.sh --module android-jni
-GW_ABI=arm64-v8a scripts/build-runtime.sh --module jvm-jni
 ```
 
 上层选择会按顺序构建所需依赖。也可直接使用各项目的 `build.sh`，参见各自 README 与 [组合构建](BUILD.md)。
 
-两种 JNI 组合都提供 `libglibc_bridge.so` 和辅助 JAR。BambooJDK 21 ARM64 清单包含 `guest_runtime=1` 时可选 `android-jni`。需要私有装载适配器的宿主使用 `jvm-jni`。每个进程只加载一种组合，避免重复创建桥接实例。
+Android SDK 仅支持 ARM64。BambooJDK 接入时，设置 `GW_BORROWED_PROVIDER` 构建
+`android-jni`，通过 `BambooJDK_StartGuestV1` 启动。JNI 句柄和 ClassLoader 生命周期由虚拟机管理。
+未设置该变量时，上述命令构建独立的同线程运行时。详见[构建说明](BUILD.md)。
 
 当前真实验证仍主要覆盖 Android HotSpot。公开 JNI 层已与 JRE 私有接口分离，这不等于 ART 的完整 JNI 桥已验证。Pojav 与真实模组接入在外部验证工程，本工作区不包含启动器源码。
 

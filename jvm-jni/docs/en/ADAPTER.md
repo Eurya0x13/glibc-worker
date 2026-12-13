@@ -2,6 +2,10 @@
 
 [English](../en/ADAPTER.md) | [简体中文](../zh/ADAPTER.md)
 
+The private adapter is built only for Linux host tests. Android results here
+refer to the historical fixture. For current BambooJDK integration, see
+[ARM64 loading](SYSTEM_LOAD.md).
+
 This optional layer redirects HotSpot's private load/find/unload boundaries to android-jni's versioned API. It is not core or the public JNI bridge.
 
 ## Artifacts and build inputs
@@ -57,7 +61,7 @@ The GNU branch delegates JNI_OnLoad/OnUnload completely to the backend. The orig
 
 throwExceptionIfFail governs loading-failure policy only; OnLoad rejection, version errors and existing exceptions remain failures. Builtins and legacy non-JNI loads use original functions.
 
-## BambooJDK 21 and method descriptors
+## Historical BambooJDK 21 adapter and method descriptors
 
 After verifying both resident images and the target VM, the adapter looks
 for `BambooJDK_ExchangeGuestLoaderV1` in that libjava. The patched family 6
@@ -91,25 +95,3 @@ through the ClassLoader. Unload and rollback remove the association.
 Reflection can leave a shared short JNI name ambiguous.
 
 OpenJDK8–25 has multiple interface families and maintenance backports; never apply a pinned old hook to arbitrary JREs. No universal JRE source patch or ART private adapter is claimed.
-
-## Launcher-owned JVM integration
-
-The launcher selects, deploys and starts its JVM. When using the private
-`System.load` adapter, the launcher maintains the family mapping and reviewed
-libjava/libjvm digests for its supported artifacts. The
-[Host signal bootstrap](../../../core/docs/en/SIGNAL_BOOTSTRAP.md) runs in
-the native executable before JVM loading. It uses platform symbol interposition
-and is shared by JVM and non-JVM hosts.
-
-For ARM64 borrowed carriers using `GW_HOST_BORROWED_X18` after ART startup,
-call `JvmAdapter.prepareSignalRegistrations()` inside HotSpot before starting
-the SDK. Pass a readable regular file the launcher already has. The helper
-initializes networking and performs a `FileChannel` operation without opening
-a connection. This lets the SDK capture HotSpot's I/O interrupt action after
-OpenJDK's lazy initialization. See [OpenJDK's NativeThread implementation](https://github.com/openjdk/jdk17u/blob/master/src/java.base/unix/native/libnio/ch/NativeThread.c).
-
-## Runtime composition
-
-Use four installed packages modularly or scripts/package-runtime.sh's single libglibc_bridge.so/merged helpers. Choose one per process to avoid duplicate singletons. Compatibility packaging includes public bridge/adapter, not test Activity, JNI fixtures or JRE startup path-cache patches.
-
-Android test hosts select Pojav JLI startup or pinned JRE17 path-cache repair by artifact. Directory deployment, linker64 subprocess probes and pointer-tagging compatibility libraries belong only to the test app, not SDK. Existing JVM embedders attach the adapter without creating a second VM. See the [test manual](../../tests/README.md).

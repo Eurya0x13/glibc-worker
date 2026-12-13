@@ -2,6 +2,9 @@
 
 [English](../en/SDK_TESTS.md) | [简体中文](../zh/SDK_TESTS.md)
 
+This document covers the standalone runtime. For the ARM64 BambooJDK
+integration, see [borrowed carriers](RUNTIME.md#borrowed-carriers-in-an-existing-art-process).
+
 This fixture consumes the separately installed core, bionic-dlopen and
 android-jni packages. It embeds an explicitly selected HotSpot artifact, loads a
 glibc JNI module and verifies calls, references, close and shutdown. It does not

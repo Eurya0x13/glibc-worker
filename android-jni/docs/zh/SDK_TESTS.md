@@ -2,6 +2,8 @@
 
 [English](../en/SDK_TESTS.md) | [简体中文](../zh/SDK_TESTS.md)
 
+本文描述独立运行时。ARM64 BambooJDK 接入请参见[借用载体](RUNTIME.md#在已有-art-的进程中借用载体)。
+
 四条 `guest-signal-unwind` 观测还要求真实 GNU 线程在硬件故障处理器内取消或退出，
 覆盖普通栈、替代信号栈；被中断函数与处理器都必须完成编译器清理，随后 JNI 调用
 和退役也须正常。源码使用 DWARF 清理属性，并为故障读指令启用异常支持，避免

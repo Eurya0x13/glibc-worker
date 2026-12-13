@@ -15,7 +15,7 @@ zig build host-store --prefix build/host-store-arm64 \
   -Dtarget=aarch64-linux-android.29 -Dcpu=baseline
 
 # 工作区根目录内
-GW_ABI=arm64-v8a scripts/build-runtime.sh --module jvm-jni
+GW_ABI=arm64-v8a scripts/build-runtime.sh --module android-jni
 ```
 
 Python 负责测试编排、报告和依赖准备；四个项目尚未整体迁移到 Zig 构建图。缓存与安装前缀均归各项目的 `build/`。
@@ -71,10 +71,6 @@ RegisterNatives 在交给 VM 前失败会撤回本批新建 binding 与未发布
 # Linux：Zig 0.16.0、Clang、pkg-config/libffi、桌面 JDK
 python3 android-jni/tests/bindings.py
 python3 android-jni/tests/resources.py
-
-# Android：默认构建即使用 Zig
-jvm-jni/tests/coverage/run.sh --abi arm64-v8a --build-only
-jvm-jni/tests/coverage/run.sh --device SERIAL --reuse-apk --output OUTPUT
 ```
 
 桌面测试允许显式指定安装的 core/dlopen 头文件及 JDK。C/JNI 测试使用 ASan/UBSan，Zig 对象使用 ReleaseSafe，不宣称 Zig 对象经过 ASan 全量插桩。

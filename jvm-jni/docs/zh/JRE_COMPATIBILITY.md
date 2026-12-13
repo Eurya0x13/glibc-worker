@@ -2,6 +2,9 @@
 
 [English](../en/JRE_COMPATIBILITY.md) | [简体中文](../zh/JRE_COMPATIBILITY.md)
 
+私有适配器仅构建 Linux 开发机测试。本文中的 Android 数据来自历史测试夹具。
+当前 BambooJDK 接入见 [ARM64 装载说明](SYSTEM_LOAD.md)。
+
 ## 当前支持边界
 
 Android ARM64 真机已验证清单中固定的 JRE8、17、21、25 制品。17/21/25 通过 CheckJNI 严格模式的 smoke 与 coverage；8 通过严格 smoke 和正常 JIT 模式的完整 coverage，但其 VM 的 CheckJNI 数组提交路径存在独立可复现的崩溃，不能标为严格 coverage 通过。生产适配器已实现六个装载接口族；真实桌面 JRE8、11、17、21、25 通过装载契约测试，传输使用主机自身的 libc。其他 Android 制品、其他厂商实现和 OpenJ9 需要另外确认。

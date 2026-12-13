@@ -12,7 +12,7 @@
 | `host/loader_backend.c` | JNI 版本/描述符检查，转换 C transport 与 JNI 结果 |
 | `host/loader_transport.c`、`host/command.c` | 装卸载事务相位、异常保留和 RPC 命令提交 |
 | `include/host_bridge.h` | Host 配置与公共桥接生命周期 |
-| `include/jni_vm_adapter.h` | 可选 VM 扩展的注册、安装与恢复 |
+| `include/jni_vm_adapter.h` | 虚拟机载体路由和入口桩 |
 | `host/image_policy.c`、`GuestImages` | 按原始内容匹配已安装映像或显式使用直接路径 |
 | `guest/` | GNU JNI 代理、Guest 装卸载和 RPC 服务 |
 
@@ -45,8 +45,10 @@ AUTO 分类损坏或不支持的 ELF 返回 IMAGE，分类器资源上限返回 
 
 ## 启动和停止顺序
 
+BambooJDK 使用[虚拟机管理的启动流程](RUNTIME.md#在已有-art-的进程中借用载体)。独立同线程运行时按以下步骤启动。
+
 1. 在目标 VM 启动前初始化 Host 信号路由。
-2. 使 VM 可访问 Java 辅助类并注册所需 VM 适配器。
+2. 使 VM 可访问 Java 辅助类。
 3. 在生命周期线程上向 `gw_host_runtime_start` 传入目标 VM 的环境、映像策略、信号契约以及匹配的 GNU runtime。
 4. 启动成功后准入模块。关闭模块并等待调用退出，再由生命周期线程调用 `gw_host_runtime_shutdown`。
 
@@ -133,7 +135,7 @@ Guest 装载查找中，符号或描述符超限返回 `GW_E_CAPACITY`，描述�
 
 ## 配置和兼容边界
 
-v2 配置保留历史 `jre_library_path` 字段，仅交给可选适配器。启用适配器只使用 `GW_HOST_VM_ADAPTER`，旧名称不再提供；请求适配器却未注册会在初始化早期失败。`GW_HOST_DIRECT_IMAGES` 允许直接映像；默认内容匹配要求宿主提前部署相同原始二进制。路径可执行性仍受 Android 策略限制。
+BambooJDK 使用已安装映像清单和匹配的原始文件，启动时拒绝 `GW_HOST_VM_ADAPTER` 和 `GW_HOST_DIRECT_IMAGES`。可执行性仍受 Android 策略限制。
 
 大数组策略见 [副本缓存](ARRAY_COPY_CACHE.md)。Host/Guest 只能共享约定的 POD、地址与长度，allocator、FILE、pthread、异常对象及 JNI 引用的所有权不能跨 libc 自由互换。
 

@@ -2,6 +2,10 @@
 
 [English](../en/JRE_COMPATIBILITY.md) | [简体中文](../zh/JRE_COMPATIBILITY.md)
 
+The private adapter is built only for Linux host tests. Android results here
+refer to the historical fixture. For current BambooJDK integration, see
+[ARM64 loading](SYSTEM_LOAD.md).
+
 ## Recorded support boundary
 
 Pinned Android ARM64 JRE8/17/21/25 artifacts were tested on a real device. JRE17/21/25 passed strict CheckJNI smoke/coverage. JRE8 passed strict smoke and full ordinary-JIT coverage, but its independently reproduced CheckJNI array-commit crash prevents claiming strict coverage. Production implements six loading families; real desktop JRE8/11/17/21/25 passed adapter contracts using host libc transport. Other Android artifacts/vendors and OpenJ9 need separate validation.

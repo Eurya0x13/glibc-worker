@@ -1,5 +1,8 @@
 # BambooLauncher game-process validation
 
+This historical fixture used a pinned Android JRE and a private adapter.
+For current BambooJDK validation, use the [borrowed-carrier suite](../borrowed/README.md).
+
 This fixture uses an isolated BambooLauncher APK to run Minecraft 1.20.1,
 Fabric Loader 0.20.1 and the unmodified Snappy 1.1.10.12 JAR. The game's
 render thread lends its carrier to GNU JNI inside the ART `:game` process.

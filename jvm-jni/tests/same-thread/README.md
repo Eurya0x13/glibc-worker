@@ -89,8 +89,10 @@ APK 包名为 `dev.glibc.worker.domains.bootstrap`。运行器用 `run-as`
 
 Android 原生夹具在旧 HotSpot 启动前用 `jre_exec_compat.c` 关闭堆指针标记。
 
-## Production System.load integration
+## System.load 集成
 
-真实装载钩子、ClassLoader 自动卸载和应用 UID 下的启动期路由见 [System.load 接入](../../docs/zh/SYSTEM_LOAD.md)。此夹具支持固定的 Android JRE17 和 JRE21 制品。
+Linux 适配器对照在原生 ARM64 Linux 上使用 `--linux --system-load`。
+BambooJDK 由虚拟机管理 ClassLoader 装卸载，真机入口见
+[借用载体测试](../borrowed/README.md)和 [System.load 接入](../../docs/zh/SYSTEM_LOAD.md)。
 
-同一 APK 中同线程后端与普通 bionic JNI 对比见 [性能测试](../../docs/zh/PERFORMANCE.md)。
+同一 APK 中同线程后端与普通 bionic JNI 的历史对比见[性能测试](../../docs/zh/PERFORMANCE.md)。

@@ -7,8 +7,8 @@ Only one pool implementation is active for a runtime.
 
 ## VM-owned copies
 
-On borrowed ARM64 threads using VM handles, a VM can offer
-`gw_jni_set_array_router_v1` alongside `gw_jni_set_slot_router_v1`.
+BambooJDK registers the array route alongside the ordinary slot and peer
+routes through `gw_jni_set_carrier_router_v1`.
 The SDK accepts this route when the selected JNI provider is `libjvm.so`,
 slot routing is active and the cache is enabled. The 16 Elements entries
 then use the live VM table, including JVMTI replacements and CheckJNI.

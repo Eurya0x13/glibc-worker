@@ -2,15 +2,15 @@
 
 [English](../en/README.md) | [简体中文](../zh/README.md)
 
-可选的 HotSpot/JRE 接入项目。按经过审阅的装载接口族接入 JRE8–25，维护私有装载钩子、方法签名解析和 libjava 制品校验；通过 android-jni 注册表接入，不被下层反向引用。
+Android ARM64 集成夹具验证 BambooJDK 内置装载器和 JNI 生命周期。
+请先构建 [android-jni](../../../docs/zh/BUILD.md)，然后运行
+[借用载体测试](../../tests/borrowed/README.md)。发布归档包含三个安装后的 SDK 包和
+`borrowed/` 运行时。
 
-`src/native/` 和 `src/java/` 保存适配实现与辅助类；`include/` 保存公开 JVM 适配头文件。
+## Linux 适配器测试
 
-JRE8、11、17、21、25 已通过真实桌面 VM 的适配器契约测试；Android ARM64 固定 JRE17/21/25 通过严格 smoke/coverage；固定 JRE8 通过严格 smoke 与正常 JIT coverage，其 VM 的 CheckJNI 数组提交缺陷已独立复现。装载适配不等于所有 JNI 新槽位或所有 Android JRE 制品均已验证，具体边界见 [兼容性契约](JRE_COMPATIBILITY.md)。JDK28 不在运行支持范围。
-
-## 独立构建
-
-构建原生适配器需要 Zig 0.16.0。安装后的库通过 C ABI 接入。
+`src/` 下的桌面适配器用于在开发机上测试历史装载契约。详见[适配器实现](ADAPTER.md)。
+以下构建需要 Zig 0.16.0 及已安装的依赖。
 
 ```sh
 ./build.sh -DCMAKE_PREFIX_PATH="/path/to/android-jni/install;/path/to/loader/install;/path/to/core/install" \
@@ -20,31 +20,10 @@ JRE8、11、17、21、25 已通过真实桌面 VM 的适配器契约测试；And
 cmake --install build
 ```
 
-输出 `build/libgw_jvm_jni.so/.a`、`jvm-jni-helpers.jar` 和包 `GlibcWorkerJvmJni`。JAR 仅编译本项目的 `JvmAdapter`，通过已安装的 android-jni helper JAR 引用公共类。未指定构建 profile 时生成 unconfigured 配置，启用前必须通过 `gw_jvm_jni_set_profile` 提供审阅后的 profile；不会自动按 JRE 主版本放行。旧 JRE17 头文件、C/Java 转发入口、构建宏及枚举别名已删除；升级 SDK 使用新的安装前缀。
-
-加载本项目 DSO 只注册可选适配器，不立即修改 VM。宿主在初始化时明确请求 `GW_HOST_VM_ADAPTER` 后才安装，停止时恢复。必须使用已运行的同一 VM 的 JNIEnv。
-
-profile API、六个接口族、构建配置及停止条件见 [适配器接入](ADAPTER.md)。
-
-## 集成测试
-
-本项目 `tests/` 拥有 Android/JRE 测试应用、JRE 制品配置、JRE 宿主和集成 runner；显式引用 android-jni 的 JNI 夹具以及 core 的 POD 夹具。
-
-从工作区根目录运行：
-
-```sh
-jvm-jni/tests/smoke/run.sh --abi arm64-v8a --build-only
-jvm-jni/tests/smoke/run.sh --device SERIAL
-jvm-jni/tests/coverage/run.sh --device SERIAL
-```
-
-输出全部在本项目 `build/`。冒烟与覆盖是同一上层集成的两组测试，不再放在公共 tests 目录；底层事件和 C loader 测试分别归 core 与 bionic-dlopen。
-
-主机多 JRE 测试不需要 Android 设备，入口为 `tests/scripts/test-adapters.py`。它在真实 VM 中替换生产装载钩子，验证生命周期、ClassLoader 回收和失败回滚，传输使用主机自身的 libc。固定制品及可复现命令见 [测试手册](../../tests/README.md)。
-
-工作区组合构建额外在本项目 `build/<ABI>/compat/` 生成旧宿主所需 `libglibc_bridge.so`、GNU service、辅助 JAR 和旧平面头布局。该单 DSO 与模块化 DSOs 二选一，不可在同一进程混装。
-
-既有真实 JNI JAR 兼容性、延迟与统计记录归本项目 [docs](.)。Pojav 接入代码仍在外部验证工程。长期 GC、完整运行时销毁/重建、任意 C++/信号共存等边界仍需独立验证。
+`tests/scripts/test-adapters.py` 使用桌面 HotSpot 检查 ClassLoader 生命周期与回滚。
+[JRE 兼容性记录](JRE_COMPATIBILITY.md)保留了旧适配器在桌面和固定 Android 制品上的
+历史结果，包括 JRE 8 的 CheckJNI 数组提交失败。这些数据无法证明当前 BambooJDK
+借用载体的正确性或延迟。
 
 ## 同线程信号接入
 

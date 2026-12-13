@@ -9,7 +9,7 @@ Run an independent GNU libc domain inside an Android bionic process. This worksp
 | [core](core/docs/en/README.md) | Bootstrap a pinned GNU loader, architecture entrypoints, events and RPC diagnostics | Linux/Android interfaces; no JNI/Java |
 | [bionic-dlopen](bionic-dlopen/docs/en/README.md) | C loading contract, ELF routing, handle ownership and load/unload synchronization | core; no JNI/Java |
 | [android-jni](android-jni/docs/en/README.md) | Public JNI Host/Guest bridge, references, exceptions, callbacks and GNU service | core, bionic-dlopen, libffi for both domains |
-| [jvm-jni](jvm-jni/docs/en/README.md) | Optional private HotSpot/JRE loading adapters and real JRE integration tests | android-jni |
+| [jvm-jni](jvm-jni/docs/en/README.md) | Linux adapter tests and Android VM integration fixtures | android-jni |
 
 Each project keeps implementation in `src/`, public interfaces in `include/`, and tests in `tests/`. Each owns its CMake build, `build.sh`, documentation and `build/` outputs. Dependencies use installed CMake packages and headers. There is no shared build or test directory.
 
@@ -21,12 +21,14 @@ Root `scripts/` provides workspace composition, toolchain discovery, formatting 
 GW_ABI=arm64-v8a scripts/build-runtime.sh --module core
 GW_ABI=arm64-v8a scripts/build-runtime.sh --module bionic-dlopen
 GW_ABI=arm64-v8a scripts/build-runtime.sh --module android-jni
-GW_ABI=arm64-v8a scripts/build-runtime.sh --module jvm-jni
 ```
 
 Selecting an upper layer builds its dependencies in order. Individual `build.sh` entrypoints are also available; see the project guides and [workspace builds](docs/en/BUILD.md).
 
-Both JNI compositions provide a single `libglibc_bridge.so` and helper JAR. Select `android-jni` for BambooJDK 21 ARM64 with `guest_runtime=1`. Select `jvm-jni` for the private loading adapter. Load one composition per process to keep a single bridge instance.
+The Android SDK targets ARM64. For BambooJDK, build `android-jni` with
+`GW_BORROWED_PROVIDER` and start it through `BambooJDK_StartGuestV1`. The VM
+owns JNI handles and ClassLoader events. Without the provider the same command
+builds the standalone same-thread runtime. See [build instructions](docs/en/BUILD.md).
 
 Real validation primarily covers Android HotSpot. Separating public JNI from private JRE interfaces does not prove full ART compatibility. Pojav and real-mod integration live in external validation projects; this workspace contains no launcher source.
 

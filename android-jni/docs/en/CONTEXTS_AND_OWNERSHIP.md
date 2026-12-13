@@ -39,19 +39,11 @@ Guest thread until detach. Private thread records, pthread and allocator
 state remain domain-owned. Per-context reference indexes use Zig dynamic
 vectors. Growing indexes never moves published reference slots.
 
-When VM handles are active, borrowed Java threads use the VM's JNI handles
-and local frames. In token mode, an admitted borrowed carrier owns the
-local tokens for its native entry.
-The Zig ledger stores incoming references and callback results inline
-and grows overflow storage on the same carrier. An inner VM local frame
-can retire its tokens while preserving the outer entry's references.
-Retired tokens cannot match a later entry or a different carrier.
-
-Reverse JNI resolves carrier-local arguments before using the shared
-reference table. It acquires the shared reference lock only if an argument
-uses that table. Global references, weak references, and interned IDs still
-use shared storage. Entries with no private frame and failed private
-reservations use the shared fallback.
+BambooJDK borrowed carriers always use the VM's JNI handles and local frames.
+Each nested entry can release its locals without invalidating the outer
+entry's references. Keep local references on the owning thread. Global
+and weak global references follow the VM's JNI rules. The standalone
+same-thread runtime maintains its own reference table.
 
 Initial capacity is not a budget: bindings also need stacks, VM attachment and private state, subject to OS/VM limits. Reuse does not reset event epochs or discard frame directories. Shutdown/quarantine does not authorize revoking arbitrary work.
 

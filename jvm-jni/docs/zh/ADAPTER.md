@@ -2,6 +2,9 @@
 
 [English](../en/ADAPTER.md) | [简体中文](../zh/ADAPTER.md)
 
+私有适配器仅构建 Linux 开发机测试。本文中的 Android 数据来自历史测试夹具。
+当前 BambooJDK 接入见 [ARM64 装载说明](SYSTEM_LOAD.md)。
+
 本项目使 HotSpot 的私有加载、查找和卸载路径调用 android-jni 的版本化接口。它是可选接入层，不属于 core 或公开 JNI 桥。
 
 ## 制品与构建输入
@@ -60,7 +63,7 @@ GNU 分支整体委托给后端处理 JNI_OnLoad/OnUnload；原 VM 路径不得�
 
 带 throwExceptionIfFail 的接口只把该标志用于装载失败策略；JNI_OnLoad 拒绝、版本错误和已有 Java 异常仍保留失败语义。builtin 及旧接口中的非 JNI 装载继续调用原函数。
 
-## BambooJDK 21 与方法签名
+## 历史 BambooJDK 21 适配器与方法签名
 
 校验两个驻留映像和目标 VM 后，适配器在该 libjava 中查找
 `BambooJDK_ExchangeGuestLoaderV1`。带补丁的接口族 6 运行时通过一张只读表
@@ -88,22 +91,3 @@ C 调用约定。
 短 JNI 符号时反射可能无法消除歧义。
 
 OpenJDK 8–25 的装载接口可分为若干版本族，且维护分支存在参数回移植，见 [JRE 兼容性契约](JRE_COMPATIBILITY.md)。不能把固定旧制品的钩子直接套到其他 JRE。该项目没有宣称已实现通用 JRE 源码补丁或 ART 私有接口。
-
-## JVM 接入由启动器维护
-
-启动器选定、部署并启动自己的 JVM。使用私有 `System.load` 适配器时，启动器负责
-维护各制品的接口族映射及已审阅的 libjava/libjvm 散列。
-[Host 启动期信号路由](../../../core/docs/zh/SIGNAL_BOOTSTRAP.md)
-在加载 JVM 前由原生主程序完成，JVM 与其他宿主共用同一套平台符号拦截。
-
-在已启动 ART 的 ARM64 进程中启用借用载体的 `GW_HOST_BORROWED_X18` 时，启动 SDK 前
-先在 HotSpot 内调用 `JvmAdapter.prepareSignalRegistrations()`，传入启动器已有的可读普通
-文件。辅助函数会初始化网络类并执行一次 `FileChannel` 操作，无需建立连接。这样 SDK
-可以在 OpenJDK 完成惰性初始化之后捕获其 I/O 中断信号处置。见
-[OpenJDK NativeThread 实现](https://github.com/openjdk/jdk17u/blob/master/src/java.base/unix/native/libnio/ch/NativeThread.c)。
-
-## 运行时组合
-
-模块化使用四个独立安装包；旧宿主可选择 `scripts/package-runtime.sh` 组装的单 DSO `libglibc_bridge.so` 和合并 helper JAR。同一进程只能选择一种组合，避免两套单例状态。兼容制品包含公共桥和适配器，但不包含测试 Activity、JNI 夹具或测试 JRE 路径缓存补丁。
-
-Android/JRE 测试宿主按制品选择 Pojav JLI 启动夹具或已固定的 JRE17 路径缓存修补。目录部署、linker64 子进程探针和堆指针标记兼容库都只属于测试应用，不进入 SDK；已有 JVM 宿主只接入适配器，不重复创建 VM。启动细节与独立对照见 [测试手册](../../tests/README.md)。

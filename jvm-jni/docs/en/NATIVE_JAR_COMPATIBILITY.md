@@ -2,6 +2,10 @@
 
 [English](../en/NATIVE_JAR_COMPATIBILITY.md) | [简体中文](../zh/NATIVE_JAR_COMPATIBILITY.md)
 
+The private adapter is built only for Linux host tests. Android results here
+refer to the historical fixture. For current BambooJDK integration, see
+[ARM64 loading](SYSTEM_LOAD.md).
+
 ## Goals and pinned inputs
 
 Exercise JAR native-resource selection, System.load, GNU DT_NEEDED closure, real data and resource lifecycle. Use upstream unmodified JAR/ELF artifacts without requiring author recompilation. Pure Java mods do not count as GNU compatibility coverage.

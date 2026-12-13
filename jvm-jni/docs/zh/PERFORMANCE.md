@@ -2,21 +2,14 @@
 
 [English](../en/PERFORMANCE.md) | [简体中文](../zh/PERFORMANCE.md)
 
-在应用 UID 下的新原生进程中，对比普通 bionic JNI 和同线程 GNU JNI。
+当前 ARM64 BambooJDK 性能测试请使用[借用载体基准](../../tests/borrowed/README.md)。
 
-## 复现
+## 历史 Android 对照
 
-构建并安装 [System.load 应用夹具](SYSTEM_LOAD.md)。CheckJNI 与信号回归通过后，
-运行性能测试。
-
-```sh
-python3 jvm-jni/tests/same-thread/performance.py \
-  --serial "$ANDROID_SERIAL" \
-  --build jvm-jni/build/tests/system-load/arm64-v8a \
-  --pairs 10 --threads 1 8
-```
-
-运行器核对原生构建和 APK 摘要，交替运行两条路径，并记录每个样本前后的设备热状态。
+[历史运行器](https://github.com/Eurya0x13/glibc-worker/tree/3cbc9d8550da2e5b0e8746fb6d2e5544be166939/jvm-jni/tests)在应用 UID 下的新原生进程中对比普通 bionic JNI 和同线程 GNU JNI。
+它核对原生构建和 APK 摘要，交替运行两条路径，并记录每个样本前后的设备热状态。
+这组结果使用旧适配器和对应制品，不能用来估算当前 BambooJDK 延迟。
+下文的报告工具仍可复核已保存的采集结果。
 
 ## 工作负载与计时
 
@@ -54,15 +47,16 @@ python3 jvm-jni/tests/same-thread/report-performance.py "$CAPTURE" \
 
 ## 4 KiB zstd-jni 压缩往返
 
-System.load 的 shell 测试可以在同线程后端运行上游 zstd-jni 1.5.7-6 JAR 和其中的
-GNU 原生库。先为目标架构构建 System.load 测试程序，再在仓库根目录执行以下命令。
-在原生 ARM64 Linux 上使用 `--linux` 构建并省略 `--serial`。
+Linux 对照使用上游 zstd-jni JAR。在原生 ARM64 Linux 上准备经核对的 JDK 17、
+NDK 的 JNI 头文件、GNU libffi 及匹配的运行时。
 
 ```sh
+python3 android-jni/tests/same-thread/build.py --abi arm64-v8a \
+  --linux --jni-header android-jni/build/jni-include/jni.h \
+  --jdk "$JAVA_HOME" --runtime "$GW_TEST_DOMAIN_RUNTIME" --system-load --jvm-family 5
 python3 jvm-jni/tests/scripts/prepare-zstd.py --fetch-only
 python3 jvm-jni/tests/same-thread/system-load.py \
   --jdk "$JAVA_HOME" --build jvm-jni/build/tests/system-load/arm64-v8a \
-  --serial "$ANDROID_SERIAL" \
   --zstd-roundtrip jvm-jni/vendor/zstd-jni-1.5.7-6.jar
 ```
 

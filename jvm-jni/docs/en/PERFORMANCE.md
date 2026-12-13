@@ -2,23 +2,16 @@
 
 [English](../en/PERFORMANCE.md) | [简体中文](../zh/PERFORMANCE.md)
 
-This benchmark measures the JVM's direct bionic JNI path and the same-thread
-GNU JNI bridge in fresh native processes under the application's UID.
+Use the [borrowed-carrier benchmark](../../tests/borrowed/README.md)
+for current ARM64 BambooJDK measurements.
 
-## Reproduction
+## Historical Android comparison
 
-Build and install the [System.load application fixture](SYSTEM_LOAD.md).
-After the CheckJNI and signal regression passes, run the benchmark.
-
-```sh
-python3 jvm-jni/tests/same-thread/performance.py \
-  --serial "$ANDROID_SERIAL" \
-  --build jvm-jni/build/tests/system-load/arm64-v8a \
-  --pairs 10 --threads 1 8
-```
-
-The runner verifies the native build and APK digest, alternates the backends
-and records device thermal state before and after each sample.
+The [archived runner](https://github.com/Eurya0x13/glibc-worker/tree/3cbc9d8550da2e5b0e8746fb6d2e5544be166939/jvm-jni/tests) compared direct bionic JNI and same-thread
+GNU JNI in fresh processes under the application UID. It verified the native
+build and APK digest, alternated the backends and logged thermal state around
+each sample. Its private adapter and release binaries differ from the current
+BambooJDK runtime. Use the report tool below to recheck saved captures.
 
 ## Workloads and accounting
 
@@ -71,16 +64,16 @@ python3 jvm-jni/tests/same-thread/report-performance.py "$CAPTURE" \
 
 ## 4 KiB zstd-jni round trip
 
-The System.load shell fixture can measure the published zstd-jni 1.5.7-6 JAR
-with its original GNU library on the same-thread backend. Build the System.load
-fixture for the target, then run the following from the repository root. For
-native ARM64 Linux, build with `--linux` and omit `--serial`.
+The Linux control uses the original zstd-jni JAR. Run on native ARM64 Linux
+with a reviewed JDK 17, the NDK JNI header, GNU libffi and matched runtime.
 
 ```sh
+python3 android-jni/tests/same-thread/build.py --abi arm64-v8a \
+  --linux --jni-header android-jni/build/jni-include/jni.h \
+  --jdk "$JAVA_HOME" --runtime "$GW_TEST_DOMAIN_RUNTIME" --system-load --jvm-family 5
 python3 jvm-jni/tests/scripts/prepare-zstd.py --fetch-only
 python3 jvm-jni/tests/same-thread/system-load.py \
   --jdk "$JAVA_HOME" --build jvm-jni/build/tests/system-load/arm64-v8a \
-  --serial "$ANDROID_SERIAL" \
   --zstd-roundtrip jvm-jni/vendor/zstd-jni-1.5.7-6.jar
 ```
 

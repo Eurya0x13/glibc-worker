@@ -7,8 +7,7 @@ JNI Get/ReleasePrimitiveTypeArrayElements 返回的副本由虚拟机或 SDK 管
 
 ## 虚拟机管理副本
 
-ARM64 借用线程使用虚拟机句柄时，虚拟机可以同时提供
-`gw_jni_set_array_router_v1` 和 `gw_jni_set_slot_router_v1`。
+BambooJDK 通过 `gw_jni_set_carrier_router_v1` 一次注册数组、普通槽和关联线程路由。
 当选中的 JNI 提供方为 `libjvm.so`，槽路由生效且允许缓存时，SDK 将
 16 个 Elements 入口交给当前 VM 函数表，保留 JVMTI 替换和 CheckJNI 检查。
 HotSpot 在原始 JNI 入口内已经取得数组长度，因此可以省去额外的

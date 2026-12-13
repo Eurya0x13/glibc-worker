@@ -2,6 +2,9 @@
 
 [English](../en/NATIVE_JAR_COMPATIBILITY.md) | [简体中文](../zh/NATIVE_JAR_COMPATIBILITY.md)
 
+私有适配器仅构建 Linux 开发机测试。本文中的 Android 数据来自历史测试夹具。
+当前 BambooJDK 接入见 [ARM64 装载说明](SYSTEM_LOAD.md)。
+
 ## 目标和固定输入
 
 覆盖 JAR 原生资源选择、System.load 路径、GNU DT_NEEDED 依赖、实际数据处理与资源生命周期。直接使用上游未修改的 JAR/ELF，不要求作者重编译，也不把纯 Java 模组算作 GNU 兼容覆盖。

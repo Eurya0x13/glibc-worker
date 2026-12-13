@@ -2,6 +2,9 @@
 
 [English](../en/FAILURES.md) | [简体中文](../zh/FAILURES.md)
 
+This document covers the standalone runtime. For the ARM64 BambooJDK
+integration, see [borrowed carriers](RUNTIME.md#borrowed-carriers-in-an-existing-art-process).
+
 This contract covers valid attached threads using bridged JNI and Host entry into Guest natives. Failures preserve existing Java pending exceptions. If exception lookup/throw itself fails, retain the VM exception; no guarantee exists of allocating a specified exception during system-wide OOM.
 
 ## Error mapping

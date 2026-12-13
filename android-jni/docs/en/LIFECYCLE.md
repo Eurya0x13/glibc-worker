@@ -14,7 +14,7 @@ Singleton operation is the supported configuration, not proof multiple GNU loade
 
 | State | Meaning and allowed operations |
 | --- | --- |
-| NEW | Register optional adapter, then owner calls start |
+| NEW | Register the required routes, then the owner starts the bridge |
 | STARTING | One-time startup claimed; no parallel second startup |
 | STARTED | Host initialized; owner starts matching Guest, waits for RPC readiness, then calls ready |
 | READY | Loading/JNI allowed; owner coordinates work cessation before shutdown |
@@ -22,9 +22,11 @@ Singleton operation is the supported configuration, not proof multiple GNU loade
 | STOPPED | Terminal; shared mappings/singleton remain, start/ready/shutdown rejected |
 | QUARANTINED | Terminal; reject new Guest operations/shutdown, retain possibly used resources; embedder disposes process |
 
-Configuration checks/missing adapter before claim leave NEW. Any initialization failure after claim, handshake failure, hook restore failure or shutdown join failure quarantines; do not send partially initialized state through ordinary shutdown. Lifecycle state changes do not replace pending exceptions.
+Configuration or routing errors before claim leave NEW. Any initialization failure after claim, handshake failure, hook restore failure or shutdown join failure quarantines; do not send partially initialized state through ordinary shutdown. Lifecycle state changes do not replace pending exceptions.
 
-Embedder serializes adapter registration/lifecycle calls. ready/shutdown must use the successful start thread; wrong thread, repetition or wrong state returns JNI_ERR without borrowing another thread's JNIEnv. Atomic startup claim selects one initializer; it does not legalize concurrent unrelated operations during startup.
+BambooJDK serializes the internal lifecycle on its owner thread. Application
+threads use [the VM startup and shutdown API](RUNTIME.md#borrowed-carriers-in-an-existing-art-process).
+The following owner rules apply to the internal entrypoints. ready/shutdown must use the successful start thread; wrong thread, repetition or wrong state returns JNI_ERR without borrowing another thread's JNIEnv. Atomic startup claim selects one initializer; it does not legalize concurrent unrelated operations during startup.
 
 ## Orderly shutdown
 

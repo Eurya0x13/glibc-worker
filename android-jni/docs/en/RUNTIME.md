@@ -2,9 +2,10 @@
 
 [English](../en/RUNTIME.md) | [简体中文](../zh/RUNTIME.md)
 
-The installed `runtime_bridge.h` provides `gw_host_runtime_start` and
-`gw_host_runtime_shutdown`. It uses the installed core domain target and the
-normal JNI bridge; no experiment header or test executable is required.
+For BambooJDK use `BambooJDK_StartGuestV1` and `BambooJDK_StopGuestV1`.
+The standalone same-thread SDK exposes `gw_host_runtime_start` and
+`gw_host_runtime_shutdown` in `runtime_bridge.h`. Each build accepts only
+its own backend.
 
 The start configuration is versioned and explicit:
 
@@ -12,12 +13,11 @@ The start configuration is versioned and explicit:
   or `GW_EXECUTION_BORROWED_CARRIER` for an existing ART process.
 - `loader_path`, `library_path`, `service_path`: the matching packaged GNU
   runtime and service, deployed by the embedder.
-- `bridge`: the existing image policy, JNI bridge flags and optional registered
-  VM adapter.
-- `signals`: the immutable ownership contract matching the already prepared
-  Host signal router.
+- `bridge` supplies the image policy and JNI flags.
+- `signals` is null for borrowed carriers. The standalone backend uses
+  the ownership contract of its prepared Host signal router.
 
-The private Host/Guest transport is version 29. Deploy the rebuilt Host and
+Deploy the rebuilt Host and
 Guest service together. An ordinary same-thread command hands its frame directly
 to the other stack. A receiver takes the frame before dispatch so a reentrant
 callback can use its own frame. Zig runs ordinary reverse JNI on the current
@@ -32,7 +32,7 @@ Guest libffi plan, as do calls in native-unwind builds. Both paths enter through
 the same Host closure. Zig owns ordinary forward entry. It counts the active
 trampoline, borrows the registration image and any independent provider, and
 keeps the VM local frame through Guest execution and reentry. The VM owns the
-JNI references. The Host promotes the return value, drops frame tokens, and
+JNI references. The Host promotes the return value and
 restores the parent state before releasing the borrows. The caller's carrier
 stays attached until its thread-release operation. Native unwind and detailed
 profiling retain their instrumented entry.
@@ -44,8 +44,8 @@ Their arguments, including copied `va_list` state, stay live until the reply.
 Use `borrowed/` in the SDK archive for the matching ABI. To build it locally,
 build the [GNU carrier provider](../../../core/docs/en/BORROWED_CARRIER.md)
 and pass its output directory as `GW_BORROWED_PROVIDER` to
-`scripts/build-runtime.sh --module jvm-jni`. Use a separate `GW_RUNTIME_OUT`
-for this package. Deploy both `libguest_service.so` and `libguest_dispatch.so`
+`scripts/build-runtime.sh --module android-jni`. See the
+[build instructions](../../../docs/en/BUILD.md). Deploy both `libguest_service.so` and `libguest_dispatch.so`
 from it. Include the GNU alias directory and the dispatcher's installed directory
 in `library_path`.
 
@@ -54,13 +54,16 @@ builds glibc and GNU compiler runtime libraries with x18 reserved and checks
 the resulting instructions during packaging. GCC's build needs the host GMP,
 MPFR and MPC development packages. The package check covers bundled libraries.
 
-Start the embedded HotSpot on a dedicated lifecycle thread and configure its
-reviewed JVM adapter profile. Call `gw_host_runtime_start` with that VM's
-`JNIEnv`, the borrowed carrier backend, the installed image catalog, zero
-`guest_notification` and a null `signals` pointer. Use this backend with
-modules and dependencies reviewed for the borrowed GNU TLS ABI, including
-preservation of x18 on ARM64 in the default configuration. Scoped Guest
-signal delivery and native recovery have a separate integration contract.
+After ART and HotSpot have installed their final signal actions, pass
+HotSpot's `JNIEnv*`, the open `libglibc_bridge.so` handle and the runtime
+configuration to `BambooJDK_StartGuestV1(env, bridge_dso, &runtime)`.
+Supply the installed image catalog and a null `signals` pointer.
+Set `bridge.flags` to `GW_HOST_VM_ENV | GW_HOST_VM_HANDLES` and use
+`GW_EXECUTION_BORROWED_CARRIER` with `GW_HOST_BORROWED_X18`. HotSpot
+registers ordinary slots, arrays and peers together with
+`gw_jni_set_carrier_router_v1`. An incomplete registration returns `EINVAL`.
+A different tuple after registration returns `EBUSY`. Use modules and
+dependencies reviewed for the borrowed GNU TLS ABI.
 
 The GNU owner opens, resolves and closes ELF images. The calling VM thread
 retains its bionic thread pointer while running JNI initialization, methods
@@ -69,7 +72,7 @@ registry expands in blocks and reuses retired slots. Ordinary JNI calls can
 execute concurrently. Reentry on the current carrier uses nested call frames.
 A symbol lookup uses the GNU owner and needs no carrier on the calling thread.
 
-With the [shared environment and VM handles](README.md#optional-bamboojdk-jni-routing),
+With the [shared environment and VM handles](README.md#bamboojdk-jni-routing),
 HotSpot keeps the original JNI handles live through each call. On ARM64 the
 bridge counts integer and floating-point arguments separately at binding time.
 When an argument exceeds its register bank, the full entry copies just the
@@ -77,11 +80,6 @@ outgoing stack slots onto the aligned Guest stack, in order. Reference slots
 carry the original handles. Each reentry uses space below the suspended Guest
 frame. The bridge reserves 16 KiB below the argument area for native entry.
 Insufficient space raises `StackOverflowError` before calling the target.
-
-In token mode, incoming references use slots in the caller's frame. Nested
-calls can resolve a live outer token. Deleting a local or returning from its
-entry invalidates its token. Signatures with stack arguments in this mode
-and bindings without a free ARM64 stub use the libffi path.
 
 ELF constructors, destructors and symbol resolvers run on the GNU owner.
 They must finish independently of JNI and threads waiting for Guest symbol
@@ -94,13 +92,13 @@ exclusive transaction. A conflicting JNI entry can
 throw a Java state exception, while a conflicting loader transaction returns
 `GW_E_BUSY`. Allocation failures retain their separate capacity status.
 
-Quiesce callers and use `gw_host_runtime_release_thread` on each calling
-thread before detaching it. On ClassLoader unload, the backend marks the image
-closing and a daemon attached to HotSpot completes `JNI_OnUnload` and teardown
-outside the JVM's loader monitor. A reload of the same image can retry after
-the pending close. Shut down the SDK from the lifecycle thread once pending
-unloads have finished. If `gw_host_runtime_release_thread` returns `EBUSY`
-during that cleanup, retry after the loader transaction finishes.
+HotSpot asks the bridge to retire an idle context before thread detach.
+If detach fails, keep the thread attached and resolve outstanding work.
+ClassLoader unload marks the image closing. A daemon attached to HotSpot
+completes `JNI_OnUnload` and cleanup outside the JVM loader monitor.
+Stop new calls, drain pending unloads and call `BambooJDK_StopGuestV1(env)`
+from an attached thread in the same VM. On `EBUSY`, retain mappings and retry
+after the outstanding work finishes.
 
 ### ARM64 Guest code that uses x18
 
@@ -201,7 +199,7 @@ so unloading a module releases its native methods as usual.
 The package validates the architecture and exact `DT_SONAME` of each bundled
 Guest library. The `glibc_aliases` object in `domain-runtime.json` records the
 ABI names and their packaged files. For example, `libdl.so.2` maps to
-`libguest_dl.so`. Use `compat/glibc-libs` in `library_path` for an
+`libguest_dl.so`. Use `borrowed/glibc-libs` in `library_path` for an
 unpacked compatibility package. Keep its relative symlinks when relocating
 the package.
 
@@ -210,7 +208,7 @@ archives also include `libguest_stdcpp.so` with the `libstdc++.so.6` alias.
 Use the same setting when building a local package.
 
 ```sh
-GW_PACKAGE_LIBSTDCXX=1 scripts/build-runtime.sh --module jvm-jni
+GW_BORROWED_PROVIDER="$provider" GW_PACKAGE_LIBSTDCXX=1 scripts/build-runtime.sh --module android-jni
 ```
 
 Both compiler libraries come from the selected GNU toolchain for the target
@@ -222,7 +220,7 @@ built from this SDK so the loader can verify its own SONAME as a dependency.
 The archive includes the matching glibc runtime, including the resolver,
 vector math, NSS and compatibility libraries. It omits the optional
 allocator debugger.
-Read `glibc-libs.tsv` for the exact SONAMEs for an ABI. The `compat/gconv/`
+Read `glibc-libs.tsv` for the exact SONAMEs for an ABI. The `borrowed/gconv/`
 directory contains the matching character conversion modules and configuration.
 To use those modules, deploy that directory intact and set the Guest
 `GCONV_PATH` before the first `iconv_open`.
@@ -242,12 +240,10 @@ path. For a path-based open, use an existing alias entry, such as
 names. App-supplied dependencies use the normal GNU search rules in the
 directories and RUNPATHs supplied by the embedder or the dependency.
 
-The Android ARM64 smoke suite starts HotSpot under the installed test APK's
-application UID. It uses `System.load` on a DSO with only `libdl.so.2` in
-`DT_NEEDED` and checks that the cold load maps the packaged `libguest_dl.so`.
-The control DSO depends only on bionic `libdl.so` and records zero Guest
-loads. Both fixtures use unversioned dependencies.
-[Smoke runner](../../../jvm-jni/tests/smoke/run.sh)
+The historical Android smoke fixture compared `System.load` of a DSO
+depending only on `libdl.so.2` with a bionic `libdl.so` control.
+For current device validation, use the
+[borrowed-carrier suite](../../../jvm-jni/tests/borrowed/README.md).
 
 When resolving `DT_NEEDED` for a Guest DSO with a RUNPATH or an applicable
 RPATH, the bundled loader checks the configured search paths in GNU order before

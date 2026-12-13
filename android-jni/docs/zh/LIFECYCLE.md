@@ -14,7 +14,7 @@
 
 | 状态 | 含义与允许操作 |
 | --- | --- |
-| NEW | 注册可选 VM adapter，然后由所有者调用 start |
+| NEW | 注册所需路由，由所有者启动桥接库 |
 | STARTING | 一次性启动已被领取；不能并发启动另一套 |
 | STARTED | Host 初始化成功；所有者启动匹配的 Guest，等待其 RPC 循环就绪，再调用 ready |
 | READY | 允许正常装载与 JNI；所有者协调工作停止后可以调用 shutdown |
@@ -22,9 +22,11 @@
 | STOPPED | 终态；保留共享映射和单例标记，拒绝再次 start、ready、shutdown |
 | QUARANTINED | 终态；拒绝新 Guest 操作及关闭，保留仍可能被使用的资源，由宿主处置进程 |
 
-start 的配置检查或缺少 adapter 在领取启动前失败，状态仍为 NEW。领取后的任意初始化失败、Guest 握手失败、VM 钩子恢复失败或关闭中的 join 失败均隔离；不尝试把部分初始化的状态交给普通 shutdown。原有 pending exception 不因生命周期标记而被覆盖。
+start 的配置检查或路由注册 在领取启动前失败，状态仍为 NEW。领取后的任意初始化失败、Guest 握手失败、VM 钩子恢复失败或关闭中的 join 失败均隔离；不尝试把部分初始化的状态交给普通 shutdown。原有 pending exception 不因生命周期标记而被覆盖。
 
-adapter 注册与生命周期入口由宿主串行管理。ready/shutdown 必须在成功 start 的线程调用；错误线程、重复调用或错误状态返回 JNI_ERR，不借用其他线程的 JNIEnv。start 的原子领取只保证一个初始化者，不让其它操作与初始化并发变得合法。
+BambooJDK 由所有者线程串行处理内部生命周期。应用线程使用
+[虚拟机启动和关闭接口](RUNTIME.md#在已有-art-的进程中借用载体)。
+以下所有者规则适用于内部接口。ready/shutdown 必须在成功 start 的线程调用；错误线程、重复调用或错误状态返回 JNI_ERR，不借用其他线程的 JNIEnv。start 的原子领取只保证一个初始化者，不让其它操作与初始化并发变得合法。
 
 ## 正常关闭顺序
 

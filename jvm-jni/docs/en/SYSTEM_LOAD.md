@@ -2,18 +2,17 @@
 
 [English](../en/SYSTEM_LOAD.md) | [简体中文](../zh/SYSTEM_LOAD.md)
 
-## Install the adapter
+## BambooJDK startup
 
-The launcher starts HotSpot and maintains a profile for the exact
-`libjava.so` and `libjvm.so` it ships. The [adapter contract](ADAPTER.md)
-defines the private load, find and unload signatures. Install the adapter
-with a `JNIEnv` from that HotSpot before it loads the first Guest DSO. Set
-the JVM's native search path at startup for `System.loadLibrary`.
+Use the ARM64 [borrowed runtime](../../../android-jni/docs/en/RUNTIME.md#borrowed-carriers-in-an-existing-art-process).
+Set the native search path when launching HotSpot. Call `BambooJDK_StartGuestV1`
+before the first Guest load. HotSpot owns library loading, symbol lookup and
+unloading. The [private adapter](ADAPTER.md) remains a Linux test fixture.
 
 ## Route and close a library
 
 - `System.load` passes a filesystem path. `System.loadLibrary` resolves a
-  name through Java before passing the path to the adapter. Paths cross the
+  name through Java before passing the path to HotSpot. Paths cross the
   native boundary as bytes in the Host's filesystem encoding.
 - [ELF classification and dependency routing](../../../bionic-dlopen/docs/en/LOADER.md)
   select the GNU loader for a Guest image and preserve the JVM's ordinary
@@ -22,18 +21,15 @@ the JVM's native search path at startup for `System.loadLibrary`.
   A rejected `JNI_OnLoad` rolls back the load. A missing export becomes
   `UnsatisfiedLinkError`. The JVM's loader keeps its ownership of the
   library and drives automatic close when the owning ClassLoader is collected.
-- Quiesce Guest callers and callbacks before restoring the adapter.
+- Quiesce Guest callers and callbacks before calling `BambooJDK_StopGuestV1`.
   For an embedded JRE, the launcher also owns VM lifetime and startup order.
   See the [runtime lifecycle contract](../../../android-jni/docs/en/LIFECYCLE.md).
 
-## Validate the native Host path
+## Linux control
 
-Run the [smoke suite](../../tests/README.md) to check three isolated
-ClassLoader cycles, both Java load methods, initialization rollback, bionic
-passthrough, JNI lookup, concurrent signal delivery and VM shutdown. The
-Linux shell runner also checks non-ASCII paths and same-SONAME dependency
-collisions. The Android runner uses a debug APK for application UID and
-native library deployment. It launches the native fixture directly.
+Use `--linux --system-load` with the reviewed `--jvm-family` on ARM64 Linux.
+The native runner checks ClassLoader cycles, rollback, non-ASCII paths and
+same-SONAME dependency conflicts. It does not exercise Android deployment.
 
 ## Validate coexistence with ART
 

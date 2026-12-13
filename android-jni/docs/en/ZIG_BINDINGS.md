@@ -15,7 +15,7 @@ zig build host-store --prefix build/host-store-arm64 \
   -Dtarget=aarch64-linux-android.29 -Dcpu=baseline
 
 # From the workspace root.
-GW_ABI=arm64-v8a scripts/build-runtime.sh --module jvm-jni
+GW_ABI=arm64-v8a scripts/build-runtime.sh --module android-jni
 ```
 
 Python orchestrates tests/reporting/dependencies. The four projects have not fully migrated to Zig build graphs. Caches/installations stay in each project's build/.
@@ -71,10 +71,6 @@ Releasing requires that VM cannot enter old trampolines and Guest background wor
 # Linux: Zig 0.16.0, Clang, pkg-config/libffi, desktop JDK.
 python3 android-jni/tests/bindings.py
 python3 android-jni/tests/resources.py
-
-# Android: the default build uses Zig.
-jvm-jni/tests/coverage/run.sh --abi arm64-v8a --build-only
-jvm-jni/tests/coverage/run.sh --device SERIAL --reuse-apk --output OUTPUT
 ```
 
 Desktop tests accept explicit installed core/dlopen headers/JDK. C/JNI is ASan/UBSan-instrumented; Zig uses ReleaseSafe, not claimed full ASan instrumentation.

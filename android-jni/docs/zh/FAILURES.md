@@ -2,6 +2,8 @@
 
 [English](../en/FAILURES.md) | [简体中文](../zh/FAILURES.md)
 
+本文描述独立运行时。ARM64 BambooJDK 接入请参见[借用载体](RUNTIME.md#在已有-art-的进程中借用载体)。
+
 本契约适用于有效附着线程经桥调用 JNI，及 Host 进入 Guest native 的路径。失败不会覆盖调用方已有的 Java pending exception。异常类查找或抛出本身失败时，保留 VM 留下的异常；桥不承诺在全系统 OOM 下仍能创建指定类型的异常对象。
 
 ## 错误映射

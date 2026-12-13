@@ -2,55 +2,42 @@
 
 [English](../en/BUILD.md) | [简体中文](../zh/BUILD.md)
 
-The four projects independently own CMake builds, installed packages, tests and build directories. Their guides describe standalone builds; workspace scripts only compose dependency order and legacy embedder artifacts.
+## BambooJDK on Android ARM64
+
+The release archive contains `borrowed/` and the relocated CMake packages
+`prefixes/core`, `prefixes/dlopen` and `prefixes/android_jni`. Deploy the
+bridge, service, GNU libraries and helpers from the same build. Keep the
+bridge mapped until VM shutdown. To build from source, run from the repository
+root with a fresh provider directory and the GMP, MPFR and MPC development
+packages installed.
 
 ```sh
-GW_ABI=arm64-v8a scripts/build-runtime.sh --module core
-GW_ABI=arm64-v8a scripts/build-runtime.sh --module bionic-dlopen
-GW_ABI=arm64-v8a scripts/build-runtime.sh --module android-jni
-GW_ABI=arm64-v8a scripts/build-runtime.sh --module jvm-jni
+export GW_ABI=arm64-v8a
+core/scripts/build-glibc.sh
+baseline=$(python3 core/scripts/build-domain-runtime.py --abi "$GW_ABI")
+provider="$PWD/core/build/arm64-v8a/borrowed-provider"
+python3 core/scripts/build-borrowed-runtime.py --abi "$GW_ABI" \
+  --carrier-compat --sdk-runtime "$baseline" "$provider"
+GW_BORROWED_PROVIDER="$provider" GW_PACKAGE_LIBSTDCXX=1 \
+  scripts/build-runtime.sh --module android-jni
 ```
 
-For an ARM64 BambooJDK 21 manifest with `guest_runtime=1`, select
-`--module android-jni`. The flat SDK in `android-jni/build/<ABI>/compat/`
-contains the bridge and public helpers without the private adapter. Verify
-the archive and the manifest before loading the VM. Keep the matching
-bridge mapped for the VM lifetime.
+The default package directory is `android-jni/build/arm64-v8a/borrowed/`.
+Use `BambooJDK_StartGuestV1` with `GW_HOST_VM_ENV | GW_HOST_VM_HANDLES`
+and `GW_HOST_BORROWED_X18`. HotSpot registers slot, array and peer routing
+together through `gw_jni_set_carrier_router_v1`. It manages native library
+loading, symbol lookup and ClassLoader unload. Stop new JNI calls and drain
+pending work before `BambooJDK_StopGuestV1`. On `EBUSY`, keep the mappings
+and retry when idle. See [the startup contract](../../android-jni/docs/en/RUNTIME.md)
+and [the device fixture](../../jvm-jni/tests/borrowed/README.md).
 
-With `guest_hotspot_loader=1`, HotSpot handles JNI library load, symbol
-lookup and unload through the ClassLoader path. The direct runtime uses
-the loader ABI. It needs no private JRE fingerprint profile. Platform
-libraries and VM agents keep their normal lookup rules.
+## Other build targets
 
-With `guest_inline=1`, the ARM64 VM can generate the Guest stack switch
-for eligible compiled integer JNI calls. It negotiates the optional V3
-table with the SDK. The JavaThread stores carrier state across nested calls.
-The SDK still validates references and isolates the two JNI environments.
-
-With `guest_interpreter=1`, interpreted calls can also use the V3 stack
-switch. HotSpot owns the local JNI handle scope for each V3 inline call.
-Explicit Guest local frames keep their usual JNI behavior.
-
-With `guest_owner=1`, libjava starts and stops the bridge on a dedicated
-daemon. The caller can run application JNI after startup.
-With `guest_detach=1` and the SDK export `gw_host_runtime_detach_v1`,
-HotSpot tries to release the calling native thread's idle Guest context
-before `DetachCurrentThread`. On failure, handle `JNI_ERR` while the
-thread is still attached. Other combinations require an explicit
-`gw_host_runtime_release_thread` before detach. After stopping
-new calls, draining active calls and closing modules, explicitly call
-`BambooJDK_StopGuestV1` from any attached thread of the same VM. On
-`EBUSY`, retain the mappings and retry after outstanding work finishes.
-
-With `guest_exit=1` the host can instead call `BambooJDK_ArmGuestExitV1(env)`
-under the same quiescence conditions, provided shutdown hooks will make no
-further Guest calls. `DestroyJavaVM` then attempts one stop after those hooks.
-Busy modules remain mapped. Use explicit Stop when the result matters.
-This option does not cover `System.exit`, `Runtime.halt` or the end of a
-session that reuses the VM.
-See the [direct loader test](../../jvm-jni/tests/borrowed/README.md).
-
-The default `all` matches `jvm-jni`. Objects, libraries, generated headers, helper JARs and CMake installations stay under `<project>/build/<ABI>/`. Dependencies come through each project's `install/`; there is no shared installation prefix or upper-layer source compiled into a lower layer.
+Use `--module core` or `--module bionic-dlopen` for the lower layers.
+For standalone same-thread use, omit `GW_BORROWED_PROVIDER` and run
+`scripts/build-runtime.sh --module android-jni`. Its default output is
+`android-jni/build/arm64-v8a/standalone/`. `GW_RUNTIME_OUT` redirects the
+package only. Each project's installation stays under `build/arm64-v8a/install/`.
 
 GNU runtime artifacts use `core/build/glibc-runtime/<ABI>/`; libffi uses `core/build/ffi-{android,linux}/<ABI>/`. JNI generation belongs to `android-jni/build/`; Android applications, JREs and integration results belong to `jvm-jni/build/`. No root build/work/vendor directories are retained. Formatter tools use `scripts/build/tools/`.
 
@@ -60,13 +47,7 @@ Defaults are initial `GW_CONTEXTS=16` (build range 2..256; runtime growth in gro
 
 Host stores require exactly Zig 0.16.0 on the build machine; installed C/C++ SDK consumers do not need Zig. Omit `GW_BINDING_BACKEND` or set `zig`; `c` is rejected. Clear an old CMake cache containing `c` or change it to `zig`. Initial capacities are 512 bindings, 16,384 reference/ID slots and 256 class records, with dynamic growth. Module capacity stays fixed at 64. See [Host stores](../../android-jni/docs/en/ZIG_BINDINGS.md).
 
-`GW_JRE_ADAPTER_HEADER` applies only to jvm-jni and must select a profile matching the running libjava. Without configuration, private hooks cannot be requested. `GW_RUNTIME_OUT` redirects only upper-layer compatibility packaging, not project compilation/installation.
-
-Legacy single-DSO integration consumes `libglibc_bridge.so`, GNU service, helpers and bootstrap from `jvm-jni/build/<ABI>/compat/`; modular integration consumes the four installed packages. Do not load both compositions in one process and duplicate singleton state.
-
-Real VM smoke/coverage belongs to [jvm-jni](../../jvm-jni/docs/en/README.md). Pojav integration is outside the core projects.
-
-For native startup, use the installed SDK and link `glibc_worker::signal_bootstrap`
+For standalone startup, use the installed SDK and link `glibc_worker::signal_bootstrap`
 with the required static JNI target. See the [bootstrap guide](../../core/docs/en/SIGNAL_BOOTSTRAP.md).
 
 ## GitHub Actions
@@ -82,7 +63,7 @@ with the required static JNI target. See the [bootstrap guide](../../core/docs/e
 - Linux runs JNI resource and failure handling tests under ASan/UBSan.
 - A native ARM64 Linux runner uses the GNU runtime and headers from the
   Android build for signal, JNI and `System.load` tests across two libc domains.
-- Run Android smoke and coverage tests on an ARM64 device. The
+- Run the [BambooJDK fixture](../../jvm-jni/tests/borrowed/README.md) on an ARM64 device. The
   [embedded JNI suite](../../core/tests/embedded-jni/README.md) exercises
   Snappy, Zstd, LZ4, TLS and signal handling with BambooJDK 8, 17, 21 and 25.
 
@@ -117,6 +98,6 @@ partial progress if cleanup fails. Running without `--apply` deletes nothing.
 
 ## Source layout and build migration
 
-Implementations live in `core/src/bootstrap/`, `bionic-dlopen/src/`, `android-jni/src/{host,guest,common,java}/` and `jvm-jni/src/{native,java}/`. Public JVM adapter headers use `jvm-jni/include/`; internal relocation does not change installed include paths. Generated sources go into project build directories, never back into src.
+Implementations live in `core/src/bootstrap/`, `bionic-dlopen/src/`, `android-jni/src/{host,guest,common,java}/` and `jvm-jni/src/{native,java}/`. Linux JVM adapter headers use `jvm-jni/include/`; internal relocation does not change installed include paths. Generated sources go into project build directories, never back into src.
 
 `android-jni/build.zig` is the sole Zig compilation graph. CMake and test runners invoke `zig build host-store`; Python does not duplicate compiler options. Future migration can follow each project's compile/link/install boundaries. Dependency fetching, JNI table generation, device testing and reporting need not become Zig merely because the build graph changes.

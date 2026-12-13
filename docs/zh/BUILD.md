@@ -2,46 +2,39 @@
 
 [English](../en/BUILD.md) | [简体中文](../zh/BUILD.md)
 
-四个项目各自维护 CMake 构建、安装包、测试和 build 目录。各项目 README 提供独立构建方法。工作区脚本只是依赖顺序与现有宿主兼容制品的组合器。
+## Android ARM64 上的 BambooJDK
+
+发布归档包含 `borrowed/` 运行时及可迁移的 CMake 包 `prefixes/core`、`prefixes/dlopen`
+和 `prefixes/android_jni`。桥接库、服务、GNU 库和辅助 JAR 须使用同一次构建的产物，
+桥接库保留至虚拟机退出。自行构建时，请安装 GMP、MPFR 和 MPC 开发包，为 provider
+指定一个全新的输出目录，并在仓库根目录执行以下命令。
 
 ```sh
-GW_ABI=arm64-v8a scripts/build-runtime.sh --module core
-GW_ABI=arm64-v8a scripts/build-runtime.sh --module bionic-dlopen
-GW_ABI=arm64-v8a scripts/build-runtime.sh --module android-jni
-GW_ABI=arm64-v8a scripts/build-runtime.sh --module jvm-jni
+export GW_ABI=arm64-v8a
+core/scripts/build-glibc.sh
+baseline=$(python3 core/scripts/build-domain-runtime.py --abi "$GW_ABI")
+provider="$PWD/core/build/arm64-v8a/borrowed-provider"
+python3 core/scripts/build-borrowed-runtime.py --abi "$GW_ABI" \
+  --carrier-compat --sdk-runtime "$baseline" "$provider"
+GW_BORROWED_PROVIDER="$provider" GW_PACKAGE_LIBSTDCXX=1 \
+  scripts/build-runtime.sh --module android-jni
 ```
 
-BambooJDK 21 ARM64 的清单包含 `guest_runtime=1` 时，选择
-`--module android-jni`。产物在 `android-jni/build/<ABI>/compat/`，包含单一桥接库与公共辅助类，
-省去私有适配器。宿主在加载 VM 前校验归档和清单，桥接库保持映射至 VM 退出。
+借用载体运行时默认打包到 `android-jni/build/arm64-v8a/borrowed/`。
+通过 `BambooJDK_StartGuestV1` 启动，桥接标志设为 `GW_HOST_VM_ENV | GW_HOST_VM_HANDLES`，
+借用选项设为 `GW_HOST_BORROWED_X18`。HotSpot 通过 `gw_jni_set_carrier_router_v1`
+一次注册普通槽、数组和关联线程路由，管理原生库装载、符号查找及 ClassLoader 卸载。
+停止接收 JNI 调用并等待工作完成后，调用 `BambooJDK_StopGuestV1`。遇到 `EBUSY`
+时保留映像并在空闲后重试。参见[启动契约](../../android-jni/docs/zh/RUNTIME.md)
+和[真机用例](../../jvm-jni/tests/borrowed/README.md)。
 
-清单含 `guest_hotspot_loader=1` 时，HotSpot 沿 ClassLoader 路径接管 JNI 库的加载、
-符号查找和卸载。直接集成使用加载器 ABI，无需私有 JRE 指纹配置。
-平台库和 VM 代理继续使用原有的查找规则。
+## 其他构建目标
 
-清单含 `guest_inline=1` 时，ARM64 VM 可与 SDK 协商 V3 表，为符合条件的已编译整数
-JNI 调用直接生成 Guest 切栈代码。JavaThread 保存嵌套调用期间的线程状态。
-SDK 仍负责引用校验和两侧 JNI 环境的隔离。
-
-清单含 `guest_interpreter=1` 时，解释执行也可使用 V3 切栈。
-HotSpot 管理每次 V3 内联调用的本地 JNI 引用帧，Guest 显式创建的局部帧保持原有语义。
-
-清单另含 `guest_owner=1` 时，`libjava` 创建专用守护线程执行启动和停机。
-启动调用方可以直接运行应用 JNI。
-当清单含 `guest_detach=1` 且 SDK 导出 `gw_host_runtime_detach_v1` 时，
-HotSpot 会在原生线程执行 `DetachCurrentThread` 前尝试释放其空闲 Guest 上下文。
-失败时线程仍附着，调用方应处理 `JNI_ERR`。其他组合仍需在脱离前显式调用
-`gw_host_runtime_release_thread`。
-停止接收新调用、等待在途调用完成并关闭模块后，从同一 VM 的任一已附着线程显式调用
-`BambooJDK_StopGuestV1`。返回 `EBUSY` 时保留映射，待工作完成后重试。
-
-清单含 `guest_exit=1` 时，若已满足相同的静默条件且退出钩子不会再调用 Guest，
-宿主也可调用 `BambooJDK_ArmGuestExitV1(env)`，让 `DestroyJavaVM` 在退出钩子结束后
-尝试停机一次。仍忙时不强制卸载。需要检查停机结果时使用显式 Stop。
-此选项不覆盖 `System.exit`、`Runtime.halt` 或复用 VM 的应用会话结束。
-详见[直接装载测试](../../jvm-jni/tests/borrowed/README.md)。
-
-默认 `all` 与 `jvm-jni` 相同。每项的对象、库、生成头、辅助 JAR、CMake 安装包在 `<project>/build/<ABI>/`。依赖通过各自 `install/` 的 CMake 包读取；没有公共安装前缀，也不在下层拼入上层源码。
+单独构建底层模块时，使用 `--module core` 或 `--module bionic-dlopen`。
+独立的同线程运行时无需设置 `GW_BORROWED_PROVIDER`，执行
+`scripts/build-runtime.sh --module android-jni`，默认输出在
+`android-jni/build/arm64-v8a/standalone/`。`GW_RUNTIME_OUT` 只改变打包目录，
+各模块的安装目录仍为 `build/arm64-v8a/install/`。
 
 core 的 GNU 运行时在 `core/build/glibc-runtime/<ABI>/`，两侧 libffi 在 `core/build/ffi-{android,linux}/<ABI>/`；android-jni 的 JNI 生成物在 `android-jni/build/`；Android 测试应用、测试 JRE 与集成结果在 `jvm-jni/build/`。根目录不保留 build/work/vendor。格式工具的缓存单独在 `scripts/build/tools/`。
 
@@ -51,13 +44,7 @@ core 的 GNU 运行时在 `core/build/glibc-runtime/<ABI>/`，两侧 libffi 在 
 
 android-jni 的 Host 资源存储固定使用 Zig 0.16.0，构建机器必须提供该版本；安装后的 C/C++ SDK 使用者无需 Zig。`GW_BINDING_BACKEND` 可以省略，显式 `zig` 仍可用，`c` 被明确拒绝；旧 CMake 缓存若保存了 `c`，需要清除缓存或改为 `zig`。初始存储容量为 512 个 binding、16,384 个引用/ID 槽、256 个注册类记录，耗尽后动态增长；模块上限固定 64。配置与释放约定见 [Host 资源管理](../../android-jni/docs/zh/ZIG_BINDINGS.md)。
 
-`GW_JRE_ADAPTER_HEADER` 仅用于 jvm-jni，必须显式选择匹配运行中 libjava 的 profile。未配置不能请求私有钩子。`GW_RUNTIME_OUT` 仅重定向上层兼容制品，不改变各项目自己的编译/安装目录。
-
-旧单 DSO 集成使用 `jvm-jni/build/<ABI>/compat/` 的 `libglibc_bridge.so`、GNU service、helpers 与 bootstrap；模块化集成使用已安装的四个包。不要在同一进程同时加载两种组合，避免重复的单例状态。
-
-真实 VM 冒烟/覆盖入口归 [jvm-jni](../../jvm-jni/docs/zh/README.md)。Pojav 集成不属于任何核心项目。
-
-原生启动期接入使用已安装的 SDK，将 `glibc_worker::signal_bootstrap` 与所需的 JNI
+独立运行时在原生启动期接入时使用已安装的 SDK，将 `glibc_worker::signal_bootstrap` 与所需的 JNI
 静态 target 链接到同一个可执行程序。参见 [启动期信号路由](../../core/docs/zh/SIGNAL_BOOTSTRAP.md)。
 
 ## GitHub Actions
@@ -72,7 +59,7 @@ android-jni 的 Host 资源存储固定使用 Zig 0.16.0，构建机器必须提
 - Linux 在 ASan/UBSan 下运行 JNI 资源与失败处理测试。
 - ARM64 Linux 原生运行器使用 Android 构建产出的 GNU 运行时和头文件，
   验证两套 libc 之间的信号、JNI 和 `System.load`。
-- 在 ARM64 真机上运行 Android 冒烟和覆盖测试。
+- 在 ARM64 真机上运行 [BambooJDK 夹具](../../jvm-jni/tests/borrowed/README.md)。
   [内嵌 JNI 套件](../../core/tests/embedded-jni/README.md) 使用 BambooJDK 8、17、21、25
   验证 Snappy、Zstd、LZ4、TLS 和信号处理。
 
@@ -103,6 +90,6 @@ python3 scripts/clean-cache.py --apply --json core/build/cleanup-result.json
 
 ## 源码布局与构建迁移
 
-实现目录为 `core/src/bootstrap/`、`bionic-dlopen/src/`、`android-jni/src/{host,guest,common,java}/`、`jvm-jni/src/{native,java}/`。JVM 公开适配头文件在 `jvm-jni/include/`；安装后的包含路径不因内部搬迁而变化。生成源码写入各项目 build，不回写 src。
+实现目录为 `core/src/bootstrap/`、`bionic-dlopen/src/`、`android-jni/src/{host,guest,common,java}/`、`jvm-jni/src/{native,java}/`。Linux JVM 适配器头文件在 `jvm-jni/include/`；安装后的包含路径不因内部搬迁而变化。生成源码写入各项目 build，不回写 src。
 
 Zig 编译规则由 `android-jni/build.zig` 维护；CMake 直接调用 `zig build host-store`，测试脚本也调用同一构建图。Python 不再维护另一份 Zig 编译参数。后续迁移可按各项目的编译、链接、安装边界推进；依赖获取、JNI 表生成、设备测试和报告处理不因迁移构建图而必须改写为 Zig。
