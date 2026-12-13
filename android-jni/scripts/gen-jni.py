@@ -1,4 +1,4 @@
-"""Generate typed forwarding, not libc emulation. JNI 1.6 plus GetModule and IsVirtualThread."""
+"""Generate typed forwarding, not libc emulation. Android JNI plus the HotSpot table extensions."""
 
 import argparse
 import hashlib
@@ -179,16 +179,17 @@ def emit_slot_adapter(ret, name, ts, elements=None, copy_out=False):
         receiver = "c"
         callee = "fh_register" if name == "RegisterNatives" else "fh_unregister"
     elif name == "GetModule":
-        # The Android header ends at slot 232. Enabling the extended
-        # routes requires both JDK 21 entries to have been negotiated.
-        callee = "((jobject (*)(JNIEnv*,jclass))((void **)host_jni(c))[233])"
+        # The Android header ends at slot 232. Each VM receives only
+        # the prefix of the extended table it actually implements.
+        callee = "((jobject (*)(JNIEnv*,jclass))((void **)host_jni(c))[GW_JNI_SLOT_MODULE])"
     elif elements:
         # Keep the same copy cache, release modes and successful isCopy
         # publication as the ordinary VM-handle dispatcher below.
         callee = f"fh_{elements[1].lower()}_{elements[2].lower()}_elements"
     if copy_out:
         assert ts[1] == "jboolean*"
-        methods.append(" jboolean copy = JNI_FALSE;")
+        initial = "GW_COPY_UNSET" if elements else "JNI_FALSE"
+        methods.append(f" jboolean copy = {initial};")
         args[1] = "a2 ? &copy : NULL"
     assign = "" if ret == "void" else f"{ret} value = "
     methods.append(f" {assign}{callee}(" + ", ".join([receiver, *args]) + ");")
@@ -197,7 +198,8 @@ def emit_slot_adapter(ret, name, ts, elements=None, copy_out=False):
     elif name == "ReleaseStringCritical":
         methods.append(" if (c->critical) --c->critical;")
     if copy_out:
-        methods.append(" if (value && a2) *a2 = copy;")
+        written = " && copy != GW_COPY_UNSET" if elements else ""
+        methods.append(f" if (value && a2{written}) *a2 = copy;")
     if ts and ts[-1] == "va_list":
         methods.append(" va_end(va);")
     if ret == "void":
@@ -207,7 +209,7 @@ def emit_slot_adapter(ret, name, ts, elements=None, copy_out=False):
         methods.append(f" return end_direct_callback(c, saved) ? {fail} : value;")
     methods.append("}")
     if name == "GetModule":
-        slots.append(" [233] = {(const void *)gw_host_callout, (uintptr_t)slot_GetModule},")
+        slots.append(" [GW_JNI_SLOT_MODULE] = {(const void *)gw_host_callout, (uintptr_t)slot_GetModule},")
     else:
         slots.append(f" GW_ROUTE_METHOD({name}),")
 
@@ -380,7 +382,7 @@ for i, (ret, name, ts) in enumerate(api):
                 " jclass rpc_arg0=(jclass)fh_ref(c,r->a[0].l);",
                 " if(c->marshal_error||!ensure_vm_local_frame(c)){r->error=2;break;}",
                 f" GW_RPC_SCOPE(jni,GW_RPC_HOST_JNI_EXECUTE,{i});",
-                " jobject value=((jobject (*)(JNIEnv*,jclass))((void **)host_jni(c))[233])(env,rpc_arg0);",
+                " jobject value=((jobject (*)(JNIEnv*,jclass))((void **)host_jni(c))[GW_JNI_SLOT_MODULE])(env,rpc_arg0);",
                 " GW_RPC_SCOPE_END(jni);",
                 " reference_result(call,value,H_LOCAL); break; }",
             ]
@@ -465,7 +467,8 @@ for i, (ret, name, ts) in enumerate(api):
     else:
         h.append(" if(c->marshal_error){r->error=2;break;}")
     if discard:
-        h.append(" jboolean copy=JNI_FALSE;")
+        initial = "GW_COPY_UNSET" if array_elements else "JNI_FALSE"
+        h.append(f" jboolean copy={initial};")
         resolved[1] = "r->a[1].l ? &copy : NULL"
     measured = (
         f"{callee}(env" + (" ," + ",".join(resolved) if resolved else "") + ")"
@@ -546,25 +549,36 @@ for i, (ret, name, ts) in enumerate(api):
             f" r->result.{field(ret)}=({'jobject' if field(ret) == 'l' else ret})value;"
         )
     h.append(" break; }")
-# IsVirtualThread uses JNI table slot 234, independent of the RPC counters.
-slots.append(" [234] = {gw_host_vm_callout, 234 * sizeof(void *)},")
+# These scalar-returning extensions take one reference. VM handles can
+# pass directly to the active JNI table. Private handles still need fh_ref.
 # Keep the five existing JavaVM counters at 230..234.
-g.append("""static jboolean fg_IsVirtualThread(JNIEnv *env, jobject obj) {
-  jvalue arg = {.l = obj};
-  return fg_rpc(env, FB_API_IS_VIRTUAL_THREAD, &arg, 1).z;
-}""")
-h.append("""case FB_API_IS_VIRTUAL_THREAD: {
-  if (gw_host_jni_version < GW_JNI_19) { r->error=2; break; }
-  jobject obj = fh_ref(c, r->a[0].l);
-  if (c->marshal_error) { r->error=2; break; }
-  r->result.z = ((jboolean (*)(JNIEnv*,jobject))((void **)host_jni(c))[234])(env,obj);
+extensions = [
+    ("IsVirtualThread", "jboolean", "jobject", "GW_JNI_19",
+     "GW_JNI_SLOT_VIRTUAL", "FB_API_IS_VIRTUAL_THREAD"),
+    ("GetStringUTFLengthAsLong", "jlong", "jstring", "GW_JNI_24",
+     "GW_JNI_SLOT_UTF_LENGTH_LONG", "FB_API_UTF_LENGTH_LONG"),
+]
+for name, ret, arg, version, slot, index in extensions:
+    slots.append(f" [{slot}] = {{gw_host_vm_callout, {slot} * sizeof(void *)}},")
+    g.append(f"""static {ret} fg_{name}(JNIEnv *env, {arg} obj) {{
+  jvalue arg = {{.l = obj}};
+  return fg_rpc(env, {index}, &arg, 1).{field(ret)};
+}}""")
+    h.append(f"""case {index}: {{
+  if (gw_host_jni_version < {version}) {{ r->error=2; break; }}
+  {arg} obj = ({arg})fh_ref(c, r->a[0].l);
+  if (c->marshal_error) {{ r->error=2; break; }}
+  r->result.{field(ret)} = (({ret} (*)(JNIEnv*,{arg}))((void **)host_jni(c))[{slot}])(env,obj);
   break;
-}""")
+}}""")
 h.append("default:r->error=3;break; }")
 g.append("static const struct fg_extended_table fg_table={ .base={")
 for ret, name, ts in api[:-1]:
     g.append(f" .{name}=fg_{name},")
-g.append("},.GetModule=fg_GetModule,.IsVirtualThread=fg_IsVirtualThread};")
+g.append("},.GetModule=fg_GetModule,")
+for name, *_ in extensions:
+    g.append(f" .{name}=fg_{name},")
+g.append("};")
 emergency_names = {
     "ExceptionOccurred",
     "ExceptionDescribe",
@@ -643,7 +657,7 @@ names = [x[1] for x in api] + [
     "VM.DetachCurrentThread",
     "VM.GetEnv",
     "VM.AttachCurrentThreadAsDaemon",
-    "IsVirtualThread",
+    *(name for name, *_ in extensions),
 ]
 (out / "api-names.inc").write_text(
     ",\n".join(json.dumps(x) for x in names) + "\n"
@@ -658,4 +672,4 @@ names = [x[1] for x in api] + [
     )
     + "\n"
 )
-print("Generated", len(api) + 1, "JNI methods and 5 VM API inventory entries")
+print("Generated", len(api) + len(extensions), "JNI methods and 5 VM API inventory entries")

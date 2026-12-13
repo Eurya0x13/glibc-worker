@@ -356,6 +356,70 @@ static void guest_image_registry(void) {
   CHECK(gw_guest_image_probe(0, empty_abort) == GW_GUEST_IMAGE_STALE);
 }
 
+static jlong long_utf_length(JNIEnv *env, jstring text) {
+  assert(env == &environment && text == (jstring)(uintptr_t)123);
+  return INT64_C(0x1000000ab);
+}
+
+static jint empty_sentinel;
+static jint *empty_elements(JNIEnv *env, jintArray array, jboolean *copy) {
+  CHECK(env == &environment && (uintptr_t)array == 123);
+  if (copy && gw_host_jni_version != GW_JNI_8) *copy = JNI_FALSE;
+  return &empty_sentinel;
+}
+
+static void release_empty(JNIEnv *env, jintArray array, jint *value, jint mode) {
+  CHECK(env == &environment && (uintptr_t)array == 123);
+  CHECK(value == &empty_sentinel && mode == JNI_ABORT);
+}
+
+static void jni_extensions(void) {
+  const jint versions[] = {GW_JNI_8, GW_JNI_LEGACY_MAX, GW_JNI_21, GW_JNI_24};
+  for (size_t i = 0; i < sizeof versions / sizeof versions[0]; ++i) {
+    CHECK(gw_jni_routed_slots(versions[i]) == 233 + i);
+    CHECK(full_guest_start(&bridge, versions[i]) == 0);
+    for (size_t j = 0; j < sizeof versions / sizeof versions[0]; ++j) {
+      void *env = (void *)(uintptr_t)1;
+      CHECK(fg_vm->GetEnv(&fg_vm, &env, versions[j]) ==
+            (j <= i ? JNI_OK : JNI_EVERSION));
+      CHECK(env == (j <= i ? &fg_env : NULL));
+    }
+  }
+  CHECK(gw_jni_negotiate(GW_JNI_24) == GW_JNI_LEGACY_MAX);
+  CHECK(!gw_jni_routed_slots(0x00110000));
+  CHECK(!gw_jni_routed_slots(0x00190000));
+  CHECK(full_guest_start(&bridge, 0x00110000) == EPROTO);
+  CHECK(full_guest_start(&bridge, 0x00190000) == EPROTO);
+
+  /* Exercise the generated RPC and token decoding without allocating a
+     multi-gigabyte Java string. No truncation to the older jsize result. */
+  struct {
+    struct JNINativeInterface base;
+    void *module, *virtual_thread;
+    jlong (*length)(JNIEnv *, jstring);
+  } extended = {.base = vm, .length = long_utf_length};
+  extended.base.GetIntArrayElements = empty_elements;
+  extended.base.ReleaseIntArrayElements = release_empty;
+  environment = &extended.base;
+  gw_host_jni_version = GW_JNI_24;
+  jobject token = fh_add_ref(&service_context, (jobject)(uintptr_t)123, H_GLOBAL);
+  CHECK(token);
+  jlong (*length)(JNIEnv *, jstring) =
+      ((void **)fg_env)[GW_JNI_SLOT_UTF_LENGTH_LONG];
+  CHECK(length(&fg_env, (jstring)token) == INT64_C(0x1000000ab));
+  for (size_t i = 0; i < sizeof versions / sizeof versions[0]; ++i) {
+    gw_host_jni_version = versions[i];
+    CHECK(full_guest_start(&bridge, versions[i]) == 0);
+    jboolean copy = 0x5a;
+    jint *ptr = fg_env->GetIntArrayElements(&fg_env, (jintArray)token, &copy);
+    CHECK(ptr == &empty_sentinel);
+    CHECK(copy == (versions[i] == GW_JNI_8 ? 0x5a : JNI_FALSE));
+    fg_env->ReleaseIntArrayElements(&fg_env, (jintArray)token, ptr, JNI_ABORT);
+  }
+  fh_drop_token(token);
+  environment = &vm;
+}
+
 int main(void) {
   guest_image_registry();
   gw_host_bridge = &bridge;
@@ -505,6 +569,7 @@ int main(void) {
   atomic_store(&mode, 0);
 
   atomic_store(&tls_scope, 0);
+  jni_extensions();
   atomic_store(&stop_server, 1);
   assert(!pthread_join(worker, NULL));
   CHECK(domain_starts == 2);

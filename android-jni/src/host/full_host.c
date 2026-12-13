@@ -577,7 +577,9 @@ static void *attached_helper(void *opaque) {
 #if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
   if (rc == JNI_OK && gw_active_peer_router) {
     if (gw_active_peer_router(env, w->peer.low, w->peer.high,
-                              w->peer.private_env, 235, w->peer.tp)) {
+                              w->peer.private_env,
+                              gw_jni_routed_slots(gw_host_jni_version),
+                              w->peer.tp)) {
       (*env)->PopLocalFrame(env, NULL);
       rc = JNI_ERR;
     } else {
@@ -748,7 +750,7 @@ static int start_bridge(struct full_bridge **bridge, JNIEnv *env,
   jint host_version = (*env)->GetVersion(env);
   gw_host_jni_version = gw_jni_negotiate(host_version);
   if (options->flags & GW_HOST_VM_ENV) {
-    if (host_version != GW_JNI_21) return JNI_ERR;
+    if (!gw_jni_routed_slots(host_version)) return JNI_ERR;
     gw_host_jni_version = host_version;
   }
   if (gw_host_jni_version < JNI_VERSION_1_6) {

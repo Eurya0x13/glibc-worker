@@ -28,7 +28,17 @@ struct fg_extended_table {
   struct JNINativeInterface base;
   jobject (*GetModule)(JNIEnv *, jclass);
   jboolean (*IsVirtualThread)(JNIEnv *, jobject);
+  jlong (*GetStringUTFLengthAsLong)(JNIEnv *, jstring);
 };
+
+_Static_assert(offsetof(struct fg_extended_table, GetModule) ==
+                   GW_JNI_SLOT_MODULE * sizeof(void *) &&
+                   offsetof(struct fg_extended_table, IsVirtualThread) ==
+                   GW_JNI_SLOT_VIRTUAL * sizeof(void *) &&
+                   offsetof(struct fg_extended_table, GetStringUTFLengthAsLong) ==
+                   GW_JNI_SLOT_UTF_LENGTH_LONG * sizeof(void *) &&
+                   sizeof(struct fg_extended_table) == GW_JNI_MAX_SLOTS * sizeof(void *),
+               "Guest JNI extension table layout");
 
 static const struct fg_extended_table fg_table;
 __thread struct gw_guest_env_box fg_env_box = {.env = &fg_table.base};

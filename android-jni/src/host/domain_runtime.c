@@ -813,12 +813,13 @@ int gw_domain_context_start(struct host_context *host) {
       c->vm_callout = gw_host_vm_callout;
       c->vm_active_context = c;
     }
+    size_t slots = gw_jni_routed_slots(gw_host_jni_version);
     int rc = gw_active_slot_router
                  ? gw_active_slot_router(host->env, e->stack_low, e->stack_high,
-                                         c->guest_env, 235, &c->vm_active_context,
-                                         gw_active_vm_slots)
+                                         c->guest_env, slots,
+                                         &c->vm_active_context, gw_active_vm_slots)
                  : gw_active_env_router(host->env, e->stack_low, e->stack_high,
-                                        c->guest_env, 235);
+                                        c->guest_env, slots);
     if (rc) {
       c->vm_active_context = NULL;
       c->vm_callout = NULL;

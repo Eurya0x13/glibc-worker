@@ -458,7 +458,11 @@ def verify(
     }
     if group == "coverage":
         # Older SDKs end with the five invocation slots at indices 230..234.
-        count = 236 if slots.get(235, {}).get("name") == "IsVirtualThread" else 235
+        count = 235
+        for name in ("IsVirtualThread", "GetStringUTFLengthAsLong"):
+            if slots.get(count, {}).get("name") != name:
+                break
+            count += 1
         if set(slots) != set(range(count)):
             raise ValueError("Incomplete JNI/VM slot inventory")
 

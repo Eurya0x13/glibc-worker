@@ -12,6 +12,7 @@
 #if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
 #include "array_copy_abi.h"
 #include "direct_callout.h"
+#include "jni_capabilities.h"
 static _Atomic(gw_jni_env_router_v1) offered_router;
 static _Atomic(gw_jni_slot_router_v1) offered_slot_router;
 static _Atomic(gw_jni_slot_router_v1) offered_array_router;
@@ -19,7 +20,7 @@ static _Atomic(gw_jni_peer_router_v1) offered_peer_router;
 extern gw_jni_peer_router_v1 gw_active_peer_router __attribute__((visibility("hidden")));
 gw_jni_env_router_v1 gw_active_env_router __attribute__((visibility("hidden")));
 gw_jni_slot_router_v1 gw_active_slot_router __attribute__((visibility("hidden")));
-extern const struct gw_jni_route_slot_v1 gw_host_vm_slots[235]
+extern const struct gw_jni_route_slot_v1 gw_host_vm_slots[GW_JNI_MAX_SLOTS]
     __attribute__((visibility("hidden")));
 const struct gw_jni_route_slot_v1 *gw_active_vm_slots
     __attribute__((visibility("hidden"))) = gw_host_vm_slots;
@@ -30,7 +31,7 @@ const struct gw_jni_route_slot_v1 *gw_active_vm_slots
 int fh_enable_vm_array_cache(void) {
   gw_jni_slot_router_v1 change = atomic_load(&offered_array_router);
   if (!change || !gw_active_slot_router) return 0;
-  static struct gw_jni_route_slot_v1 slots[235];
+  static struct gw_jni_route_slot_v1 slots[GW_JNI_MAX_SLOTS];
   memcpy(slots, gw_host_vm_slots, sizeof slots);
   for (size_t i = offsetof(struct JNINativeInterface, GetBooleanArrayElements);
        i <= offsetof(struct JNINativeInterface, ReleaseDoubleArrayElements);

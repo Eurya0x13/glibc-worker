@@ -13,6 +13,10 @@
 
 typedef void (*discard_result)(struct host_context *, jobject, const void *);
 
+/* HotSpot 8 leaves isCopy untouched on empty primitive arrays. Never read
+ * the caller's potentially uninitialized output to preserve that behavior. */
+#define GW_COPY_UNSET ((jboolean)2)
+
 struct rpc_result {
   discard_result discard;
   jobject owner, token;
@@ -245,7 +249,7 @@ static void pointer_result(struct jni_callback *call, jobject owner,
              (struct rpc_result){.discard = discard,
                                  .owner = owner,
                                  .value = value,
-                                 .copy_out = (jboolean *)call->request->a[1].l,
+                                 .copy_out = copy == GW_COPY_UNSET ? NULL : (jboolean *)call->request->a[1].l,
                                  .copy = copy});
   call->request->result.l = (jobject)value;
 }
@@ -900,7 +904,7 @@ _Static_assert(sizeof(struct gw_jni_route_slot_v1) == 16 &&
 #define GW_ROUTE_METHOD(name)                                                 \
   [GW_SLOT_INDEX(name)] = {(const void *)gw_host_callout, (uintptr_t)slot_##name}
 __attribute__((visibility("hidden")))
-const struct gw_jni_route_slot_v1 gw_host_vm_slots[235] = {
+const struct gw_jni_route_slot_v1 gw_host_vm_slots[GW_JNI_MAX_SLOTS] = {
 #include "generated/host-routes.inc"
 };
 #undef GW_ROUTE_METHOD

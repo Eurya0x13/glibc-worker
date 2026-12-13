@@ -30,7 +30,8 @@ _Static_assert(FB_DEPTH == GW_HANDOFF_DEPTH,
 #define FB_SYMBOL_CAPACITY 256
 /* Preserve the existing 230 JNI and five invocation API indices. */
 #define FB_API_IS_VIRTUAL_THREAD 235
-#define FB_APIS 236
+#define FB_API_UTF_LENGTH_LONG 236
+#define FB_APIS 237
 #if GW_RPC_PROFILE || defined(GW_TEST_JNI_COVERAGE)
 #define FB_TRACK_JNI_HITS 1
 #else
