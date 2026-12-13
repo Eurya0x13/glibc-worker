@@ -307,9 +307,8 @@ from the matching JDK to replace, chain and restore `GetLongField`,
 `ReleaseIntArrayElements`, `MonitorEnter` and `MonitorExit` on the live VM.
 Expect `BOUNDARY_JVMTI calls=1 restored=1` on each side. Only reads on the
 test receiver count. The `other_reads` field records unrelated reads on the
-same thread while the table is installed. Bionic and Guest
-with VM handles report `static_a=1 static_v=1`. The Guest token path
-decodes both calls into argument arrays and reports `static_a=2 static_v=0`.
+same thread while the table is installed. Both Bionic and Guest report
+`static_a=1 static_v=1` for the two distinct call forms.
 Each side must also report `get=1 release=1` for the small integer array and
 `enter=1 exit=1` for the monitor pair.
 

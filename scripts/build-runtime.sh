@@ -2,7 +2,8 @@
 # Compose project builds; project-specific staging lives with each project.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-eval "$(python3 scripts/target.py --shell)"
+target_env=$(python3 scripts/target.py --shell)
+eval "$target_env"
 ndk=$(python3 scripts/target.py --ndk)
 ccndk="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/${GW_NDK_TRIPLET}29-clang"
 contexts=${GW_CONTEXTS:-16}
@@ -142,7 +143,7 @@ if ((level >= 2)); then
 fi
 
 cp LICENSE "$out/licenses/LICENSE"
-printf '%s\n' "abi=$GW_ABI" "projects=$module" "contexts=$contexts" \
+printf '%s\n' "abi=$GW_ABI" "projects=$owner" "contexts=$contexts" \
   "binding_backend=$binding_backend" \
   "rpc_profile=$rpc_profile" "rpc_spin_ns=$rpc_spin_ns" \
   "futex_wake_filter=$wake_filter" "rpc_ready_poll=$ready_poll" >"$out/build.properties"

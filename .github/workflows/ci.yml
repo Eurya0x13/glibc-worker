@@ -194,6 +194,10 @@ jobs:
             --android-jni-prefix "android-jni/build/$GW_ABI/install" \
             --output "$sdk_build/ci-sdk"
           (cd "$sdk_build/borrowed" && sha256sum --check SHA256SUMS)
+          python3 jvm-jni/tests/borrowed/build_test.py
+          python3 android-jni/tests/check-boundary.py --require-carrier \
+            --library "$sdk_build/borrowed/libglibc_bridge.so" \
+            --helpers "$sdk_build/borrowed/glibc-bridge-helpers.jar"
           python3 android-jni/tests/runtime-aliases.py --package "$sdk_build/borrowed" \
             --helpers "$sdk_build/borrowed/glibc-bridge-helpers.jar" --release-package --runner qemu-aarch64
 

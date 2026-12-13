@@ -7,6 +7,7 @@ import subprocess
 from zipfile import ZipFile
 
 parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--require-carrier", action="store_true")
 parser.add_argument("--library", type=Path, required=True)
 parser.add_argument("--helpers", type=Path, required=True)
 parser.add_argument(
@@ -25,6 +26,8 @@ dynamic = subprocess.check_output(
 for name in ("gw_jni_register_vm_adapter", "gw_host_lifecycle_register_adapter"):
     assert name not in symbols, name
 carrier = "gw_jni_set_carrier_router_v1" in symbols
+if args.require_carrier:
+    assert carrier, "missing BambooJDK carrier router"
 if carrier:
     for name in ("vm_compat_enter", "vm_compat_leave",
                  "fh_decode_method", "fh_add_entry_refs", "gw_entry_refs_", "gw_id_intern"):
@@ -49,6 +52,7 @@ with ZipFile(args.helpers) as jar:
 args.output.parent.mkdir(parents=True, exist_ok=True)
 result = {
     "result": "PASS",
+    "bamboo_carrier": carrier,
     "private_jre_symbols": False,
     "private_jre_dependency": False,
     "helper_classes": classes,
