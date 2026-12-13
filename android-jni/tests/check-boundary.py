@@ -22,11 +22,16 @@ symbols = subprocess.check_output(
 dynamic = subprocess.check_output(
     ["readelf", "-d", str(args.library)], text=True
 )
-assert "gw_jni_register_vm_adapter" in symbols
-for version in (1, 2, 3, 5):
-    assert f"gw_jni_get_guest_stubs_v{version}" in symbols
-for router in ("env", "peer"):
-    assert f"gw_jni_set_{router}_router_v1" in symbols
+for name in ("gw_jni_register_vm_adapter", "gw_host_lifecycle_register_adapter"):
+    assert name not in symbols, name
+carrier = "gw_jni_set_carrier_router_v1" in symbols
+if carrier:
+    for name in ("vm_compat_enter", "vm_compat_leave",
+                 "fh_decode_method", "fh_add_entry_refs", "gw_entry_refs_", "gw_id_intern"):
+        assert name not in symbols, name
+assert "gw_jni_get_guest_stubs_v5" in symbols
+for router in ("env", "peer", "slot", "array"):
+    assert f"gw_jni_set_{router}_router_v1" not in symbols
 assert "gw_loader_query" in symbols
 assert "gw_jre17_adapter" not in symbols
 assert "gw_jvm_jni_register" not in symbols

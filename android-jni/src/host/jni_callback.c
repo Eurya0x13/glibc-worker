@@ -405,11 +405,12 @@ static void co_ExceptionClear(void *opaque) {
 
 static inline int co_ref_try_fast(struct host_context *c, jobject ref,
                                   jobject *out) {
+  (void)c;
   if (gw_vm_handles || !ref) {
     *out = ref;
     return 1;
   }
-#if GW_ENTRY_LOCAL_REFERENCES
+#if GW_ENTRY_LOCAL_REFERENCES && !GW_BAMBOO_CARRIER
   if (__builtin_expect(gw_entry_ref_tagged(ref), 1)) {
     jobject resolved = gw_entry_ref_fast_resolve(c->entry_ref, ref);
     if (__builtin_expect(resolved != NULL, 1)) {
@@ -429,6 +430,7 @@ static inline jobject co_ref(struct host_context *c, jobject ref) {
   return fh_ref(c, ref);
 }
 
+#if !GW_BAMBOO_CARRIER
 static __attribute__((noinline)) jint call_int_decoded(struct host_context *c,
                                                        jobject obj,
                                                        jmethodID method,
@@ -446,11 +448,16 @@ static __attribute__((noinline)) jint call_int_decoded(struct host_context *c,
   return host_jni(c)->CallIntMethodA(c->env, receiver, mid, values);
 }
 
+#endif
+
 static jint co_CallIntMethodA(void *opaque, jobject obj, jmethodID method,
                               const jvalue *args, uint64_t module) {
   struct host_context *c = opaque;
   struct direct_callback_state saved = begin_direct_callback(c, module, &errno);
-  jmethodID mid = gw_vm_handles ? method :
+#if GW_BAMBOO_CARRIER
+  jint result = host_jni(c)->CallIntMethodA(c->env, obj, method, args);
+#else
+  jmethodID mid =
       fh_cached_primitive_method(c, (jobject)method, args);
   jobject receiver;
   jint result;
@@ -459,15 +466,17 @@ static jint co_CallIntMethodA(void *opaque, jobject obj, jmethodID method,
   } else {
     result = call_int_decoded(c, obj, method, args);
   }
+#endif
   return end_direct_callback(c, saved) ? 0 : result;
 }
 
 static inline int co_field_id_try_fast(struct host_context *c, jfieldID fid,
                                        jfieldID *out) {
-  if (gw_vm_handles) {
-    *out = fid;
-    return 1;
-  }
+#if GW_BAMBOO_CARRIER
+  (void)c;
+  *out = fid;
+  return 1;
+#else
   jobject tok = (jobject)fid;
   if (!tok) {
     *out = NULL;
@@ -487,6 +496,7 @@ static inline int co_field_id_try_fast(struct host_context *c, jfieldID fid,
     }
   }
   return 0;
+#endif
 }
 
 static inline jfieldID co_field_id(struct host_context *c, jfieldID fid) {

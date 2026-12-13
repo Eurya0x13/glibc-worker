@@ -35,6 +35,9 @@ pub fn build(b: *std.Build) void {
         .stack_protector = false,
         .link_libc = true,
     });
+    const options = b.addOptions();
+    options.addOption(bool, "vm_handles", b.option(bool, "vm-handles", "Use HotSpot handles") orelse false);
+    module.addOptions("store_options", options);
     module.addImport("handoff_frame", frame);
     module.addImport("jni_layout", layout);
     module.addImport("bootstrap_wire", bootstrap_wire);

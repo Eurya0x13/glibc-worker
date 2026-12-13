@@ -41,9 +41,14 @@ _Static_assert(offsetof(struct fg_extended_table, GetModule) ==
                "Guest JNI extension table layout");
 
 static const struct fg_extended_table fg_table;
+#ifdef GW_JNI_BORROWED_SERVICE
+__thread struct gw_guest_env_box fg_env_box;
+const void *fg_guest_entries(void) { return &fg_table; }
+#else
 __thread struct gw_guest_env_box fg_env_box = {.env = &fg_table.base};
+#endif
 
-#if GW_DIRECT_HANDOFF && defined(__aarch64__)
+#ifdef GW_JNI_BORROWED_SERVICE
 static __thread JNIEnv *peer_env;
 
 static int prepare_peer(struct fb_context *c, const JavaVMAttachArgs *args) {
@@ -60,7 +65,7 @@ static int prepare_peer(struct fb_context *c, const JavaVMAttachArgs *args) {
   c->peer.low = low;
   c->peer.high = low + size;
   c->peer.tp = gw_guest_tp();
-  c->peer.private_env = &fg_env;
+  c->peer.entries = fg_guest_entries();
   c->peer.name = args ? args->name : NULL;
   c->peer.group = args ? args->group : NULL;
   return JNI_OK;
@@ -68,14 +73,20 @@ static int prepare_peer(struct fb_context *c, const JavaVMAttachArgs *args) {
 #endif
 
 JNIEnv *fg_entry_env(void) {
-#if GW_DIRECT_HANDOFF
-  if (fg_env_box.dctx) return fg_env_box.dctx->guest_env;
-#if defined(__aarch64__)
-  if (peer_env) return peer_env;
-#endif
-#endif
+#ifdef GW_JNI_BORROWED_SERVICE
+  return fg_env_box.dctx ? fg_env_box.dctx->guest_env : peer_env;
+#else
   return &fg_env;
+#endif
 }
+
+/* The VM validated its real JNIEnv before selecting this GNU entry. The
+ * carrier state lives in GNU TLS and cannot be derived from the JVM handle. */
+#if GW_DIRECT_HANDOFF && !FB_TRACK_JNI_HITS
+static inline const struct gw_guest_env_box *fg_current(JNIEnv *env) {
+  return env && env == fg_entry_env() ? &fg_env_box : NULL;
+}
+#endif
 
 __thread uint64_t gmodule;
 #if GW_RPC_PROFILE
@@ -158,8 +169,8 @@ static int metrics_connect(void) {
 static inline jvalue fg_invoke(JNIEnv *env, int api, const jvalue *args,
                                unsigned count, size_t slot, char result) {
 #if GW_DIRECT_HANDOFF && defined(__aarch64__) && !FB_TRACK_JNI_HITS
-  if (env && *env == &fg_table.base) {
-    const struct gw_guest_env_box *ge = (const struct gw_guest_env_box *)env;
+  const struct gw_guest_env_box *ge = fg_current(env);
+  if (ge) {
     const struct gw_host_callout_table *co = ge->callout;
     if (co && ge->depth >= 0 && ge->owner_tp == gw_guest_tp() &&
         ge->dctx->vm_callout) {
@@ -234,9 +245,9 @@ static jint fg_attach_common(JavaVM *vm, JNIEnv **env, void *opaque,
     *env = fg_entry_env();
     return JNI_OK;
   }
-  if (args && args->group && !(G->peer_router && G->native_handles)) {
-    return JNI_ERR; /* A bridge token cannot be passed to the VM as a global. */
-  }
+#ifndef GW_JNI_BORROWED_SERVICE
+  if (args && args->group) return JNI_ERR;
+#endif
 
   struct fb_context *c;
   int i = fb_reserve_context(G, &c);
@@ -253,17 +264,16 @@ static jint fg_attach_common(JavaVM *vm, JNIEnv **env, void *opaque,
     c->origin = 1;
     c->daemon = daemon;
     c->guest_tid = (int)syscall(SYS_gettid);
-#if GW_DIRECT_HANDOFF && defined(__aarch64__)
-    if (G->peer_router) {
-      if (prepare_peer(c, args) != JNI_OK) {
-        atomic_store_explicit(&c->state, FB_FREE, memory_order_release);
-        return JNI_ERR;
-      }
-    } else
-#endif
+#ifdef GW_JNI_BORROWED_SERVICE
+    if (prepare_peer(c, args) != JNI_OK) {
+      atomic_store_explicit(&c->state, FB_FREE, memory_order_release);
+      return JNI_ERR;
+    }
+#else
     if (args && args->name) {
       snprintf(c->name, sizeof c->name, "%s", args->name);
     }
+#endif
 
     atomic_store_explicit(&c->state, FB_GUEST_ATTACH, memory_order_release);
     fb_event_notify(&G->host_control);
@@ -287,8 +297,8 @@ static jint fg_attach_common(JavaVM *vm, JNIEnv **env, void *opaque,
       fb_event_wait(&c->guest_event, observed);
     }
 
-#if GW_DIRECT_HANDOFF && defined(__aarch64__)
-    if (G->peer_router) peer_env = c->peer.public_env;
+#ifdef GW_JNI_BORROWED_SERVICE
+    peer_env = c->peer.public_env;
 #endif
     gid = i;
     gdepth = 0;
@@ -335,7 +345,7 @@ static jint fg_detach(JavaVM *vm) {
   fg_profile_leave();
 #endif
   jint result = c->attach_result;
-#if GW_DIRECT_HANDOFF && defined(__aarch64__)
+#ifdef GW_JNI_BORROWED_SERVICE
   peer_env = NULL;
 #endif
   gid = -1;

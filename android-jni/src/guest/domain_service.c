@@ -527,7 +527,11 @@ static void serve(void *argument) {
   gmodule = 0;
 #if GW_DIRECT_HANDOFF
   c->direct_context = w;
+#ifdef GW_JNI_BORROWED_SERVICE
+  c->guest_entries = fg_guest_entries();
+#else
   c->guest_env = &fg_env;
+#endif
   c->guest_depth = &gdepth;
   c->guest_module = &gmodule;
   c->guest_execute_direct = fg_execute_direct;

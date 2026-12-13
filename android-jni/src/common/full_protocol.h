@@ -84,7 +84,8 @@ struct fb_context {
       const char *name;
       jobject group;
       uintptr_t low, high, tp;
-      JNIEnv *private_env, *public_env;
+      const void *entries;
+      JNIEnv *public_env;
     } peer;
   };
   _Atomic(uintptr_t) host_private;
@@ -116,7 +117,6 @@ struct full_bridge {
   _Atomic int live_closures;
   _Atomic int active_modules, peak_modules, failed_loads, id_cache_weak;
   _Atomic int image_opens, image_closes;
-  int peer_router, native_handles;
 };
 
 /* Inline capacities are initial reservations, not execution limits. Published

@@ -15,13 +15,15 @@ comptime {
     _ = @import("command_frame.zig");
     _ = @import("code_origin.zig");
     _ = @import("direct_handoff.zig");
-    _ = @import("entry_references.zig");
+    if (!@import("store_options").vm_handles) {
+        _ = @import("entry_references.zig");
+        _ = @import("id_intern.zig");
+    }
     _ = @import("forward_entry.zig");
     _ = @import("host_lifecycle.zig");
     _ = @import("load_transaction.zig");
     _ = @import("registration_store.zig");
     _ = @import("retirement.zig");
-    _ = @import("id_intern.zig");
     @import("jni_layout").exportParser();
     _ = @import("bootstrap_wire");
     _ = @import("slot_store.zig");

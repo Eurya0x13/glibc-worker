@@ -61,7 +61,7 @@ struct host_context {
   int id, depth, local_depth, critical, command_error, marshal_error, emergency;
   int entry_local_depth, entry_vm_frame_pushed;
   uint64_t module;
-#if GW_ENTRY_LOCAL_REFERENCES
+#if GW_ENTRY_LOCAL_REFERENCES && !GW_BAMBOO_CARRIER
   struct entry_local_frame *entry_ref;
 #endif
   uint64_t unloading_module;
@@ -71,12 +71,14 @@ struct host_context {
   const uint64_t *guest_module;
   int *host_errno;
 #endif
+#if !GW_BAMBOO_CARRIER
   uint64_t field_cache_epoch;
   uint64_t ref_cache_epoch;
   uint64_t method_cache_epoch;
   struct field_cache_entry field_cache[GW_FIELD_CACHE_SLOTS];
   struct ref_cache_entry ref_cache[GW_REF_CACHE_SLOTS];
   struct method_cache_entry method_cache[GW_METHOD_CACHE_SLOTS];
+#endif
   char diagnostic[512];
 };
 
@@ -108,7 +110,6 @@ struct binding {
 #if GW_ENTRY_LOCAL_REFERENCES
   int entry_local;
 #if defined(__aarch64__)
-  uint8_t fast_ref_mask;
   uint8_t fast_callin; /* 1 = full (FP or stack), 2 = int registers only */
   uint16_t fast_slot;
 #endif
@@ -124,8 +125,8 @@ struct binding {
 extern struct full_bridge *gw_host_bridge;
 extern JavaVM *gw_host_vm;
 extern jint gw_host_jni_version;
-#if GW_ENTRY_LOCAL_REFERENCES && defined(__aarch64__) && !GW_RPC_PROFILE
-extern int gw_vm_handles;
+#if GW_BAMBOO_CARRIER
+#define gw_vm_handles 1
 int fh_enable_vm_array_cache(void);
 #else
 #define gw_vm_handles 0
@@ -135,6 +136,32 @@ extern _Atomic uint64_t gw_host_field_epoch;
 extern _Atomic uint64_t gw_host_method_epoch;
 extern jclass gw_host_helper_class;
 extern jmethodID gw_host_describe_method, gw_host_declaring_method;
+#if GW_BAMBOO_CARRIER
+/* No token store or ID cache is linked into the VM-owned library. */
+static inline jobject fh_add_ref(struct host_context *c, jobject ref, int kind) {
+  (void)c;
+  (void)kind;
+  return ref;
+}
+static inline jobject fh_ref(struct host_context *c, jobject ref) {
+  (void)c;
+  return ref;
+}
+static inline void *fh_id(struct host_context *c, jobject id, int kind) {
+  (void)c;
+  (void)kind;
+  return (void *)id;
+}
+static inline void fh_drop_token(jobject token) { (void)token; }
+static inline void fh_drop_locals(struct host_context *c, int depth) {
+  (void)c;
+  (void)depth;
+}
+static inline void sweep_ids(JNIEnv *env, int all) {
+  (void)env;
+  (void)all;
+}
+#else
 jobject fh_add_ref(struct host_context *, jobject, int);
 #if GW_ENTRY_LOCAL_REFERENCES
 int fh_add_entry_refs(struct host_context *, struct entry_local_frame *,
@@ -142,26 +169,28 @@ int fh_add_entry_refs(struct host_context *, struct entry_local_frame *,
 #endif
 void fh_add_local_args(struct host_context *, jvalue *, const int *slots,
                        int count);
-jobject fh_add_id(struct host_context *, void *, int, const char *, jclass);
-jobject fh_cached_id(struct host_context *, void *, int, const char *, jclass);
 jobject fh_ref(struct host_context *, jobject);
 void *fh_id(struct host_context *, jobject, int);
-void fh_throw(JNIEnv *, enum fb_failure, const char *);
 void fh_drop_token(jobject);
+void fh_drop_locals(struct host_context *, int);
+void sweep_ids(JNIEnv *, int);
+#endif
+jobject fh_add_id(struct host_context *, void *, int, const char *, jclass);
+jobject fh_cached_id(struct host_context *, void *, int, const char *, jclass);
+void fh_throw(JNIEnv *, enum fb_failure, const char *);
 
 enum { GW_DOMAIN_CONTEXT_BUSY = 1 };
 
 int gw_domain_context_start(struct host_context *);
 int gw_domain_context_stop(struct host_context *, int thread_exiting);
-void fh_drop_locals(struct host_context *, int);
 int fh_on_shutdown_owner(void);
 int fh_release_application_context(JNIEnv *env);
-void sweep_ids(JNIEnv *, int);
 jclass fh_declaring_class(struct host_context *, jobject);
 jobject fh_add_reflected_method(struct host_context *, jmethodID, jobject,
                                 jclass);
 int fh_decode(struct host_context *, jobject, jobject, char, jvalue *);
 
+#if !GW_BAMBOO_CARRIER
 static inline size_t fh_token_cache_index(jobject token, size_t slots) {
   uintptr_t bits = (uintptr_t)token;
   return (size_t)((bits ^ (bits >> 32) ^ (bits >> 16)) & (slots - 1));
@@ -184,6 +213,8 @@ static inline jmethodID fh_cached_primitive_method(struct host_context *c,
              ? entry->value
              : NULL;
 }
+
+#endif
 
 jmethodID fh_decode_method(struct host_context *, jobject, jobject, char,
                            jvalue *);

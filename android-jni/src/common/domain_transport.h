@@ -86,6 +86,7 @@ struct jni_domain_context {
   int *guest_depth;
   uint64_t *guest_module;
   void (*guest_execute_direct)(struct fb_call *);
+  const void *guest_entries; /* Immutable GNU targets, never a second JNIEnv. */
 #endif
 };
 

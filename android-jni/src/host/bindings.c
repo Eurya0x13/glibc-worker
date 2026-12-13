@@ -40,12 +40,19 @@ static void pack_native_arguments(struct host_context *c,
                                   const struct binding *b, void **values,
                                   jvalue *args,
                                   struct entry_local_frame *entry_ref) {
+#if !GW_BAMBOO_CARRIER
   int slots[FB_ARGS + 1];
   int count = 0;
+#else
+  (void)c;
+  (void)entry_ref;
+#endif
   args[0].l = *(jobject *)values[1];
+#if !GW_BAMBOO_CARRIER
   if (args[0].l) {
     slots[count++] = 0;
   }
+#endif
 
   for (int i = 0; i < b->ffi->plan.count; i++) {
     jvalue *arg = &args[i + 1];
@@ -77,15 +84,17 @@ static void pack_native_arguments(struct host_context *c,
         break;
       default:
         *arg = (jvalue){.l = *(jobject const *)value};
+#if !GW_BAMBOO_CARRIER
         if (arg->l) {
           slots[count++] = i + 1;
         }
+#endif
         break;
     }
   }
 
+#if !GW_BAMBOO_CARRIER
 #if GW_ENTRY_LOCAL_REFERENCES
-  if (gw_vm_handles) return;
   if (entry_ref && fh_add_entry_refs(c, entry_ref, args, slots, count)) {
     return;
   }
@@ -99,6 +108,7 @@ static void pack_native_arguments(struct host_context *c,
   } else if (count > 1) {
     fh_add_local_args(c, args, slots, count);
   }
+#endif
 }
 
 /* Preserve the Java exception and promote only the returned local
@@ -210,7 +220,7 @@ static void ffi_native(ffi_cif *cif, void *result, void **values,
       b->origin.retention == FB_CODE_INDEPENDENT ? b->origin.module : 0;
 #if !defined(GW_DOMAIN_NONLOCAL) && !GW_RPC_PROFILE
   void *locals = NULL;
-#if GW_ENTRY_LOCAL_REFERENCES
+#if GW_ENTRY_LOCAL_REFERENCES && !GW_BAMBOO_CARRIER
   struct entry_local_frame entry_ref;
   locals = b->entry_local ? &entry_ref : NULL;
 #endif
@@ -343,13 +353,6 @@ _Static_assert(sizeof(struct gw_jni_guest_stubs_v1) == 32 &&
                    GW_ARM64_FAST_STUB_STRIDE == 16 &&
                    sizeof(gw_arm64_fast_bindings[0]) == 8,
                "Guest wrapper ABI v1");
-static const struct gw_jni_guest_stubs_v1 guest_stubs = {
-    1, sizeof guest_stubs, gw_arm64_fast_stubs, gw_arm64_fast_bindings,
-    gw_arm64_guest_slot_dispatch};
-static const struct gw_jni_guest_stubs_v1 guest_tls_stubs = {
-    2, sizeof guest_tls_stubs, gw_arm64_fast_stubs, gw_arm64_fast_bindings,
-    gw_arm64_guest_tls_dispatch};
-
 static int alloc_fast_slot(struct binding *b, unsigned tag) {
   for (int w = 0; w < GW_ARM64_FAST_SLOTS / 64; w++) {
     uint64_t cur =
@@ -394,10 +397,7 @@ struct gw_fast_callin_state {
   int saved_entry_depth;
   int saved_entry_pushed;
   int saved_marshal_error;
-  union {
-    struct entry_local_frame entry_ref;
-    _Atomic uint64_t *lease;
-  };
+  _Atomic uint64_t *lease;
 };
 
 _Static_assert(offsetof(struct gw_fast_callin_state, guest_env) == 0 &&
@@ -415,30 +415,6 @@ static __attribute__((noinline, cold)) void fast_callin_throw_quarantined(
     if (error) {
       (*env)->ThrowNew(env, error, "Guest bridge quarantined; discard process");
       (*env)->DeleteLocalRef(env, error);
-    }
-  }
-}
-
-static __attribute__((noinline, cold)) void fast_callin_refs_slow(
-    struct host_context *c, struct binding *b, uint64_t *xregs,
-    struct entry_local_frame *ef) {
-  int slots[8];
-  int count = 0;
-  unsigned mask = b->fast_ref_mask;
-  while (mask) {
-    int bit = __builtin_ctz(mask);
-    mask &= mask - 1;
-    int reg = bit + 1;
-    if (xregs[reg]) {
-      slots[count++] = reg;
-    }
-  }
-  if (!fh_add_entry_refs(c, ef, (jvalue *)xregs, slots, count)) {
-    if (count == 1) {
-      jvalue *arg = &((jvalue *)xregs)[slots[0]];
-      arg->l = fh_add_ref(c, arg->l, H_LOCAL);
-    } else if (count > 1) {
-      fh_add_local_args(c, (jvalue *)xregs, slots, count);
     }
   }
 }
@@ -476,31 +452,14 @@ static __attribute__((noinline, cold)) void fast_callin_frame_fail(
   atomic_fetch_add(&gw_host_bridge->errors, 1);
 }
 
-static __attribute__((noinline, cold)) void fast_callin_marshal_fail(
-    struct host_context *c, struct jni_domain_context *ctx, struct binding *b,
-    struct gw_fast_callin_state *state, struct gw_carrier_fast_tls *tls,
-    uint64_t provider, uintptr_t platform_tp, int next_depth) {
-  fh_drop_locals(c, next_depth);
-  *ctx->guest_module = state->saved_guest_module;
-  (*ctx->guest_depth)--;
-  c->depth--;
-  c->marshal_error = state->saved_marshal_error;
-  c->entry_vm_frame_pushed = state->saved_entry_pushed;
-  c->entry_local_depth = state->saved_entry_depth;
-  c->local_depth = state->saved_local_depth;
-  c->module = state->saved_module;
-  gw_domain_fast_leave_tls(tls, platform_tp);
-  fast_callin_unwind_scopes(b, state, tls, provider);
-}
-
-/* The wrapper owns the local frame only for a VM entry. Native handles
-   independently select the prepared module lease and leave xregs intact,
-   including SDK dispatch for array, FP and synchronized signatures. */
+/* Only the VM wrapper owns its native JNI frame. Full SDK entries
+ * still need lazy local frame management for stack/FP arguments. */
 enum callin_kind { SDK_FRAME, SDK_STACK_FRAME, VM_FRAME };
 static inline __attribute__((always_inline)) void *fast_callin_enter(
     struct binding *b, JNIEnv *env, uint64_t *xregs,
     struct gw_fast_callin_state *state, void **cache, enum callin_kind kind,
-    int native_handles, const void *stack_args) {
+    const void *stack_args) {
+  (void)xregs;
   /* The TLS object outlives context retirement. Only cache its address.
      The Host, domain and module guards below are checked on every call. */
   struct gw_carrier_fast_tls *tls = cache ? *cache : NULL;
@@ -520,11 +479,9 @@ static inline __attribute__((always_inline)) void *fast_callin_enter(
   uint64_t provider =
       b->origin.retention == FB_CODE_INDEPENDENT ? b->origin.module : 0;
   gw_binding_enter_fast(b, &b->active, &state->guard, &tls->binding_thread);
-  if (native_handles) {
-    state->lease = gw_dlopen_try_scope(&b->scope, tls->module_thread,
-                                        tls->quarantined);
-  }
-  if ((!native_handles || !state->lease) &&
+  state->lease = gw_dlopen_try_scope(&b->scope, tls->module_thread,
+                                      tls->quarantined);
+  if (!state->lease &&
       __builtin_expect(!gw_dlopen_scope_enter_cached(b->module,
                                                      &tls->module_thread), 0)) {
     gw_host_binding_guard_leave(&state->guard, &b->active);
@@ -572,7 +529,7 @@ static inline __attribute__((always_inline)) void *fast_callin_enter(
     uintptr_t sp = gw_arm64_argument_sp(
         ctx->exchange.stack_low, ctx->exchange.stack_high,
         ctx->exchange.guest.sp, b->stack_words);
-    if (!native_handles || !stack_args || !sp) {
+    if (!stack_args || !sp) {
       fast_callin_frame_fail(env, b, state, tls, provider, platform_tp,
                              FB_FAILURE_DEPTH);
       return NULL;
@@ -607,94 +564,13 @@ static inline __attribute__((always_inline)) void *fast_callin_enter(
   (*ctx->guest_depth)++;
   *ctx->guest_module = b->module;
 
-  /* The VM already supplied JNI handles rooted in its native wrapper.
-   * Do not allocate epochs or rewrite the incoming register image. */
-  if (native_handles) return (void *)b->guest;
-#ifndef GW_TEST_LOCAL_REF_COUNTS
-  if (__builtin_expect(
-          tls->epoch_end - tls->epoch_next >= 8 ||
-              gw_entry_refs_lease(&tls->epoch_next, &tls->epoch_end),
-          1)) {
-    uint64_t first = tls->epoch_next;
-    struct entry_local_frame *ef = &state->entry_ref;
-    ef->previous = c->entry_ref;
-    ef->first_epoch = first;
-    ef->level = next_depth;
-    ef->has_table_refs = 0;
-    ef->callback_live = 0;
-    ef->overflow = NULL;
-    // x1 is always the receiver or class. Most scalar methods have no
-    // other references, so consume it without a bit scan or indexed loads.
-    unsigned count = 0;
-    if (__builtin_expect(xregs[1] != 0, 1)) {
-      ef->references[0] = (jobject)(uintptr_t)xregs[1];
-      xregs[1] = (uintptr_t)gw_entry_ref_encode(first);
-      count = 1;
-    }
-    unsigned mask = b->fast_ref_mask & ~1U;
-    while (mask) {
-      int bit = __builtin_ctz(mask);
-      mask &= mask - 1;
-      int reg = bit + 1;
-      uint64_t val = xregs[reg];
-      if (val) {
-        ef->references[count] = (jobject)(uintptr_t)val;
-        xregs[reg] =
-            (uint64_t)(uintptr_t)gw_entry_ref_encode(first + (uint64_t)count);
-        count++;
-      }
-    }
-    ef->argc = count;
-    ef->live = count;
-    tls->epoch_next = first + (uint64_t)count;
-    c->entry_ref = ef;
-  } else
-#endif
-  {
-    fast_callin_refs_slow(c, b, xregs, &state->entry_ref);
-    if (__builtin_expect(c->marshal_error, 0)) {
-      fast_callin_marshal_fail(c, ctx, b, state, tls, provider, platform_tp,
-                               next_depth);
-      return NULL;
-    }
-  }
-
+  /* HotSpot roots and forwards the original arguments unchanged. */
   return (void *)b->guest;
-}
-
-static __attribute__((noinline, cold)) uint64_t fast_callin_leave_ref_slow(
-    struct host_context *c, struct binding *b,
-    struct gw_fast_callin_state *state, uint64_t raw_ret) {
-  JNIEnv *env = c->env;
-  jobject ref = NULL;
-  if (b->result == 'L' && raw_ret) {
-    jobject tok = (jobject)(uintptr_t)raw_ret;
-    if (gw_entry_ref_tagged(tok)) {
-      ref = gw_entry_ref_fast_resolve(c->entry_ref, tok);
-    }
-    if (!ref) {
-      ref = fh_ref(c, tok);
-    }
-  }
-  if (c->entry_vm_frame_pushed) {
-    ref = (*env)->PopLocalFrame(env, ref);
-  }
-#ifndef GW_TEST_LOCAL_REF_COUNTS
-  if (c->entry_ref == &state->entry_ref && !state->entry_ref.has_table_refs &&
-      !state->entry_ref.overflow) {
-    c->entry_ref = state->entry_ref.previous;
-  } else {
-    fh_drop_locals(c, state->saved_local_depth + 1);
-  }
-#else
-  fh_drop_locals(c, state->saved_local_depth + 1);
-#endif
-  return b->result == 'L' ? (uint64_t)(uintptr_t)ref : raw_ret;
 }
 
 static inline __attribute__((always_inline)) uint64_t fast_callin_leave(
     struct binding *b, struct gw_fast_callin_state *state, uint64_t raw_ret,
-    enum callin_kind kind, int native_handles) {
+    enum callin_kind kind) {
   struct host_context *c = state->host_ctx;
   struct jni_domain_context *ctx = state->domain_ctx;
   struct gw_carrier_fast_tls *tls = state->tls;
@@ -706,27 +582,11 @@ static inline __attribute__((always_inline)) uint64_t fast_callin_leave(
   c->depth--;
 
   uint64_t out = raw_ret;
-  if (native_handles) {
-    /* Only a non-VM wrapper can have pushed an extra lazy JNI frame. */
-    if (kind == SDK_FRAME && c->entry_vm_frame_pushed) {
-      jobject ref = b->result == 'L' ? (jobject)(uintptr_t)raw_ret : NULL;
-      ref = (*c->env)->PopLocalFrame(c->env, ref);
-      if (b->result == 'L') out = (uint64_t)(uintptr_t)ref;
-    }
-  } else
-#ifndef GW_TEST_LOCAL_REF_COUNTS
-  if (__builtin_expect(b->result != 'L' && !c->entry_vm_frame_pushed &&
-                           c->entry_ref == &state->entry_ref &&
-                           !state->entry_ref.has_table_refs &&
-                           !state->entry_ref.overflow,
-                       1)) {
-    c->entry_ref = state->entry_ref.previous;
-  } else {
-    out = fast_callin_leave_ref_slow(c, b, state, raw_ret);
+  if (kind == SDK_FRAME && c->entry_vm_frame_pushed) {
+    jobject ref = b->result == 'L' ? (jobject)(uintptr_t)raw_ret : NULL;
+    ref = (*c->env)->PopLocalFrame(c->env, ref);
+    if (b->result == 'L') out = (uint64_t)(uintptr_t)ref;
   }
-#else
-  out = fast_callin_leave_ref_slow(c, b, state, raw_ret);
-#endif
 
   c->marshal_error = state->saved_marshal_error;
   c->entry_vm_frame_pushed = state->saved_entry_pushed;
@@ -738,7 +598,7 @@ static inline __attribute__((always_inline)) uint64_t fast_callin_leave(
   if (__builtin_expect(state->provider != 0, 0)) {
     gw_dlopen_scope_leave_cached(state->provider, tls->module_thread);
   }
-  if (native_handles && state->lease) {
+  if (state->lease) {
     gw_dlopen_end_scope(&b->scope, state->lease);
   } else {
     gw_dlopen_scope_leave_cached(b->module, tls->module_thread);
@@ -750,99 +610,34 @@ static inline __attribute__((always_inline)) uint64_t fast_callin_leave(
 __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
     struct binding *b, JNIEnv *env, uint64_t *xregs,
     struct gw_fast_callin_state *state, void **cache) {
-  return fast_callin_enter(b, env, xregs, state, cache, SDK_FRAME, gw_vm_handles,
-                           NULL);
+  return fast_callin_enter(b, env, xregs, state, cache, SDK_FRAME, NULL);
 }
 
 __attribute__((visibility("hidden"))) uint64_t gw_fast_callin_leave(
     struct binding *b, struct gw_fast_callin_state *state, uint64_t raw_ret) {
-  return fast_callin_leave(b, state, raw_ret, SDK_FRAME, gw_vm_handles);
+  return fast_callin_leave(b, state, raw_ret, SDK_FRAME);
 }
 
 /* Only the full SDK entry can supply a suspended Host argument area. */
 __attribute__((visibility("hidden"))) void *gw_fast_stack_enter(
     struct binding *b, JNIEnv *env, uint64_t *xregs,
     struct gw_fast_callin_state *state, void **cache, const void *stack_args) {
-  return fast_callin_enter(b, env, xregs, state, cache, SDK_STACK_FRAME, 1,
+  return fast_callin_enter(b, env, xregs, state, cache, SDK_STACK_FRAME,
                            stack_args);
 }
 
-/* This frame lives on the Host stack across Guest callbacks. The JavaThread
- * cache may be populated on the first entry, so never roll back its TLS word. */
-struct inline_callin_frame {
-  struct gw_fast_callin_state state;
-  struct gw_jni_guest_carrier_v3 *carrier;
-  uintptr_t previous_sp;
-  void *previous_domain;
-};
-
-_Static_assert(offsetof(struct inline_callin_frame, state) == 0 &&
-                   sizeof(struct inline_callin_frame) <= 608 &&
-                   _Alignof(struct inline_callin_frame) <= 16 &&
-                   sizeof(struct gw_jni_guest_carrier_v3) == 24 &&
-                   offsetof(struct gw_jni_guest_carrier_v3, tls) == 0 &&
-                   offsetof(struct gw_jni_guest_carrier_v3, guest_sp) == 8 &&
-                   offsetof(struct gw_jni_guest_carrier_v3, domain) == 16 &&
-                   sizeof(struct gw_jni_guest_stubs_v3) == 48 &&
-                   offsetof(struct gw_jni_guest_stubs_v3, enter) == 32 &&
-                   offsetof(struct gw_jni_guest_stubs_v3, leave) == 40,
-               "ARM64 inline JNI wrapper ABI");
-
-static void *inline_callin_enter(void *binding, JNIEnv *env, uint64_t *xregs,
-                                 void *storage,
-                                 struct gw_jni_guest_carrier_v3 *carrier) {
-  struct inline_callin_frame *frame = storage;
-  void *target = fast_callin_enter(binding, env, xregs, &frame->state,
-                                   &carrier->tls, VM_FRAME, gw_vm_handles, NULL);
-  if (target) {
-    frame->carrier = carrier;
-    frame->previous_sp = carrier->guest_sp;
-    frame->previous_domain = carrier->domain;
-    carrier->guest_sp = frame->state.guest_sp;
-    carrier->domain = frame->state.domain_ctx;
-  }
-  return target;
-}
-
-static uint64_t inline_callin_leave(void *binding, void *storage, uint64_t result) {
-  struct inline_callin_frame *frame = storage;
-  frame->carrier->guest_sp = frame->previous_sp;
-  frame->carrier->domain = frame->previous_domain;
-  return fast_callin_leave(binding, &frame->state, result, VM_FRAME, gw_vm_handles);
-}
-
-static const struct gw_jni_guest_stubs_v3 guest_inline_stubs = {
-    {GW_JNI_GUEST_STUBS_V3, sizeof guest_inline_stubs, gw_arm64_fast_stubs, gw_arm64_fast_bindings,
-     gw_arm64_guest_tls_dispatch},
-    inline_callin_enter,
-    inline_callin_leave};
-
 _Static_assert(sizeof(struct gw_fast_callin_state) <= 576,
-               "VM reserves the last 32 bytes of a V5 call frame");
-
-static __attribute__((noinline)) void *vm_compat_enter(
-    void *binding, JNIEnv *env, uint64_t *xregs, void *storage, void **cache) {
-  return fast_callin_enter(binding, env, xregs, storage, cache, VM_FRAME, 0,
-                           NULL);
-}
-
-static __attribute__((noinline)) uint64_t vm_compat_leave(
-    void *binding, void *storage, uint64_t result) {
-  return fast_callin_leave(binding, storage, result, VM_FRAME, 0);
-}
+               "VM owns the last 32 bytes of the carrier frame");
 
 static void *vm_callin_enter(void *binding, JNIEnv *env, uint64_t *xregs,
                              void *storage,
                              struct gw_jni_guest_carrier_v3 *carrier) {
-  if (!gw_vm_handles)
-    return vm_compat_enter(binding, env, xregs, storage, &carrier->tls);
   return fast_callin_enter(binding, env, xregs, storage, &carrier->tls, VM_FRAME,
-                           1, NULL);
+                           NULL);
 }
 
 static uint64_t vm_callin_leave(void *binding, void *storage, uint64_t result) {
-  if (!gw_vm_handles) return vm_compat_leave(binding, storage, result);
-  return fast_callin_leave(binding, storage, result, VM_FRAME, 1);
+  return fast_callin_leave(binding, storage, result, VM_FRAME);
 }
 
 static const struct gw_jni_guest_stubs_v3 guest_vm_stubs = {
@@ -850,33 +645,6 @@ static const struct gw_jni_guest_stubs_v3 guest_vm_stubs = {
      gw_arm64_fast_bindings, gw_arm64_guest_tls_dispatch},
     vm_callin_enter, vm_callin_leave};
 #endif
-
-const struct gw_jni_guest_stubs_v1 *gw_jni_get_guest_stubs_v1(void) {
-#if defined(__ANDROID__) && defined(__aarch64__) && GW_DIRECT_HANDOFF && \
-    GW_ENTRY_LOCAL_REFERENCES
-  return &guest_stubs;
-#else
-  return NULL;
-#endif
-}
-
-const struct gw_jni_guest_stubs_v1 *gw_jni_get_guest_stubs_v2(void) {
-#if defined(__ANDROID__) && defined(__aarch64__) && GW_DIRECT_HANDOFF && \
-    GW_ENTRY_LOCAL_REFERENCES
-  return &guest_tls_stubs;
-#else
-  return NULL;
-#endif
-}
-
-const struct gw_jni_guest_stubs_v3 *gw_jni_get_guest_stubs_v3(void) {
-#if defined(__ANDROID__) && defined(__aarch64__) && GW_DIRECT_HANDOFF && \
-    GW_ENTRY_LOCAL_REFERENCES
-  return &guest_inline_stubs;
-#else
-  return NULL;
-#endif
-}
 
 const struct gw_jni_guest_stubs_v3 *gw_jni_get_guest_stubs_v5(void) {
 #if defined(__ANDROID__) && defined(__aarch64__) && GW_DIRECT_HANDOFF && \
@@ -911,27 +679,23 @@ int fh_binding_prepare(struct binding *b, uint64_t module, uintptr_t guest,
   if (b->entry_local) {
     int int_regs = 0;
     int fp_regs = 0;
-    uint8_t ref_mask = 1U; /* bit 0 = x1 (receiver) */
     for (int j = 0; j < plan.count; j++) {
       char kind = plan.types[j];
       if (kind == 'F' || kind == 'D') {
         fp_regs++;
       } else {
-        if (kind == 'L' && int_regs < 6) {
-          ref_mask |= (uint8_t)(1U << (int_regs + 1));
-        }
         int_regs++;
       }
     }
     /* AAPCS64, stage C. JNI has only scalar or pointer parameters. JNI
        reserves x0 and x1. Each remaining argument beyond its own register
        bank occupies one eight-byte stack slot in original argument order.
-       The token path still needs libffi to translate stacked references. */
+       These slots carry the original ABI values and JNI handles. */
     _Static_assert(GW_JNI_MAX_ARGS <= UINT8_MAX, "stack slot count");
     int words = (int_regs > 6 ? int_regs - 6 : 0) +
                 (fp_regs > 8 ? fp_regs - 8 : 0);
-    if (!words || gw_vm_handles) {
-      if (gw_vm_handles) gw_dlopen_prepare_scope(module, &b->scope);
+    {
+      gw_dlopen_prepare_scope(module, &b->scope);
       /* The full-entry tag also keeps interpreter inlining from discarding
          the original SP before the SDK can read stack arguments. */
       int full = words || fp_regs || plan.result == 'F' || plan.result == 'D';
@@ -941,7 +705,6 @@ int fh_binding_prepare(struct binding *b, uint64_t module, uintptr_t guest,
       int slot = alloc_fast_slot(b, tag);
       if (slot >= 0) {
         b->stack_words = (uint8_t)words;
-        b->fast_ref_mask = ref_mask;
         b->fast_callin = full ? 1 : 2;
         b->fast_slot = (uint16_t)slot;
         b->code = (void *)(gw_arm64_fast_stubs +

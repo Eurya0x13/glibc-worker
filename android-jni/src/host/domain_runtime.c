@@ -2,7 +2,6 @@
 #include "domain_runtime.h"
 #include "jni_vm_adapter.h"
 #if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
-extern gw_jni_env_router_v1 gw_active_env_router __attribute__((visibility("hidden")));
 extern gw_jni_slot_router_v1 gw_active_slot_router __attribute__((visibility("hidden")));
 extern const struct gw_jni_route_slot_v1 *gw_active_vm_slots
     __attribute__((visibility("hidden")));
@@ -800,26 +799,18 @@ int gw_domain_context_start(struct host_context *host) {
   gw_carrier_tls.admission = gw_domain_borrowed() ? &borrowed_admission : NULL;
 #endif
   atomic_fetch_add(&domains_created, 1);
-#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
-  if (borrowed && gw_active_env_router) {
-    /* GNU setup has yielded. No library has observed its environment yet. */
+#if GW_BAMBOO_CARRIER
+  if (borrowed) {
+    /* Capture the real VM table before registration. JVMTI may replace
+     * individual functions in this table during any subsequent call. */
     JNIEnv functions = *host->env;
-    if (gw_vm_handles) {
-      /* ARM64 domain_swap saves registers through saved[22]. Keep the
-       * carrier's environment and live table address beside FPCR/FPSR.
-       * Never cache individual JNI targets across a JVMTI table update. */
-      e->host.saved[23] = (uintptr_t)host->env;
-      e->host.saved[24] = (uintptr_t)functions;
-      c->vm_callout = gw_host_vm_callout;
-      c->vm_active_context = c;
-    }
-    size_t slots = gw_jni_routed_slots(gw_host_jni_version);
-    int rc = gw_active_slot_router
-                 ? gw_active_slot_router(host->env, e->stack_low, e->stack_high,
-                                         c->guest_env, slots,
-                                         &c->vm_active_context, gw_active_vm_slots)
-                 : gw_active_env_router(host->env, e->stack_low, e->stack_high,
-                                        c->guest_env, slots);
+    e->host.saved[23] = (uintptr_t)host->env;
+    e->host.saved[24] = (uintptr_t)functions;
+    c->vm_callout = gw_host_vm_callout;
+    c->vm_active_context = c;
+    int rc = gw_active_slot_router(host->env, e->stack_low, e->stack_high,
+                                   c->guest_entries, gw_jni_routed_slots(gw_host_jni_version),
+                                   &c->vm_active_context, gw_active_vm_slots);
     if (rc) {
       c->vm_active_context = NULL;
       c->vm_callout = NULL;
@@ -898,13 +889,10 @@ int gw_domain_context_stop(struct host_context *host, int thread_exiting) {
     gw_domain_call_end();
     return EIO;
   }
-#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
-  /* A pthread destructor can run after its JavaThread has already gone.
-   * Explicit detach runs while the environment is still valid. */
-  if (!thread_exiting && gw_active_env_router && c->guest_env == host->env) {
-    int rc = gw_active_slot_router
-                 ? gw_active_slot_router(host->env, 0, 0, NULL, 0, NULL, NULL)
-                 : gw_active_env_router(host->env, 0, 0, NULL, 0);
+#if GW_BAMBOO_CARRIER
+  /* Only an explicit detach still owns a live JavaThread here. */
+  if (!thread_exiting && c->guest_env == host->env) {
+    int rc = gw_active_slot_router(host->env, 0, 0, NULL, 0, NULL, NULL);
     if (rc) {
       gw_dlopen_quarantine();
       gw_domain_call_end();

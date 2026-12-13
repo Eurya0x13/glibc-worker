@@ -50,8 +50,6 @@ struct gw_carrier_fast_tls {
   struct gw_borrowed_carrier_state *borrowed_carrier;
   void *binding_thread;
   void *module_thread;
-  uint64_t epoch_next;
-  uint64_t epoch_end;
   const _Atomic uint8_t *quarantined;
   const _Atomic int *router_error;
   const _Atomic int *platform_error;

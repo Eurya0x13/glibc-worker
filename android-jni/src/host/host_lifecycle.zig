@@ -6,6 +6,7 @@ const Claim = enum(c_int) { claimed, refused, missing_adapter };
 const Completion = enum(c_int) { start, guest_ready };
 const LoaderStop = enum(c_int) { stopped, busy, unsafe };
 const Adapter = opaque {};
+const has_adapter = !@import("builtin").target.abi.isAndroid();
 const jni_ok = 0;
 const jni_err = -1;
 
@@ -27,7 +28,7 @@ const Lifecycle = struct {
     phase: std.atomic.Value(Phase) = .init(.new),
     // Only registration and the start claim touch this field. Both hold the
     // same native mutex and neither calls the VM while holding it.
-    adapter: ?*const Adapter = null,
+    adapter: if (has_adapter) ?*const Adapter else void = if (has_adapter) null else {},
 
     fn available(self: *const Lifecycle, ops: *const ClaimOps) bool {
         return self.phase.load(.acquire) == .new and ops.quarantined() == 0;
@@ -60,10 +61,10 @@ fn registerAdapter(candidate: *const Adapter, ops: *const ClaimOps) callconv(.c)
 fn claimStart(require_vm: c_int, selected: *?*const Adapter, ops: *const ClaimOps) callconv(.c) Claim {
     ops.lock();
     defer ops.unlock();
-    if (require_vm != 0 and lifecycle.adapter == null) return .missing_adapter;
+    if (require_vm != 0 and (!has_adapter or lifecycle.adapter == null)) return .missing_adapter;
     if (!lifecycle.available(ops)) return .refused;
 
-    selected.* = lifecycle.adapter;
+    selected.* = if (has_adapter) lifecycle.adapter else null;
     lifecycle.advance(.new, .starting);
     return .claimed;
 }
@@ -148,7 +149,7 @@ fn slotIdle(state: *const SlotState, origin: *const c_int, closing: *const c_int
 
 comptime {
     @export(&phase, .{ .name = "gw_host_lifecycle_phase", .visibility = .hidden });
-    @export(&registerAdapter, .{ .name = "gw_host_lifecycle_register_adapter", .visibility = .hidden });
+    if (has_adapter) @export(&registerAdapter, .{ .name = "gw_host_lifecycle_register_adapter", .visibility = .hidden });
     @export(&claimStart, .{ .name = "gw_host_lifecycle_claim", .visibility = .hidden });
     @export(&complete, .{ .name = "gw_host_lifecycle_complete", .visibility = .hidden });
     @export(&shutdown, .{ .name = "gw_host_lifecycle_shutdown", .visibility = .hidden });

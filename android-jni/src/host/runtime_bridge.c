@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include <pthread.h>
 #include "runtime_bridge.h"
 #include "jni_vm_adapter.h"
 #include "domain_runtime.h"
@@ -9,16 +10,20 @@
 #include "borrowed-platform.h"
 #endif
 
-#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+#if GW_BAMBOO_CARRIER
+#if !GW_DIRECT_HANDOFF
+#error BambooJDK carriers require direct handoff
+#endif
 #include "array_copy_abi.h"
 #include "direct_callout.h"
 #include "jni_capabilities.h"
-static _Atomic(gw_jni_env_router_v1) offered_router;
-static _Atomic(gw_jni_slot_router_v1) offered_slot_router;
-static _Atomic(gw_jni_slot_router_v1) offered_array_router;
-static _Atomic(gw_jni_peer_router_v1) offered_peer_router;
+
+static struct {
+  gw_jni_slot_router_v1 slots, arrays;
+  gw_jni_peer_router_v1 peer;
+} routers;
+static pthread_mutex_t router_lock = PTHREAD_MUTEX_INITIALIZER;
 extern gw_jni_peer_router_v1 gw_active_peer_router __attribute__((visibility("hidden")));
-gw_jni_env_router_v1 gw_active_env_router __attribute__((visibility("hidden")));
 gw_jni_slot_router_v1 gw_active_slot_router __attribute__((visibility("hidden")));
 extern const struct gw_jni_route_slot_v1 gw_host_vm_slots[GW_JNI_MAX_SLOTS]
     __attribute__((visibility("hidden")));
@@ -29,8 +34,7 @@ const struct gw_jni_route_slot_v1 *gw_active_vm_slots
  * Elements pair can call the live VM table directly. All other slots,
  * including Critical and Region, keep their original entry points. */
 int fh_enable_vm_array_cache(void) {
-  gw_jni_slot_router_v1 change = atomic_load(&offered_array_router);
-  if (!change || !gw_active_slot_router) return 0;
+  gw_jni_slot_router_v1 change = routers.arrays;
   static struct gw_jni_route_slot_v1 slots[GW_JNI_MAX_SLOTS];
   memcpy(slots, gw_host_vm_slots, sizeof slots);
   for (size_t i = offsetof(struct JNINativeInterface, GetBooleanArrayElements);
@@ -42,56 +46,26 @@ int fh_enable_vm_array_cache(void) {
   gw_active_slot_router = change;
   return 1;
 }
-#endif
 
-int gw_jni_set_env_router_v1(gw_jni_env_router_v1 change) {
-  if (!change) return EINVAL;
-#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
-  gw_jni_env_router_v1 expected = NULL;
-  if (atomic_compare_exchange_strong(&offered_router, &expected, change) ||
-      expected == change) return 0;
-  return EBUSY;
-#else
-  /* Capability negotiation is optional. Reject requesting it at start. */
-  return 0;
-#endif
+/* Publish the tuple as a unit. A retry may offer only the same VM. */
+int gw_jni_set_carrier_router_v1(gw_jni_slot_router_v1 slots,
+                                 gw_jni_slot_router_v1 arrays,
+                                 gw_jni_peer_router_v1 peer) {
+  if (!slots || !arrays || !peer) return EINVAL;
+  pthread_mutex_lock(&router_lock);
+  int status = 0;
+  if (!routers.slots) {
+    routers.slots = slots;
+    routers.arrays = arrays;
+    routers.peer = peer;
+  } else if (routers.slots != slots || routers.arrays != arrays ||
+             routers.peer != peer) {
+    status = EBUSY;
+  }
+  pthread_mutex_unlock(&router_lock);
+  return status;
 }
-
-int gw_jni_set_slot_router_v1(gw_jni_slot_router_v1 change) {
-  if (!change) return EINVAL;
-#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
-  gw_jni_slot_router_v1 expected = NULL;
-  if (atomic_compare_exchange_strong(&offered_slot_router, &expected, change) ||
-      expected == change) return 0;
-  return EBUSY;
-#else
-  return 0;
 #endif
-}
-
-int gw_jni_set_array_router_v1(gw_jni_slot_router_v1 change) {
-  if (!change) return EINVAL;
-#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
-  gw_jni_slot_router_v1 expected = NULL;
-  if (atomic_compare_exchange_strong(&offered_array_router, &expected, change) ||
-      expected == change) return 0;
-  return EBUSY;
-#else
-  return 0;
-#endif
-}
-
-int gw_jni_set_peer_router_v1(gw_jni_peer_router_v1 change) {
-  if (!change) return EINVAL;
-#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
-  gw_jni_peer_router_v1 expected = NULL;
-  if (atomic_compare_exchange_strong(&offered_peer_router, &expected, change) ||
-      expected == change) return 0;
-  return EBUSY;
-#else
-  return 0;
-#endif
-}
 
 static int owned_runtime, owned_relay;
 static atomic_flag runtime_operation = ATOMIC_FLAG_INIT;
@@ -119,19 +93,17 @@ static int start_borrowed(JNIEnv *env, const struct gw_host_runtime_config *c) {
   if (full_host_state() != GW_HOST_NEW || owned_runtime) {
     return EALREADY;
   }
-  uint32_t flags = c->bridge->flags;
-  if ((flags & GW_HOST_VM_HANDLES) && !(flags & GW_HOST_VM_ENV)) return EINVAL;
-  if ((flags & GW_HOST_VM_ENV) && (flags & GW_HOST_VM_ADAPTER)) return EINVAL;
-#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
-  gw_active_env_router = (flags & GW_HOST_VM_ENV) ? atomic_load(&offered_router) : NULL;
-  if ((flags & GW_HOST_VM_ENV) && !gw_active_env_router) return ENOTSUP;
-  gw_active_peer_router = gw_active_env_router ? atomic_load(&offered_peer_router) : NULL;
-  gw_vm_handles = !!(flags & GW_HOST_VM_HANDLES);
-  gw_active_slot_router = gw_vm_handles && !FB_TRACK_JNI_HITS
-                               ? atomic_load(&offered_slot_router)
-                               : NULL;
+#if GW_BAMBOO_CARRIER
+  const uint32_t required = GW_HOST_VM_ENV | GW_HOST_VM_HANDLES;
+  if ((c->bridge->flags & (required | GW_HOST_VM_ADAPTER)) != required ||
+      !(options & GW_HOST_BORROWED_X18)) return EINVAL;
+  pthread_mutex_lock(&router_lock);
+  gw_active_slot_router = routers.slots;
+  gw_active_peer_router = routers.peer;
+  pthread_mutex_unlock(&router_lock);
+  if (!gw_active_slot_router) return ENOTSUP;
 #else
-  if (flags & GW_HOST_VM_ENV) return ENOTSUP;
+  if (c->bridge->flags & (GW_HOST_VM_ENV | GW_HOST_VM_HANDLES)) return ENOTSUP;
 #endif
   if (full_host_start(&session.bridge, env, c->bridge) != JNI_OK) {
     return EIO;
@@ -179,6 +151,11 @@ static int start_runtime(JNIEnv *env, const struct gw_host_runtime_config *c) {
     return EINVAL;
   }
 
+#if GW_BAMBOO_CARRIER
+  if (!borrowed) return ENOTSUP;
+#elif defined(__ANDROID__) && defined(__aarch64__)
+  if (borrowed) return ENOTSUP;
+#endif
   if (borrowed) {
     return start_borrowed(env, c);
   }

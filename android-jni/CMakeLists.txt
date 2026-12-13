@@ -49,13 +49,20 @@ if(ANDROID)
     message(FATAL_ERROR "Android requires arm64-v8a")
   endif()
 endif()
-set(binding_objects ${CMAKE_CURRENT_BINARY_DIR}/host_store.o)
+option(GW_BAMBOO_CARRIER "Use BambooJDK-owned ARM64 carriers and JNI handles" OFF)
+if(GW_BAMBOO_CARRIER)
+  set(store_kind carrier)
+  set(store_flags -Dvm-handles=true)
+else()
+  set(store_kind standalone)
+endif()
+set(binding_objects ${CMAKE_CURRENT_BINARY_DIR}/${store_kind}/host_store.o)
 add_custom_command(OUTPUT ${binding_objects}
   COMMAND ${GW_ZIG_EXECUTABLE} build --build-file ${CMAKE_CURRENT_SOURCE_DIR}/build.zig
-          --prefix ${CMAKE_CURRENT_BINARY_DIR}
+          --prefix ${CMAKE_CURRENT_BINARY_DIR}/${store_kind}
           --cache-dir ${CMAKE_CURRENT_BINARY_DIR}/zig-cache
           --global-cache-dir ${CMAKE_CURRENT_SOURCE_DIR}/build/zig-global-cache
-          host-store -Dtarget=${zig_target} -Dcpu=baseline
+          host-store ${store_flags} -Dtarget=${zig_target} -Dcpu=baseline
   DEPENDS src/common/bootstrap_wire.zig build.zig src/host/host_store.zig src/host/binding_store.zig src/host/binding_store.h
           src/host/borrowed_admission.zig src/host/borrowed_admission.h
           src/host/close_transaction.zig src/host/close_transaction.h
@@ -76,12 +83,20 @@ add_custom_target(android_jni_binding_store DEPENDS ${binding_objects})
 install(FILES third_party/zig/LICENSE
         DESTINATION share/licenses/glibc-worker/android-jni RENAME zig-LICENSE.txt)
 add_library(android_jni_objects OBJECT src/host/domain_runtime.c
-  src/host/runtime_bridge.c src/host/full_host.c src/host/jni_callback.c src/host/references.c
+  src/host/runtime_bridge.c src/host/full_host.c src/host/jni_callback.c
   src/host/bindings.c src/host/fast_callin_arm64.S src/host/direct_callout.S src/host/failure.c src/host/slot_allocator.c
   src/host/loader_transport.c src/host/command.c src/host/binding_table.c src/host/loader_backend.c
   src/host/image_policy.c)
 add_dependencies(android_jni_objects jni_tables)
 target_compile_definitions(android_jni_objects PRIVATE GW_DOMAIN_JNI)
+if(GW_BAMBOO_CARRIER)
+  if(NOT ANDROID OR NOT ANDROID_ABI STREQUAL "arm64-v8a" OR GW_NATIVE_UNWIND_INTEGRATION)
+    message(FATAL_ERROR "BambooJDK carriers require Android ARM64 direct handoff")
+  endif()
+  target_compile_definitions(android_jni_objects PRIVATE GW_BAMBOO_CARRIER=1)
+else()
+  target_sources(android_jni_objects PRIVATE src/host/references.c)
+endif()
 # The workspace supplies protocol defines in CMAKE_C_FLAGS. Keep the fast
 # entry assembly on the same side of GW_DIRECT_HANDOFF as its C helpers.
 separate_arguments(jni_c_flags NATIVE_COMMAND "${CMAKE_C_FLAGS}")

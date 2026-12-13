@@ -14,12 +14,10 @@ extern int gw_domain_guest_active(void);
 extern uint64_t gw_domain_rpc_return_mask(uint64_t);
 #endif
 
-/* Accept the private dispatch argument and our own public VM environment.
- * A function cached on an independently attached GNU thread may receive
- * the public environment directly. Never interpret its storage as a box. */
+/* Cached function pointers are valid only with this thread's live env. */
 int fg_valid(JNIEnv *env) {
   return G && gid >= 0 && gid < fb_context_capacity(G) &&
-         (env == &fg_env || env == fg_entry_env());
+         env && env == fg_entry_env();
 }
 
 /* Publish a request and service any nested Host commands before its reply.
@@ -157,7 +155,7 @@ static jvalue exchange(int api, const jvalue *args, unsigned count, int slot) {
    FB_FAILURE_MEMORY to the Host and return the canned failure value. */
 jvalue fg_rpc(JNIEnv *env, int api, const jvalue *args, unsigned count) {
 #if GW_DIRECT_HANDOFF
-  if ((env == &fg_env || env == fg_entry_env()) && gdepth >= 0 && api >= 0 && api < FB_APIS) {
+  if (env && env == fg_entry_env() && gdepth >= 0 && api >= 0 && api < FB_APIS) {
     struct fb_context *context = gw_domain_direct_context();
     if (context) {
       int depth = gdepth;

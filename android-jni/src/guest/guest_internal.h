@@ -7,7 +7,9 @@
 #pragma GCC visibility push(hidden)
 
 struct gw_guest_env_box {
-  JNIEnv env; /* Must stay at offset 0 so &fg_env == (JNIEnv *)&fg_env_box. */
+#ifndef GW_JNI_BORROWED_SERVICE
+  JNIEnv env;
+#endif
   struct jni_domain_context *dctx;
   const struct gw_host_callout_table *callout;
   uintptr_t owner_tp;
@@ -31,7 +33,11 @@ extern struct full_bridge *G;
 extern __thread int gid;
 extern __thread uint64_t gmodule;
 extern __thread struct gw_guest_env_box fg_env_box;
+#ifdef GW_JNI_BORROWED_SERVICE
+const void *fg_guest_entries(void);
+#else
 #define fg_env (fg_env_box.env)
+#endif
 #define gdepth (fg_env_box.depth)
 extern JavaVM fg_vm;
 void fg_execute(struct fb_call *);

@@ -26,9 +26,6 @@ gw_jni_peer_router_v1 gw_active_peer_router __attribute__((visibility("hidden"))
 #endif
 JavaVM *gw_host_vm;
 jint gw_host_jni_version;
-#if GW_ENTRY_LOCAL_REFERENCES && defined(__aarch64__) && !GW_RPC_PROFILE
-int gw_vm_handles;
-#endif
 __thread struct host_context *gw_host_current;
 static pthread_t lifecycle_owner;
 static pthread_mutex_t lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -111,6 +108,7 @@ static pthread_rwlock_t context_lifetime = PTHREAD_RWLOCK_INITIALIZER;
 jclass gw_host_helper_class;
 jmethodID gw_host_describe_method, gw_host_declaring_method;
 static struct gw_image_policy image_policy;
+#ifndef __ANDROID__
 static int use_vm_adapter;
 static const struct gw_jni_vm_adapter_v1 *vm_adapter;
 
@@ -126,6 +124,7 @@ int gw_jni_register_vm_adapter(const struct gw_jni_vm_adapter_v1 *adapter) {
   return gw_host_lifecycle_register_adapter(adapter, &claim_ops) ? GW_OK
                                                                  : GW_ERROR;
 }
+#endif
 #if GW_RPC_PROFILE
 _Thread_local struct gw_rpc_row *gw_rpc_current
     __attribute__((visibility("hidden")));
@@ -548,12 +547,12 @@ static void *attached_helper(void *opaque) {
 
   JNIEnv *env = NULL;
   JavaVMAttachArgs args = {.version = JNI_VERSION_1_6};
-  if (gw_host_bridge->peer_router) {
-    args.name = w->peer.name;
-    args.group = w->peer.group;
-  } else {
-    args.name = w->name[0] ? w->name : NULL;
-  }
+#if GW_BAMBOO_CARRIER
+  args.name = w->peer.name;
+  args.group = w->peer.group;
+#else
+  args.name = w->name[0] ? w->name : NULL;
+#endif
   jint rc =
       w->daemon
           ? (*gw_host_vm)->AttachCurrentThreadAsDaemon(gw_host_vm, &env, &args)
@@ -574,10 +573,10 @@ static void *attached_helper(void *opaque) {
   c->env = env;
   w->host_tid = (int)syscall(SYS_gettid);
   rc = (*env)->PushLocalFrame(env, 1024);
-#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
-  if (rc == JNI_OK && gw_active_peer_router) {
+#if GW_BAMBOO_CARRIER
+  if (rc == JNI_OK) {
     if (gw_active_peer_router(env, w->peer.low, w->peer.high,
-                              w->peer.private_env,
+                              w->peer.entries,
                               gw_jni_routed_slots(gw_host_jni_version),
                               w->peer.tp)) {
       (*env)->PopLocalFrame(env, NULL);
@@ -615,8 +614,8 @@ static void *attached_helper(void *opaque) {
     fb_event_wait(&w->host_event, observed);
   }
 
-#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
-  if (gw_active_peer_router && gw_active_peer_router(env, 0, 0, NULL, 0, 0)) {
+#if GW_BAMBOO_CARRIER
+  if (gw_active_peer_router(env, 0, 0, NULL, 0, 0)) {
     gw_dlopen_quarantine();
     rc = JNI_ERR;
   }
@@ -723,9 +722,11 @@ void full_host_poll(void) {
 static int start_bridge(struct full_bridge **bridge, JNIEnv *env,
                         const struct gw_host_bridge_config *options) {
   const char *dir = options->native_directory;
+#ifndef __ANDROID__
   use_vm_adapter = (options->flags & GW_HOST_VM_ADAPTER) != 0;
+#endif
   struct fh_array_policy arrays = fh_array_copy_policy(env, options->flags);
-#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
+#if GW_BAMBOO_CARRIER
   if (arrays.small_bytes && fh_enable_vm_array_cache()) {
     /* Helpers and teardown paths must send the same pointers to the VM. */
     arrays = (struct fh_array_policy){0, 0};
@@ -743,16 +744,13 @@ static int start_bridge(struct full_bridge **bridge, JNIEnv *env,
     return JNI_ERR;
   }
   *bridge = gw_host_bridge;
-#if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)
-  gw_host_bridge->peer_router = gw_active_peer_router != NULL;
-  gw_host_bridge->native_handles = gw_vm_handles;
-#endif
   jint host_version = (*env)->GetVersion(env);
+#if GW_BAMBOO_CARRIER
+  if (!gw_jni_routed_slots(host_version)) return JNI_ERR;
+  gw_host_jni_version = host_version;
+#else
   gw_host_jni_version = gw_jni_negotiate(host_version);
-  if (options->flags & GW_HOST_VM_ENV) {
-    if (!gw_jni_routed_slots(host_version)) return JNI_ERR;
-    gw_host_jni_version = host_version;
-  }
+#endif
   if (gw_host_jni_version < JNI_VERSION_1_6) {
     return JNI_ERR;
   }
@@ -829,6 +827,7 @@ static int start_bridge(struct full_bridge **bridge, JNIEnv *env,
     goto fail;
   }
 
+#ifndef __ANDROID__
   const char *jre_path = options->abi_version == GW_HOST_BRIDGE_CONFIG_V2
                              ? options->jre_library_path
                              : NULL;
@@ -837,6 +836,7 @@ static int start_bridge(struct full_bridge **bridge, JNIEnv *env,
     goto fail;
   }
 
+#endif
   if (pthread_create(&controller, NULL, host_controller, NULL)) {
     gw_loader_fail(&error, GW_E_BRIDGE, "Cannot create Host controller");
     goto fail;
@@ -868,12 +868,24 @@ int full_host_start(struct full_bridge **bridge, JNIEnv *env,
     return JNI_ERR;
   }
 
+#if GW_BAMBOO_CARRIER
+  const uint32_t required = GW_HOST_VM_ENV | GW_HOST_VM_HANDLES;
+  if ((options->flags & required) != required) return JNI_ERR;
+#else
+  if (options->flags & (GW_HOST_VM_ENV | GW_HOST_VM_HANDLES)) return JNI_ERR;
+#endif
+#ifdef __ANDROID__
+  if (options->flags & GW_HOST_VM_ADAPTER) return JNI_ERR;
+  const struct gw_jni_vm_adapter_v1 *unused = NULL;
+  enum gw_host_start_claim claim = gw_host_lifecycle_claim(0, &unused, &claim_ops);
+#else
   enum gw_host_start_claim claim = gw_host_lifecycle_claim(
       (options->flags & GW_HOST_VM_ADAPTER) != 0, &vm_adapter, &claim_ops);
   if (claim == GW_HOST_ADAPTER_MISSING) {
     fprintf(stderr, "JNI adapter requested but jvm-jni is not registered\n");
     return JNI_ERR;
   }
+#endif
   if (claim != GW_HOST_CLAIMED) {
     return JNI_ERR;
   }
@@ -992,6 +1004,9 @@ static enum gw_host_loader_stop stop_loader(void *opaque) {
 }
 
 static int restore_vm(void *opaque) {
+#ifdef __ANDROID__
+  (void)opaque;
+#else
   struct host_shutdown *shutdown = opaque;
   if (use_vm_adapter &&
       vm_adapter->restore(shutdown->env, &shutdown->error) != GW_OK) {
@@ -999,6 +1014,7 @@ static int restore_vm(void *opaque) {
            shutdown->error.message);
     return 0;
   }
+#endif
   return 1;
 }
 

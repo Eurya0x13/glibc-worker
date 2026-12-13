@@ -276,12 +276,8 @@ for i, (ret, name, ts) in enumerate(api):
         emit_rpc_body(g, i, ret, ts)
         g.append("}")
         g.append(f"static {ret} fg_{name}(" + ",".join(params) + ") {")
-        g.append(
-            " if (__builtin_expect(env != NULL && *env == &fg_table.base, 1)) {"
-        )
-        g.append(
-            "  const struct gw_guest_env_box *ge = (const struct gw_guest_env_box *)env;"
-        )
+        g.append(" const struct gw_guest_env_box *ge = fg_current(env);")
+        g.append(" if (__builtin_expect(ge != NULL, 1)) {")
         g.append("  const struct gw_host_callout_table *co = ge->callout;")
         g.append(
             "  if (__builtin_expect(co != NULL && ge->depth >= 0 && ge->owner_tp == gw_guest_tp(), 1)) {"
