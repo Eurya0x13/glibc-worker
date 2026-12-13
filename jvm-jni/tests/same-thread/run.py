@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -25,6 +26,8 @@ parser.add_argument("--serial")
 parser.add_argument("--build-only", action="store_true")
 args = parser.parse_args()
 android = bool(args.ndk)
+if not android and platform.machine() != "aarch64":
+    parser.error("Desktop execution requires an ARM64 Linux host")
 if android and not all((args.jre_assets, args.jre_libs, args.jre_profile)):
     parser.error("Android requires explicit JRE assets, libraries and profile")
 if args.serial and not android:
@@ -222,7 +225,7 @@ else:
     }
     command = [
         str(output / "host"),
-        str(runtime / "ld-linux-x86-64.so.2"),
+        str(runtime / "ld-linux-aarch64.so.1"),
         str(runtime) + ":" + str(output),
         str(output / "guest"),
         str(output / "probe.so"),

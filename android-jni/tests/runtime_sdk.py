@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
 from pathlib import Path
@@ -275,6 +276,10 @@ if args.adopted_signals:
     cases = (("adopted-signals", args.runtime, False),)
 if args.vm_signals:
     cases = (("vm-signals", args.runtime, False),)
+loader = {
+    "aarch64": "ld-linux-aarch64.so.1",
+    "x86_64": "ld-linux-x86-64.so.2",
+}[platform.machine()]
 for mode, runtime, reject in cases:
     fatal = (
         int(mode.rsplit("-", 1)[1])
@@ -290,7 +295,7 @@ for mode, runtime, reject in cases:
             args.jni_prefix
             / "share/glibc-worker/android-jni/android-jni-helpers.jar"
         ),
-        runtime / "ld-linux-x86-64.so.2",
+        runtime / loader,
         str(runtime) + ":" + str(support),
         out / ("module.so" if mode == "reject-service" else "service"),
         out / "module.so",

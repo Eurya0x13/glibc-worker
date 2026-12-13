@@ -290,12 +290,7 @@ manifest = {
 if args.build_only or (args.ndk and not args.serial):
     print(f"Binaries built, NOT executed: {output}")
     raise SystemExit(0)
-if (
-    not args.qemu
-    and not args.serial
-    and platform.machine()
-    != "aarch64"
-):
+if not args.qemu and not args.serial and platform.machine() != "aarch64":
     parser.error("Foreign architecture execution needs explicit --qemu")
 command = [
     str(output / "host"),
