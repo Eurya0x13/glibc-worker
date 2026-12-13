@@ -166,6 +166,7 @@ host_sources = [
     root / "bionic-dlopen/src/loader.c",
     root / "bionic-dlopen/src/elf_file.c",
     *sorted((project / "src/host").glob("*.c")),
+    *sorted((project / "src/host").glob("*.S")),
 ]
 host_flags = ["-Wl,--export-dynamic", "-I" + str(host_ffi / "include")]
 native_target = ["--target", f"{triple}.29"] if android else []
