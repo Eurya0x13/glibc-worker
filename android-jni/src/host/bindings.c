@@ -629,9 +629,10 @@ __attribute__((visibility("hidden"))) void *gw_fast_stack_enter(
 _Static_assert(sizeof(struct gw_fast_callin_state) <= 576,
                "VM owns the last 32 bytes of the carrier frame");
 
-static void *vm_callin_enter(void *binding, JNIEnv *env, uint64_t *xregs,
-                             void *storage,
-                             struct gw_jni_guest_carrier_v3 *carrier) {
+static __attribute__((aligned(64)))
+void *vm_callin_enter(void *binding, JNIEnv *env, uint64_t *xregs,
+                      void *storage,
+                      struct gw_jni_guest_carrier_v3 *carrier) {
   return fast_callin_enter(binding, env, xregs, storage, &carrier->tls, VM_FRAME,
                            NULL);
 }
