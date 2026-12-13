@@ -74,9 +74,15 @@ JNIEXPORT jdouble JNICALL Java_probe_borrowed_NativeMethods_roundingProbe(
   for (unsigned i = 0; i < 4; ++i) {
     uint64_t control = (i & 1) ? down : original;
     uint64_t flags = (i & 2) ? 2 : 0; /* FPSR.DZC */
+    /* Keep a Guest value live in the callee-saved register used by the
+       reverse trampoline, including during the nested Java callback. */
+    uint64_t expected = UINT64_C(0x1937adc035f02000) + i;
+    register uint64_t marker __asm__("x19") = expected;
+    __asm__ volatile("" : "+r"(marker));
     __asm__ volatile("msr fpcr, %0; msr fpsr, %1"
                      : : "r"(control), "r"(flags) : "memory");
     value = (*env)->CallStaticDoubleMethodA(env, cls, method, args);
+    __asm__ volatile("" : "+r"(marker));
     __asm__ volatile("mrs %0, fpcr; mrs %1, fpsr; msr fpcr, %2; msr fpsr, %3"
                      : "=&r"(resumed), "=&r"(resumed_status)
                      : "r"(original), "r"(status)
@@ -86,6 +92,9 @@ JNIEXPORT jdouble JNICALL Java_probe_borrowed_NativeMethods_roundingProbe(
     }
     if (resumed != control || resumed_status != flags) {
       return -2;
+    }
+    if (marker != expected) {
+      return -3;
     }
   }
   return value;

@@ -60,20 +60,22 @@ gw_host_callout:
      * asynchronous signal arriving after mov sp sees a live Host x18. */
     mov x12, x18
     ldr x18, [x0, #120]
-    sub x13, x10, #96
+    sub x13, x10, #80
     and x13, x13, #-16
     mov sp, x13
 
-    stp x29, x30, [sp, #0]
+    /* x19 carries the context across the Host call. The Host ABI keeps
+     * x29 intact. The frame stays private to this invocation on reentry. */
+    stp x19, x30, [sp, #0]
     stp x9, x10, [sp, #16]
     stp x11, x12, [sp, #32]
-    str x0, [sp, #48]
+    mov x19, x0
     str x13, [x0, #0]
 
     /* A callback may enter another Guest method, overwriting the shared
      * Host save area. Keep both sides' controls in this invocation's frame. */
-    stp x14, x15, [sp, #64]
-    stp x16, x17, [sp, #80]
+    stp x14, x15, [sp, #48]
+    stp x16, x17, [sp, #64]
     cmp x14, x16
     b.eq 1f
     msr fpcr, x16
@@ -86,20 +88,19 @@ gw_host_callout:
 
     /* Read Host FPCR while reloading. Restore Guest status unconditionally. */
     mrs x17, fpcr
-    ldr x14, [sp, #48]
-    ldp x15, x16, [sp, #80]
-    stp x15, x16, [x14, #192]
     ldp x15, x16, [sp, #64]
+    stp x15, x16, [x19, #192]
+    ldp x15, x16, [sp, #48]
     ldp x11, x12, [sp, #32]
     ldp x9, x10, [sp, #16]
-    ldp x29, x30, [sp, #0]
     cmp x15, x17
     b.eq 3f
     msr fpcr, x15
 3:
     msr fpsr, x16
-    str x10, [x14, #0]
-    str x11, [x14, #256]
+    str x10, [x19, #0]
+    str x11, [x19, #256]
+    ldp x19, x30, [sp, #0]
 
     /* Move sp back onto the Guest stack BEFORE restoring Guest x18. */
     mov sp, x9
