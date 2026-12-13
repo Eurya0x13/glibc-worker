@@ -58,8 +58,10 @@ struct host_context {
   /* Live VM table, never a copy of its slots. Owned by the selected VM. */
   JNIEnv host_functions;
 #endif
-  int id, depth, local_depth, critical, command_error, marshal_error, emergency;
-  int entry_local_depth, entry_vm_frame_pushed;
+  int id, depth, critical, command_error;
+  /* The carrier saves these four words as one invocation-local snapshot. */
+  int local_depth, entry_local_depth, entry_vm_frame_pushed, marshal_error;
+  int emergency;
   uint64_t module;
 #if GW_ENTRY_LOCAL_REFERENCES && !GW_BAMBOO_CARRIER
   struct entry_local_frame *entry_ref;

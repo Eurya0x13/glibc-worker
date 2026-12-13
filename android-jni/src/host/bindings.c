@@ -392,11 +392,11 @@ struct gw_fast_callin_state {
   uint64_t saved_guest_module;
   uintptr_t saved_host_sp;
   uintptr_t saved_guest_sp;
-  uintptr_t platform_tp;
   int saved_local_depth;
   int saved_entry_depth;
   int saved_entry_pushed;
   int saved_marshal_error;
+  uintptr_t platform_tp;
   _Atomic uint64_t *lease;
 };
 
@@ -552,11 +552,11 @@ static inline __attribute__((always_inline)) void *fast_callin_enter(
   state->saved_guest_module = *ctx->guest_module;
 
   c->module = b->module;
-  int next_depth = c->local_depth + 1;
+  /* A VM invocation starts with no explicit local frames. Its JNI handles
+     live in HotSpot. Mask the enclosing SDK entry's lazy-frame state until
+     leave restores it. An SDK entry still needs its own lazy frame. */
+  int next_depth = kind == VM_FRAME && gw_vm_handles ? 0 : c->local_depth + 1;
   c->local_depth = next_depth;
-  /* Disable the extra lazy PushLocalFrame for a VM-owned invocation.
-     Explicit Guest Push/Pop and logical reference retirement still use
-     local_depth. A nested non-VM entry installs its own lazy frame. */
   c->entry_local_depth = kind == VM_FRAME ? 0 : next_depth;
   c->entry_vm_frame_pushed = 0;
   c->marshal_error = 0;
