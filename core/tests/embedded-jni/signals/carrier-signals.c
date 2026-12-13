@@ -319,15 +319,7 @@ static void repair_guest_fault(int number, siginfo_t *info, void *frame) {
   int *cell = p->carrier.errno_slot();
   ucontext_t *context = frame;
   uintptr_t address = sample->address ? (uintptr_t)sample->address : sample->pc;
-#if defined(__x86_64__)
-  const unsigned audit_arch = AUDIT_ARCH_X86_64;
-  if (number == SIGTRAP) {
-    /* Linux's INT3 signal reports the following RIP and a null si_addr. */
-    address = 0;
-  }
-#else
   const unsigned audit_arch = AUDIT_ARCH_AARCH64;
-#endif
   int payload = number == SIGSYS ? (uintptr_t)info->si_call_addr == address &&
                                        info->si_syscall == SYS_getppid &&
                                        info->si_arch == audit_arch

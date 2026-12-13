@@ -23,8 +23,7 @@
 static void *mod;
 
 static _Noreturn void park_owner(void) {
-  /* A failed owner keeps its mappings until the app exits. Android x86_64
-   * filters the legacy pause syscall. Futex is available on both ABIs. */
+  /* A failed owner keeps its mappings until the app exits. */
   unsigned idle = 0;
   for (;;) {
     syscall(SYS_futex, &idle, FUTEX_WAIT_PRIVATE, 0, NULL, NULL, 0);

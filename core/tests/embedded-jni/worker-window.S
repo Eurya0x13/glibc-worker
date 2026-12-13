@@ -11,17 +11,6 @@
 .type worker_signal_window,%function
 worker_signal_window:
 worker_window_begin:
-#if defined(__x86_64__)
-    mov %edx, (%rdi)
-1:
-    pause
-    cmpl $2, (%rsi)
-    je 2f
-    cmpl $2, (%rcx)
-    jne 1b
-2:
-    ret
-#else
     stlr w2, [x0]
 1:
     ldar w4, [x1]
@@ -32,7 +21,6 @@ worker_window_begin:
     b.ne 1b
 2:
     ret
-#endif
 worker_window_end:
 .size worker_signal_window,.-worker_signal_window
 .section .note.GNU-stack,"",%progbits

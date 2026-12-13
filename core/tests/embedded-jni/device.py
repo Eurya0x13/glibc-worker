@@ -19,8 +19,8 @@ from jre import BAMBOO_JRES, DEFAULT_JRE, JRE_NAMES, profile_for
 from run import Device
 
 PACKAGE = "dev.glibcworker.embeddedload"
-NATIVE_ARCH = {"arm64-v8a": "aarch64", "x86_64": "x86_64"}
-WAIT_SYSCALLS = {"arm64-v8a": ("98", "73"), "x86_64": ("202", "271")}
+NATIVE_ARCH = {"arm64-v8a": "aarch64"}
+WAIT_SYSCALLS = {"arm64-v8a": ("98", "73")}
 BORROWED_TLS_MODELS = ["gd", "tlsdesc-static", "tlsdesc-dynamic"]
 CARRIER_FAULTS = {
     "segv": 11,
@@ -769,7 +769,7 @@ def main():
         jit = "interpreted"
     linux_resource = args.linux_resource
     if linux_resource is None:
-        linux_resource = artifact_id in BAMBOO_JRES or args.abi == "x86_64"
+        linux_resource = artifact_id in BAMBOO_JRES
 
     with args.apk.open("rb") as source:
         sha = hashlib.file_digest(source, "sha256").hexdigest()

@@ -46,7 +46,9 @@ def select(abi, artifact=None):
 def verify_home(home, row):
     """Recheck extracted caches too; a matching extraction marker is insufficient."""
     home = Path(home).resolve()
-    machine = {"arm64-v8a": 183, "x86_64": 62}[row["abi"]]
+    if row["abi"] != "arm64-v8a":
+        raise ValueError("Android JRE requires arm64-v8a")
+    machine = 183  # EM_AARCH64
     for key in ("libjava", "libjvm"):
         file = (home / row[key]["path"]).resolve()
         if not file.is_relative_to(home) or digest(file) != row[key]["sha256"]:
@@ -81,7 +83,7 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--abi", choices=("arm64-v8a", "x86_64"), required=True)
+    parser.add_argument("--abi", choices=("arm64-v8a",), required=True)
     parser.add_argument("--home", type=Path, required=True)
     args = parser.parse_args()
     print(json.dumps(identify(args.home, args.abi), indent=2))

@@ -29,14 +29,8 @@ extern const char gw_fault_floating_pc[], gw_fault_floating_resume[];
 extern const char gw_fault_floating_control_pc[];
 extern const char gw_fault_syscall_pc[];
 
-#if defined(__x86_64__)
-#define BREAKPOINT_CODE SI_KERNEL
-/* https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/traps.c */
-#define ILLEGAL_CODE ILL_ILLOPN
-#else
 #define BREAKPOINT_CODE TRAP_BRKPT
 #define ILLEGAL_CODE ILL_ILLOPC
-#endif
 
 struct probe {
   int number, code;

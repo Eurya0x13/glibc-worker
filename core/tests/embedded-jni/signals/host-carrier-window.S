@@ -11,17 +11,6 @@
 .type host_signal_window,%function
 host_signal_window:
 host_signal_begin:
-#if defined(__x86_64__)
-    xor %eax, %eax
-    lock cmpxchg %esi, (%rdi)
-    jne 2f
-1:
-    pause
-    cmp (%rdi), %esi
-    je 1b
-2:
-    ret
-#else
 1:
     ldaxr w2, [x0]
     cbnz w2, 3f
@@ -35,7 +24,6 @@ host_signal_begin:
 3:
     clrex
     ret
-#endif
 host_signal_end:
 .size host_signal_window,.-host_signal_window
 .section .note.GNU-stack,"",%progbits

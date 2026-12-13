@@ -9,6 +9,8 @@ comptime {
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
+    if (target.result.abi.isAndroid() and target.result.cpu.arch != .aarch64)
+        std.process.fatal("Android requires arm64-v8a", .{});
     var platform_query = target.query;
     if (target.result.cpu.arch == .aarch64) {
         platform_query.cpu_features_add.addFeature(@intFromEnum(std.Target.aarch64.Feature.reserve_x18));

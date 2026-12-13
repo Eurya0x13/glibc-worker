@@ -1,8 +1,4 @@
 {
-  "x86_64": {
-    "zstd_resource": "linux/amd64/libzstd-jni-1.5.7-6.so",
-    "zstd_sha256": "9d73d69f127a14b8bf6967838552ba5ebd0dce71f1ba3d9ceea30a64224979a0"
-  },
   "arm64-v8a": {
     "zstd_resource": "linux/aarch64/libzstd-jni-1.5.7-6.so",
     "zstd_sha256": "84b324c21523ca1dbb2e7d145d22d81848e1e015793ad2c6150ca9e7547f0486"

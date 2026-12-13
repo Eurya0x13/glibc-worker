@@ -74,11 +74,7 @@ static void handle_winch(int number, siginfo_t *packet, void *frame) {
   int saved = errno;
   const ucontext_t *interrupted = frame;
   uintptr_t stack = (uintptr_t)&saved;
-#if defined(__x86_64__)
-  uintptr_t pc = interrupted->uc_mcontext.gregs[REG_RIP];
-#else
   uintptr_t pc = interrupted->uc_mcontext.pc;
-#endif
   int count = atomic_load(&receiver->directed_signal);
   sigset_t active;
   if (number != SIGWINCH || packet->si_signo != SIGWINCH ||

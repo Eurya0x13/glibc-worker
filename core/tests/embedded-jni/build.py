@@ -30,7 +30,7 @@ from jre import DEFAULT_JRE, JRE_NAMES, profile_for
 from stream_profile import IMAGES, LIBM_PACKAGED
 
 TARGETS = json.loads((CORE / "config/targets.json").read_text())
-NATIVE_ARCH = {"arm64-v8a": "aarch64", "x86_64": "x86_64"}
+NATIVE_ARCH = {"arm64-v8a": "aarch64"}
 JVM = ROOT / "jvm-jni"
 HARNESS = JVM / "tests/native/harness"
 SDK_LIBRARIES = {
@@ -143,8 +143,7 @@ def compile_native(work, lib, cc, jdk, profile, jit_stress, core_sdk):
         "-I" + str(domain),
         "-I" + str(CORE / "src/runtime"),
     ]
-    if abi == "arm64-v8a":
-        flags.append("-ffixed-x18")
+    flags.append("-ffixed-x18")
     includes = [
         work,
         HOT,
@@ -162,13 +161,10 @@ def compile_native(work, lib, cc, jdk, profile, jit_stress, core_sdk):
         ROOT / "android-jni/src/common",
     ]
 
-    traditional, descriptor = (
-        ("gnu", "gnu2") if abi == "x86_64" else ("trad", "desc")
-    )
     for name, dialect, words in (
-        ("gd", traditional, 4096),
-        ("static", descriptor, 1),
-        ("dynamic", descriptor, 4096),
+        ("gd", "trad", 4096),
+        ("static", "desc", 1),
+        ("dynamic", "desc", 4096),
     ):
         run(
             guest_cc,
@@ -488,8 +484,6 @@ if __name__ == "__main__":
     parser.add_argument("--jre", type=Path)
     parser.add_argument("--jit-stress", action="store_true")
     args = parser.parse_args()
-    if args.abi == "x86_64" and not args.borrowed_runtime:
-        parser.error("x86_64 requires --borrowed-runtime")
     artifact_id = args.artifact or DEFAULT_JRE.get(args.abi)
     if not artifact_id:
         parser.error("Specify a reviewed JRE with --artifact for this ABI")

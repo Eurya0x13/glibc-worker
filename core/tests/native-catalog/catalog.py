@@ -17,7 +17,6 @@ ROOT = CORE.parent
 TARGETS = json.loads((CORE / "config/targets.json").read_text())
 SQLITE_SHA256 = {
     "arm64-v8a": "d669b6d270d35dc8527d5193ee6de1b294bf3d07c3db0c816a8fcc24b8e1b4cf",
-    "x86_64": "d0ebe6049f3b4949d7ee0e5b42d8a7e836704e83eccd0ec4e7426ffd34f6bb7f",
 }
 CASES = {
     "lz4": "native XXH64 digest",
@@ -77,8 +76,7 @@ def build(args, output):
     jdk = Path(os.environ["JAVA_HOME"])
     desktop_jni = ["-I", jdk / "include", "-I", jdk / "include/linux"]
     flags = ["-std=gnu17", "-O2", "-Wall", "-Wextra", "-Werror"]
-    if args.abi == "arm64-v8a":
-        flags.append("-ffixed-x18")
+    flags.append("-ffixed-x18")
 
     if args.fixed_tls_sdk:
         manifest = json.loads(
@@ -112,14 +110,11 @@ def build(args, output):
         [cc.removesuffix("gcc") + "readelf", "-rW", output / "fixed-tls.so"],
         text=True,
     )
-    relocation = {
-        "arm64-v8a": "R_AARCH64_TLS_TPREL",
-        "x86_64": "R_X86_64_TPOFF64",
-    }[args.abi]
+    relocation = "R_AARCH64_TLS_TPREL"
     if relocation not in relocations:
         raise ValueError(f"Missing initial-exec TLS relocation: {relocation}")
 
-    arch = "aarch64" if args.abi == "arm64-v8a" else "x86_64"
+    arch = "aarch64"
     gnu_owner = output / "catalog-gnu-owner"
     command(
         "zig",
@@ -388,7 +383,7 @@ def main():
             "cases": [],
         }
         try:
-            desktop = "qemu" if args.abi == "arm64-v8a" else "linux"
+            desktop = "qemu"
             exercise(args, stage, desktop, report)
             if args.serial:
                 exercise(args, stage, "android", report)

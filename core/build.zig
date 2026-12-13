@@ -8,8 +8,11 @@ comptime {
 }
 
 pub fn build(b: *std.Build) void {
-    var query = b.standardTargetOptions(.{}).query;
-    if (b.resolveTargetQuery(query).result.cpu.arch == .aarch64) {
+    const requested = b.standardTargetOptions(.{});
+    if (requested.result.abi.isAndroid() and requested.result.cpu.arch != .aarch64)
+        std.process.fatal("Android requires arm64-v8a", .{});
+    var query = requested.query;
+    if (requested.result.cpu.arch == .aarch64) {
         query.cpu_features_add.addFeature(@intFromEnum(std.Target.aarch64.Feature.reserve_x18));
     }
     const host = b.resolveTargetQuery(query);

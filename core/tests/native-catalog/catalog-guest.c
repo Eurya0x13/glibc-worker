@@ -221,7 +221,6 @@ int main(int argc, char **argv) {
   fflush(stderr);
   atomic_store(status, ok ? 1 : -1);
 
-  /* Android x86_64 filters the legacy pause syscall. */
   unsigned idle = 0;
   while (1) {
     syscall(SYS_futex, &idle, FUTEX_WAIT_PRIVATE, 0, NULL, NULL, 0);

@@ -91,19 +91,9 @@ def stage_codecs(lz4, zstd, abi, lib):
     ):
         # Distant Horizons 2.3.6-b bundles this unchanged Zstd JNI release.
         zstd_sha = ZSTD_1_5_7_4_SHA
-        arch, digest = {
-            "arm64-v8a": (
-                "aarch64",
-                "845f211af0b13de2ce48693bd79a64d53d1fb0ec8424575f5083e04473ea96c0",
-            ),
-            "x86_64": (
-                "amd64",
-                "e7034df6d025cb028a33cd6b804fe913c3c63b9c606739639e150e4eb319cc7e",
-            ),
-        }[abi]
         zstd_release = {
-            "zstd_resource": f"linux/{arch}/libzstd-jni-1.5.7-4.so",
-            "zstd_sha256": digest,
+            "zstd_resource": "linux/aarch64/libzstd-jni-1.5.7-4.so",
+            "zstd_sha256": "845f211af0b13de2ce48693bd79a64d53d1fb0ec8424575f5083e04473ea96c0",
         }
     pins = {
         "lz4": (lz4, lz4_release["jar_sha256"], lz4_release["targets"][abi]),
@@ -116,7 +106,7 @@ def stage_codecs(lz4, zstd, abi, lib):
             },
         ),
     }
-    machine = 183 if abi == "arm64-v8a" else 62
+    machine = NATIVES["aarch64"][0]
     for name, (jar, sha, target) in pins.items():
         if jar is None:
             continue

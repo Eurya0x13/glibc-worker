@@ -69,19 +69,10 @@ public final class RuntimeFiles {
     extract(context, "jre", root);
     String home = root.toString();
     String lib = context.getApplicationInfo().nativeLibraryDir;
-    String boot = "lib/";
-    if (legacy) {
-      switch (Build.SUPPORTED_ABIS[0]) {
-        case "arm64-v8a":
-          boot = "lib/aarch64/";
-          break;
-        case "x86_64":
-          boot = "lib/amd64/";
-          break;
-        default:
-          throw new IllegalStateException("Unsupported Java 8 ABI " + Build.SUPPORTED_ABIS[0]);
-      }
+    if (!"arm64-v8a".equals(Build.SUPPORTED_ABIS[0])) {
+      throw new IllegalStateException("Unsupported Guest ABI " + Build.SUPPORTED_ABIS[0]);
     }
+    String boot = legacy ? "lib/aarch64/" : "lib/";
     File privateVm = new File(home, boot + "server/libjvm.so");
     String[] privateLibraries = context.getAssets().list("private-jvm");
     boolean packagedVm = privateLibraries != null && privateLibraries.length == 1
@@ -112,14 +103,7 @@ public final class RuntimeFiles {
     String lib = context.getApplicationInfo().nativeLibraryDir;
     link(dir, "libc.so.6", lib + "/libtrial_libc.so");
     link(dir, "libm.so.6", lib + "/libtrial_m.so");
-    String abi = Build.SUPPORTED_ABIS[0];
-    if (abi.equals("arm64-v8a")) {
-      link(dir, "ld-linux-aarch64.so.1", lib + "/libtrial_loader.so");
-    } else if (abi.equals("x86_64")) {
-      link(dir, "ld-linux-x86-64.so.2", lib + "/libtrial_loader.so");
-    } else {
-      throw new IllegalStateException("Unsupported Guest ABI " + abi);
-    }
+    link(dir, "ld-linux-aarch64.so.1", lib + "/libtrial_loader.so");
     return dir;
   }
 }

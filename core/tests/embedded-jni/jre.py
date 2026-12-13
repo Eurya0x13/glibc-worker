@@ -8,11 +8,6 @@ BAMBOO_17_V011 = "bamboojdk-17-bce66e3-arm64-v8a"
 BAMBOO_21 = "bamboojdk-21-9f51230-arm64-v8a"
 BAMBOO_21_V011 = "bamboojdk-21-060c4f7-arm64-v8a"
 BAMBOO_25 = "bamboojdk-25-294a81f-arm64-v8a"
-BAMBOO_X86_8 = "bamboojdk-8-3db4472-x86_64"
-BAMBOO_X86_17 = "bamboojdk-17-022ffe5-x86_64"
-BAMBOO_X86_21 = "bamboojdk-21-43185a7-x86_64"
-BAMBOO_X86_25 = "bamboojdk-25-2e80c80-x86_64"
-POJAV_X86 = "pojav-17-ec28559-x86_64"
 BAMBOO_JRES = {
     BAMBOO_8: (
         "arm64-v8a",
@@ -62,51 +57,15 @@ BAMBOO_JRES = {
         "d750dcc32dbec464d9185cd32d5ef444c3f1c73575b0472d1c4e76a1e1c36cb9",
         "e239a867143931b36a49208a92ea6e010f44a5a5ecb58a286b403d23b2fa0456",
     ),
-    BAMBOO_X86_8: (
-        "x86_64",
-        8,
-        1,
-        "d0c84594fce242e2c8f0e30731b3b4ebfb2deae8b2a0def4880bd6d2d961640d",
-        "b841f65ca1e68191235154f73cce01ca3a06be6f50a246d530dc9df781224b26",
-        "31557c94e31efd1d4bfdd17ceef7bf4752255c56c4e1087e625dacba57f6a9aa",
-    ),
-    BAMBOO_X86_17: (
-        "x86_64",
-        17,
-        5,
-        "8b8638f9b103c654225dea0a22dc8fefa9936c9dd4539ee70bf7ba311fc54205",
-        "63a8aab100b1e259160f415b219045a1b1e1c546ff71642baf86f96ccfbb5978",
-        "00e529360be835c3909081f6bb1c3d980f8b98474be17e57fbeba6f3b7e14b13",
-    ),
-    BAMBOO_X86_21: (
-        "x86_64",
-        21,
-        6,
-        "3ef309d4fd5311d90422fb411b0263ba8cde1b6dfa39348a673bbf22cc2e55dc",
-        "3379a51afa733df027002bb73064ad125912054ab4bc140c655ef7f536391d49",
-        "ba4e4c82ee8412d6e211fd22919755cdbd8466206e35920ad4c8bc2211c6c3a5",
-    ),
-    BAMBOO_X86_25: (
-        "x86_64",
-        25,
-        6,
-        "781c83a622e66651c5848130a8095158783e619daae2714f5cfd2968e3cb43bc",
-        "da04d48a7d5cd1f9a56195dcefe3125139b24581b74a634ec537b02366a1ac70",
-        "e720b29bf107a649e006d29149cfb46503b9784617cea99ca818c5e1a96c4be2",
-    ),
 }
 POJAV_JRES = {
     ARTIFACT: (
         "arm64-v8a",
         "a9e3a1008d6ca3ec5f6ea535ec44a725194b309e3420cb7e8dd5be6578637671",
     ),
-    POJAV_X86: (
-        "x86_64",
-        "3661ec663202ccc7eb262ee86207665ddf290d85796f19a25a2246054c9e6884",
-    ),
 }
 JRE_NAMES = (*BAMBOO_JRES, *POJAV_JRES)
-DEFAULT_JRE = {"arm64-v8a": BAMBOO_ID, "x86_64": BAMBOO_X86_17}
+DEFAULT_JRE = {"arm64-v8a": BAMBOO_ID}
 
 
 def profile_for(name):
@@ -123,9 +82,9 @@ def profile_for(name):
 
 
 def bamboo_layout(name, abi, major, family, libjava, libjvm, classes):
-    boot_lib = "lib"
-    if major == 8:
-        boot_lib = "lib/aarch64" if abi == "arm64-v8a" else "lib/amd64"
+    if abi != "arm64-v8a":
+        raise ValueError("Android JRE requires arm64-v8a")
+    boot_lib = "lib/aarch64" if major == 8 else "lib"
     return {
         "id": name,
         "abi": abi,

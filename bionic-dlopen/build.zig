@@ -10,8 +10,11 @@ comptime {
 const Machine = enum { x86_64, aarch64 };
 
 pub fn build(b: *std.Build) void {
-    var query = b.standardTargetOptions(.{}).query;
-    const cpu = b.resolveTargetQuery(query).result.cpu.arch;
+    const requested = b.standardTargetOptions(.{});
+    const cpu = requested.result.cpu.arch;
+    if (requested.result.abi.isAndroid() and cpu != .aarch64)
+        std.process.fatal("Android requires arm64-v8a", .{});
+    var query = requested.query;
     if (cpu == .aarch64) {
         query.cpu_features_add.addFeature(@intFromEnum(std.Target.aarch64.Feature.reserve_x18));
     }
@@ -21,6 +24,8 @@ pub fn build(b: *std.Build) void {
         .aarch64 => .aarch64,
         else => @panic("Unsupported classifier target"),
     };
+    if (requested.result.abi.isAndroid() and machine != .aarch64)
+        std.process.fatal("Android requires AArch64 ELF metadata", .{});
     const options = b.addOptions();
     options.addOption(Machine, "metadata_machine", machine);
     const classifier_only = b.option(bool, "classifier-only", "Build only the metadata probe entry") orelse false;
