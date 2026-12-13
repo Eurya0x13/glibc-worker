@@ -2,7 +2,6 @@
 #include <host_bridge.h>
 #include <loader_backend.h>
 #include <jni_vm_adapter.h>
-#include <jvm_adapter.h>
 #include <dlopen_backend.h>
 #include <signal_bootstrap.h>
 #include <errno.h>
@@ -16,16 +15,13 @@ int main(void) {
 
   const struct gw_loader_api_v1 *api =
       gw_loader_query(GW_LOADER_ABI_V1, sizeof(struct gw_loader_api_v1));
-  struct gw_jvm_profile_v2 empty = {0};
-  struct gw_loader_error error = {0};
-  int rejected = gw_jvm_jni_set_profile(&empty, &error);
-
+  int rejected = gw_jni_set_carrier_router_v1(NULL, NULL, NULL);
   if (gw_dlopen_scope_enter(0) || gw_dlopen_scope_leave(0)) {
     return 1;
   }
 
   struct gw_signal_contract signals;
-  if (!api || rejected != GW_ERROR || gw_jvm_jni_register() != GW_OK ||
+  if (!api || rejected != EINVAL || !gw_jni_get_guest_stubs_v5() ||
       gw_host_signal_contract_init(&signals)) {
     return 1;
   }

@@ -159,12 +159,12 @@ jobs:
         id: runtime-build
         env:
           GW_PACKAGE_LIBSTDCXX: '1'
-        run: scripts/build-runtime.sh --module jvm-jni
+        run: scripts/build-runtime.sh --module android-jni
       - name: Select the built GNU runtime
         id: linux-runtime
         if: ${{ !cancelled() && steps.runtime-build.outcome == 'success' }}
         run: |
-          manifest="jvm-jni/build/$GW_ABI/compat/domain-runtime.json"
+          manifest="android-jni/build/$GW_ABI/standalone/domain-runtime.json"
           key=$(python3 - "$manifest" <<'PY'
           import json
           import sys
@@ -183,30 +183,25 @@ jobs:
           python3 core/scripts/build-borrowed-runtime.py --abi "$GW_ABI" --carrier-compat \
             --jobs "$GLIBC_BUILD_JOBS" --sdk-runtime "$GW_TEST_DOMAIN_RUNTIME" "$provider"
           GW_BORROWED_PROVIDER="$provider" GW_DOMAIN_RUNTIME="$GW_TEST_DOMAIN_RUNTIME" \
-            GW_RUNTIME_OUT="$PWD/jvm-jni/build/$GW_ABI/borrowed" \
-            scripts/build-runtime.sh --module jvm-jni
+            GW_RUNTIME_OUT="$PWD/android-jni/build/$GW_ABI/borrowed" \
+            scripts/build-runtime.sh --module android-jni
       - name: Check relocated SDK and package outputs
         run: |
-          jvm_build="$PWD/jvm-jni/build/$GW_ABI"
+          sdk_build="$PWD/android-jni/build/$GW_ABI"
           python3 jvm-jni/tests/scripts/check-sdk.py --abi "$GW_ABI" --ndk "$ANDROID_NDK_HOME" \
             --core-prefix "core/build/$GW_ABI/install" \
             --dlopen-prefix "bionic-dlopen/build/$GW_ABI/install" \
             --android-jni-prefix "android-jni/build/$GW_ABI/install" \
-            --jvm-jni-prefix "$jvm_build/install" --output "$jvm_build/ci-sdk"
-          (cd "$jvm_build/compat" && sha256sum --check SHA256SUMS)
-          package="$jvm_build/compat"
-          python3 android-jni/tests/runtime-aliases.py --package "$package" \
-            --helpers "$package/glibc-bridge-helpers.jar" --release-package --runner qemu-aarch64
-
-          (cd "$jvm_build/borrowed" && sha256sum --check SHA256SUMS)
-          python3 android-jni/tests/runtime-aliases.py --package "$jvm_build/borrowed" \
-            --helpers "$package/glibc-bridge-helpers.jar" --release-package --runner qemu-aarch64
+            --output "$sdk_build/ci-sdk"
+          (cd "$sdk_build/borrowed" && sha256sum --check SHA256SUMS)
+          python3 android-jni/tests/runtime-aliases.py --package "$sdk_build/borrowed" \
+            --helpers "$sdk_build/borrowed/glibc-bridge-helpers.jar" --release-package --runner qemu-aarch64
 
           stage="$RUNNER_TEMP/glibc-worker-$GW_ABI"
           archive="glibc-worker-android-$GW_ABI.tar.gz"
           mkdir -p "$stage"
-          tar --exclude=compat/classes --exclude=borrowed/classes -czf "$stage/$archive" \
-            -C "$jvm_build/ci-sdk" prefixes -C "$jvm_build" compat borrowed
+          tar --exclude=borrowed/classes -czf "$stage/$archive" \
+            -C "$sdk_build/ci-sdk" prefixes -C "$sdk_build" borrowed
           (cd "$stage" && sha256sum "$archive" > "$archive.sha256")
           git rev-parse HEAD > "$stage/source-commit.txt"
       - name: Upload SDK and runtime
@@ -256,7 +251,7 @@ jobs:
             core/build/domain-runtime/arm64-v8a/*/build.log
             core/build/domain-runtime/arm64-v8a/*/install.log
             core/build/ci-borrowed-carrier/*.log
-            jvm-jni/build/arm64-v8a/ci-sdk/build.log
+            android-jni/build/arm64-v8a/ci-sdk/build.log
           if-no-files-found: ignore
 
   test-gnu:

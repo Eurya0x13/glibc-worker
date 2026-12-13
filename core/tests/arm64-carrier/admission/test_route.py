@@ -26,7 +26,7 @@ def main():
     parser.add_argument(
         "--sdk-service",
         type=Path,
-        default=ROOT / "jvm-jni/build/arm64-v8a/compat/libguest_service.so",
+        default=ROOT / "android-jni/build/arm64-v8a/borrowed/libguest_service.so",
     )
     args = parser.parse_args()
     source = args.stage.resolve()

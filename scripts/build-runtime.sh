@@ -41,7 +41,7 @@ ready_poll=${GW_RPC_READY_POLL:-0}
 module=all
 if [[ $# -gt 0 ]]; then
   if [[ $# != 2 || $1 != --module ]]; then
-    echo 'Usage: build-runtime.sh [--module core|bionic-dlopen|android-jni|jvm-jni|all]' >&2
+    echo 'Usage: build-runtime.sh [--module core|bionic-dlopen|android-jni|all]' >&2
     exit 2
   fi
   module=$2
@@ -49,8 +49,7 @@ fi
 case "$module" in
   core) level=0 ;;
   bionic-dlopen) level=1 ;;
-  android-jni) level=2 ;;
-  jvm-jni | all) level=3 ;;
+  android-jni | all) level=2 ;;
   *)
     echo "Unknown project: $module" >&2
     exit 2
@@ -67,9 +66,20 @@ if ((level >= 2 && native_unwind)) && [[ -n ${GW_BORROWED_PROVIDER:-} ]]; then
   exit 2
 fi
 
+carrier=OFF
+if ((level >= 2)) && [[ -n ${GW_BORROWED_PROVIDER:-} ]]; then
+  if ((rpc_profile)); then
+    echo 'BambooJDK requires --module android-jni and direct handoff. Use simpleperf for profiling.' >&2
+    exit 2
+  fi
+  carrier=ON
+fi
+
 owner=$module
-[[ $owner == all ]] && owner=jvm-jni
-out=${GW_RUNTIME_OUT:-"$PWD/$owner/build/$GW_ABI/compat"}
+[[ $owner == all ]] && owner=android-jni
+flavor=standalone
+[[ $carrier == ON ]] && flavor=borrowed
+out=${GW_RUNTIME_OUT:-"$PWD/$owner/build/$GW_ABI/$flavor"}
 mkdir -p "$out/generated" "$out/licenses"
 out=$(cd "$out" && pwd)
 core_build="$PWD/core/build/$GW_ABI"
@@ -116,6 +126,7 @@ fi
 if ((level >= 2)); then
   android-jni/scripts/prepare-build.sh "$ndk" "$ccndk"
   build_project android-jni \
+    -DGW_BAMBOO_CARRIER="$carrier" \
     -DGW_NATIVE_UNWIND_INTEGRATION="$native_unwind" \
     -DGW_BINDING_BACKEND="$binding_backend" \
     -DGW_JNI_INCLUDE_DIR="$PWD/android-jni/build/jni-include" \
@@ -123,13 +134,6 @@ if ((level >= 2)); then
     -DGW_FFI_LIBRARY="$PWD/core/build/ffi-android/$GW_ABI/lib/libffi.a" \
     -DGW_FFI_LICENSE_FILE="$PWD/core/build/ffi-android/$GW_ABI/share/licenses/libffi/LICENSE"
   android-jni/scripts/package-runtime.sh "$out"
-fi
-if ((level >= 3)); then
-  adapter_args=(-DGW_JNI_INCLUDE_DIR="$PWD/android-jni/build/jni-include"
-    -DGW_JRE_ADAPTER_HEADER="${GW_JRE_ADAPTER_HEADER:-}")
-  build_project jvm-jni "${adapter_args[@]}"
-  jvm-jni/scripts/package-runtime.sh "$out" "$ccndk"
-elif ((level == 2)); then
   android-jni/scripts/package-bridge.sh "$out" "$ccndk"
   # An incremental switch from the legacy package must drop its private API.
   if [[ -f "$out/include/jvm_adapter.h" ]]; then
@@ -137,6 +141,7 @@ elif ((level == 2)); then
   fi
 fi
 
+cp LICENSE "$out/licenses/LICENSE"
 printf '%s\n' "abi=$GW_ABI" "projects=$module" "contexts=$contexts" \
   "binding_backend=$binding_backend" \
   "rpc_profile=$rpc_profile" "rpc_spin_ns=$rpc_spin_ns" \

@@ -116,7 +116,7 @@ def main():
     parser.add_argument(
         "--service",
         type=Path,
-        default=root / "jvm-jni/build/arm64-v8a/compat/libguest_service.so",
+        default=root / "android-jni/build/arm64-v8a/borrowed/libguest_service.so",
     )
     parser.add_argument("--jars", default=root / "jvm-jni/vendor", type=Path)
     parser.add_argument("--mod", type=Path, action="append", default=[])

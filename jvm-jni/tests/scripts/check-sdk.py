@@ -1,49 +1,40 @@
 #!/usr/bin/env python3
-"""Copy four installed SDKs and link C/C++ consumers using only those prefixes."""
+"""Copy three installed SDKs and link C/C++ consumers using only those prefixes."""
 
 import argparse
 from pathlib import Path
 import shutil
 import subprocess
-from zipfile import ZipFile
 
 PROJECT = Path(__file__).resolve().parents[2]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--abi", choices=("arm64-v8a",), required=True)
 parser.add_argument("--ndk", type=Path, required=True)
-for name in ("core", "dlopen", "android-jni", "jvm-jni"):
+for name in ("core", "dlopen", "android-jni"):
     parser.add_argument("--" + name + "-prefix", type=Path, required=True)
 parser.add_argument("--output", type=Path, default=PROJECT / "build/sdk-check")
 args = parser.parse_args()
 output = args.output.resolve()
 output.mkdir(parents=True, exist_ok=True)
 prefixes = []
-for name in ("core", "dlopen", "android_jni", "jvm_jni"):
+for name in ("core", "dlopen", "android_jni"):
     destination = output / "prefixes" / name
     if destination.exists():
         shutil.rmtree(destination)
     shutil.copytree(getattr(args, name + "_prefix").resolve(), destination)
     prefixes.append(str(destination))
 
-jvm_prefix = Path(prefixes[3])
-assert not (
-    jvm_prefix / "include/glibc-worker/jvm-jni/jre17_adapter.h"
-).exists()
-assert not (
-    jvm_prefix / "include/glibc-worker/jvm-jni/signal_profile.h"
-).exists()
-assert not (jvm_prefix / "share/glibc-worker/jvm-jni/signal-profile.h").exists()
 header = Path(prefixes[2]) / "include/glibc-worker/android-jni/host_bridge.h"
 assert "GW_HOST_LEGACY_JRE17" not in header.read_text()
 symbols = subprocess.check_output(
-    ["readelf", "-Ws", str(jvm_prefix / "lib/libgw_jvm_jni.so")], text=True
+    ["readelf", "--dyn-syms", "-W", str(Path(prefixes[2]) / "lib/libgw_android_jni.so")],
+    text=True,
 )
-assert "gw_jre17_adapter_" not in symbols
-assert "domain_late_signal_" not in symbols
-with ZipFile(
-    jvm_prefix / "share/glibc-worker/jvm-jni/jvm-jni-helpers.jar"
-) as jar:
-    assert "dev/glibc/worker/Jre17Adapter.class" not in jar.namelist()
+assert "gw_jni_set_carrier_router_v1" in symbols
+assert "gw_jni_get_guest_stubs_v5" in symbols
+for obsolete in ("gw_jvm_jni_", "gw_jre17_adapter_", "domain_late_signal_", "gw_jni_set_env_router"):
+    assert obsolete not in symbols, obsolete
+
 commands = [
     [
         "cmake",

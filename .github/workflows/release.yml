@@ -61,8 +61,8 @@ jobs:
           Android SDK and runtime bundles for arm64-v8a.
 
           The archive contains the relocated C/C++ SDKs under `prefixes/` and
-          matched GNU runtime bundles under `compat/` for same-thread startup
-          and `borrowed/` for an existing ART process. Verify the archive
+          the ARM64 GNU runtime under `borrowed/` for a matching BambooJDK.
+          Verify the archive
           using its adjacent `.sha256` file before extracting it.
           NOTES
           gh release create "$GITHUB_REF_NAME" --verify-tag \
