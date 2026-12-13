@@ -199,6 +199,8 @@ static jint *(JNICALL *original_get_ints)(JNIEnv *, jintArray, jboolean *);
 static void (JNICALL *original_release_ints)(JNIEnv *, jintArray, jint *, jint);
 static jint(JNICALL *original_enter)(JNIEnv *, jobject);
 static jint(JNICALL *original_exit)(JNIEnv *, jobject);
+static _Thread_local jobject watched_receiver;
+static _Thread_local unsigned other_reads;
 static _Thread_local unsigned field_calls, a_calls, v_calls, array_gets,
     array_releases;
 static _Thread_local unsigned monitor_enters, monitor_exits;
@@ -224,7 +226,12 @@ static void JNICALL watched_release_ints(JNIEnv *env, jintArray array, jint *p, 
 }
 
 static jlong JNICALL watched_read(JNIEnv *env, jobject obj, jfieldID field) {
-  field_calls++;
+  // Reflection on older VMs can read unrelated long fields on this thread.
+  if (watched_receiver && (*env)->IsSameObject(env, obj, watched_receiver)) {
+    field_calls++;
+  } else {
+    other_reads++;
+  }
   return original_read(env, obj, field);
 }
 
@@ -239,19 +246,21 @@ static jlong JNICALL watched_v(JNIEnv *env, jclass cls, jmethodID method, va_lis
 }
 #endif
 
-static jint JNICALL watch_dispatch(JNIEnv *env, jclass cls, jboolean enable) {
+static jint JNICALL watch_dispatch(JNIEnv *env, jclass cls, jobject receiver) {
   (void)cls;
 #ifdef GW_TEST_JVMTI
-  if (!enable) {
+  if (!receiver) {
     if (!saved_jni || (*tool)->SetJNIFunctionTable(tool, saved_jni)) return -2;
     (*tool)->Deallocate(tool, (unsigned char *)saved_jni);
     saved_jni = NULL;
+    (*env)->DeleteGlobalRef(env, watched_receiver);
+    watched_receiver = NULL;
     printf(
         "BOUNDARY_JVMTI calls=%u restored=1 static_a=%u static_v=%u get=%u "
         "release=%u "
-        "enter=%u exit=%u\n",
+        "enter=%u exit=%u other_reads=%u\n",
         field_calls, a_calls, v_calls, array_gets, array_releases,
-        monitor_enters, monitor_exits);
+        monitor_enters, monitor_exits, other_reads);
     if (monitor_enters != 1 || monitor_exits != 1) {
       return -2;
     }
@@ -262,6 +271,13 @@ static jint JNICALL watch_dispatch(JNIEnv *env, jclass cls, jboolean enable) {
   if (!tool && ((*env)->GetJavaVM(env, &vm) != JNI_OK ||
                 (*vm)->GetEnv(vm, (void **)&tool, JVMTI_VERSION_1_2) != JNI_OK)) return -2;
   if (saved_jni || (*tool)->GetJNIFunctionTable(tool, &saved_jni)) return -2;
+  watched_receiver = (*env)->NewGlobalRef(env, receiver);
+  if (!watched_receiver) {
+    (*tool)->Deallocate(tool, (unsigned char *)saved_jni);
+    saved_jni = NULL;
+    return -2;
+  }
+  other_reads = 0;
   /* Use the full VM-sized allocation. The NDK declares only its JNI 1.6
    * prefix and its C struct tag differs from the JDK's tag. */
   struct JNINativeInterface *slots = (void *)saved_jni;
@@ -290,13 +306,15 @@ static jint JNICALL watch_dispatch(JNIEnv *env, jclass cls, jboolean enable) {
   slots->CallStaticLongMethodA = original_a;
   slots->CallStaticLongMethodV = original_v;
   if (rc) {
+    (*env)->DeleteGlobalRef(env, watched_receiver);
+    watched_receiver = NULL;
     (*tool)->Deallocate(tool, (unsigned char *)saved_jni);
     saved_jni = NULL;
   }
   return rc ? -2 : 0;
 #else
   (void)env;
-  (void)enable;
+  (void)receiver;
   return -1;
 #endif
 }
@@ -617,7 +635,7 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
       {"matchesHostEnv", "(J)Z", matches_host_env},
       {"guestJniMode", "()I", guest_jni_mode},
       {"guestCapabilities", "()I", guest_capabilities},
-      {"watchDispatch", "(Z)I", watch_dispatch},
+      {"watchDispatch", "(Ljava/lang/Object;)I", watch_dispatch},
       {"reportDescriptor", "()I", report_descriptor},
       {"unloaded", "()I", unloads},
       {"mappedImage", "(Ljava/lang/String;)Z", mapped},

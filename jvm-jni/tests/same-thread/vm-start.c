@@ -110,6 +110,9 @@ int domain_vm_start_with_paths(JavaVM **vm, JNIEnv **env,
                             {.optionString = "-XX:-UsePerfData"},
                             {.optionString = "-XX:ActiveProcessorCount=2"},
                             {.optionString = jit_trace},
+#if JRE_EXPECTED_MAJOR >= 25
+                            {.optionString = "--enable-native-access=ALL-UNNAMED"},
+#endif
                             {0},
                             {0},
                             {0},

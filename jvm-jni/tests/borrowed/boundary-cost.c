@@ -59,14 +59,17 @@ static int check_int_copies(JNIEnv *e) {
     int n = lengths[k];
     jintArray a = (*e)->NewIntArray(e, n);
     C(a);
-    jboolean copy = n == 0;
+    // The 8u empty path returns a sentinel without touching isCopy.
+    // Later HotSpot versions explicitly clear it. Start opposite to the
+    // expected nonempty result, and use a canary for the empty case.
+    jboolean copy = n == 0 ? 0x5a : JNI_FALSE;
     jint *p = (*e)->GetIntArrayElements(e, a, &copy);
     C(p);
     /* HotSpot returns a non-dereferenceable sentinel for an empty array. */
     for (int i = 0; i < n; ++i) p[i] = data[i];
     (*e)->ReleaseIntArrayElements(e, a, p, 0);
     E();
-    C(copy == (n != 0));
+    C(copy == (n ? JNI_TRUE : (*e)->GetVersion(e) == 0x00010008 ? 0x5a : JNI_FALSE));
     (*e)->GetIntArrayRegion(e, a, 0, n, result);
     E();
     C(!memcmp(result, data, n * sizeof(jint)));
@@ -111,6 +114,34 @@ JNIEXPORT jint JNICALL BENCH(registerEcho)(JNIEnv *env, jclass cls,
   JNINativeMethod method = {"echo", "(I)I", (void *)registered_echo};
   return add ? (*env)->RegisterNatives(env, owner, &method, 1)
              : (*env)->UnregisterNatives(env, owner);
+}
+
+JNIEXPORT jboolean JNICALL BENCH(checkVersions)(JNIEnv *env, jclass cls,
+                                                jint expected) {
+  (void)cls;
+  JavaVM *machine = NULL;
+  if ((*env)->GetJavaVM(env, &machine) != JNI_OK || !machine) return JNI_FALSE;
+  const jint revisions[] = {JNI_VERSION_1_6, 0x00010008, 0x00090000, 0x000a0000,
+                            0x00130000, 0x00140000, 0x00150000, 0x00180000};
+  for (size_t i = 0; i < sizeof revisions / sizeof revisions[0]; ++i) {
+    void *result = NULL;
+    jint rc = (*machine)->GetEnv(machine, &result, revisions[i]);
+    if (revisions[i] <= expected ? (rc != JNI_OK || result != env)
+                                 : (rc != JNI_EVERSION || result != NULL)) {
+      return JNI_FALSE;
+    }
+  }
+  // Java release numbers 17 and 25 are not JNI revisions.
+  void *result = NULL;
+  return (*machine)->GetEnv(machine, &result, 0x00110000) == JNI_EVERSION &&
+         (*machine)->GetEnv(machine, &result, 0x00190000) == JNI_EVERSION;
+}
+
+JNIEXPORT jlong JNICALL BENCH(utfLengthAsLong)(JNIEnv *env, jclass cls,
+                                               jstring text) {
+  (void)cls;
+  if ((*env)->GetVersion(env) < 0x00180000) return -1;
+  return ((jlong (*)(JNIEnv *, jstring))((void **)*env)[235])(env, text);
 }
 
 JNIEXPORT jobject JNICALL BENCH(classModule)(JNIEnv *env, jclass cls) {

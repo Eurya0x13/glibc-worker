@@ -15,12 +15,15 @@ public final class RuntimeFiles {
   private RuntimeFiles() {}
 
   public static void extract(Context context, String path) throws Exception {
+    extract(context, path, new File(context.getFilesDir(), path));
+  }
+
+  private static void extract(Context context, String path, File destination) throws Exception {
     String[] children = context.getAssets().list(path);
-    File destination = new File(context.getFilesDir(), path);
     if (children != null && children.length > 0) {
       Files.createDirectories(destination.toPath());
       for (String child : children) {
-        extract(context, path + "/" + child);
+        extract(context, path + "/" + child, new File(destination, child));
       }
       return;
     }
@@ -58,10 +61,14 @@ public final class RuntimeFiles {
   }
 
   public static void prepareJre(Context context) throws Exception {
-    extract(context, "jre");
-    String home = new File(context.getFilesDir(), "jre").toString();
+    // An APK upgrade keeps app files. HotSpot rejects a modular runtime
+    // containing the previous Java 8 installation's lib/ext directory.
+    String[] libraries = context.getAssets().list("jre/lib");
+    boolean legacy = libraries != null && java.util.Arrays.asList(libraries).contains("rt.jar");
+    File root = new File(context.getFilesDir(), legacy ? "jre8" : "jre-modular");
+    extract(context, "jre", root);
+    String home = root.toString();
     String lib = context.getApplicationInfo().nativeLibraryDir;
-    boolean legacy = new File(home, "lib/rt.jar").isFile();
     String boot = "lib/";
     if (legacy) {
       switch (Build.SUPPORTED_ABIS[0]) {

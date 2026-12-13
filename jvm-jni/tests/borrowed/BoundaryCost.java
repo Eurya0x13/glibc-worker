@@ -13,6 +13,8 @@ public final class BoundaryCost {
   private static native int threadId();
   private static native long environment();
   private static native boolean virtualThread(Thread thread);
+  private static native boolean checkVersions(int expected);
+  private static native long utfLengthAsLong(String text);
   private static native int checkMatrix();
   private static native int registerEcho(Class<?> owner, boolean register);
   private static native int registerTargets(Class<?> owner, boolean register);
@@ -453,8 +455,8 @@ public final class BoundaryCost {
     private static native int echo(int value);
   }
 
-  private static void checkServices(String side, boolean routed) throws Exception {
-    if (routed && classModule() != Class.class.getMethod("getModule").invoke(BoundaryCost.class)) {
+  private static void checkServices(String side, boolean hasModule) throws Exception {
+    if (hasModule && classModule() != Class.class.getMethod("getModule").invoke(BoundaryCost.class)) {
       throw new AssertionError("GetModule returned another class loader's module");
     }
     Object lock = new Object();
@@ -493,7 +495,7 @@ public final class BoundaryCost {
       }
     }
     System.out.printf(
-        "BOUNDARY_SERVICES,%s,module=%b,registrations=2,monitor=true%n", side, routed);
+        "BOUNDARY_SERVICES,%s,module=%b,registrations=2,monitor=true%n", side, hasModule);
   }
 
   private static Object stacked(int depth, Object value, Throwable failure) {
@@ -565,7 +567,27 @@ public final class BoundaryCost {
       throw new AssertionError("GetEnv disagrees with the native entry");
     }
     BoundaryCost[] receivers = {new BoundaryCost(), new BoundaryCost()};
-    if (routed) {
+    int jni = version();
+    String release = System.getProperty("java.specification.version");
+    int expected;
+    switch (release) {
+      case "1.8": expected = 0x00010008; break;
+      case "17": expected = 0x000a0000; break;
+      case "21": expected = 0x00150000; break;
+      case "25": expected = 0x00180000; break;
+      default: throw new AssertionError("Unexpected Java release " + release);
+    }
+    if (!routed && "guest".equals(side)) expected = Math.min(expected, 0x000a0000);
+    if (jni != expected || !checkVersions(expected)) {
+      throw new AssertionError("JNI version negotiation failed on " + side + " for Java " + release);
+    }
+    if (jni >= 0x00180000) {
+      // Modified UTF-8 encodes U+0000 in two bytes and each surrogate in three.
+      if (utfLengthAsLong("") != 0 || utfLengthAsLong("A\0\u07ff\u0800\ud83d\ude03") != 14) {
+        throw new AssertionError("GetStringUTFLengthAsLong disagrees with modified UTF-8");
+      }
+    }
+    if (jni >= 0x00130000) {
       Object builder = Thread.class.getMethod("ofVirtual").invoke(null);
       Thread unstarted = (Thread) Class.forName("java.lang.Thread$Builder")
           .getMethod("unstarted", Runnable.class).invoke(builder, (Runnable) () -> {});
@@ -576,7 +598,9 @@ public final class BoundaryCost {
     receivers[0].expectedEnv = env;
     int failedLine = checkMatrix();
     if (failedLine != 0) throw new AssertionError("JNI matrix failed at line " + failedLine);
-    checkServices(side, routed);
+    checkServices(side, jni >= 0x00090000);
+    System.out.printf("BOUNDARY_JNI,%s,java=%s,version=0x%08x,virtual=%b,long_utf=%b%n",
+        side, release, jni, jni >= 0x00130000, jni >= 0x00180000);
     verifyData();
     System.out.printf("BOUNDARY_MATRIX,%s,methods=90,constructors=3,fields=18,arrays=8%n", side);
     transferCopies(17, 1024);
@@ -639,7 +663,7 @@ public final class BoundaryCost {
     if (!receivers[0].initialize()) throw new AssertionError("Missing callback");
     receivers[0].fieldValue = 73;
     boolean bionic = "bionic".equals(side);
-    int watch = Payload.watchDispatch(true);
+    int watch = Payload.watchDispatch(receivers[0]);
     if (watch == 0) {
       try {
         if (receivers[0].readField() != 73 || staticCall(7) != 0x100000007L
@@ -650,7 +674,7 @@ public final class BoundaryCost {
       } finally {
         // The token path translates V arguments to a decoded A call.
         int expectedVCalls = bionic || Payload.guestJniMode() == 17 ? 1 : 0;
-        if (Payload.watchDispatch(false) != expectedVCalls) {
+        if (Payload.watchDispatch(null) != expectedVCalls) {
           throw new AssertionError("JVMTI callback count");
         }
       }

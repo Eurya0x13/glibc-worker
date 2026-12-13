@@ -25,10 +25,15 @@ from jre import BAMBOO_JRES, DEFAULT_JRE, bamboo_layout, profile_for
 def bamboo_profile(path, abi):
     """Use a separately supplied BambooJDK build manifest, never hashes from the test device."""
     spec = json.loads(path.read_text())
-    if (spec["abi"], spec["major"], spec["guest_loader"]) != (abi, 21, 1):
-        raise ValueError("Expected BambooJDK 21 guest loader v1 for " + abi)
-    if not spec.get("guest_runtime") and spec.get("family") != 6:
-        raise ValueError("The legacy Java 21 adapter needs loading family 6")
+    major = spec["major"]
+    if (spec["abi"], spec["guest_loader"]) != (abi, 1) or major not in (8, 17, 21, 25):
+        raise ValueError("Expected a supported BambooJDK Guest loader for " + abi)
+    # The native loader supplies the method descriptor. Only an external
+    # adapter needs a reviewed libjava family (including the 17u backport).
+    if not spec.get("guest_runtime") and (major, spec.get("family")) not in (
+        (8, 1), (17, 5), (21, 6), (25, 6)
+    ):
+        raise ValueError("Unsupported BambooJDK adapter loading family")
     for name in ("libjava", "libjvm", "classes"):
         digest = spec[name]
         if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
@@ -36,7 +41,7 @@ def bamboo_profile(path, abi):
     if "guest_stubs" in spec and (abi != "arm64-v8a" or spec["guest_stubs"] != 1):
         raise ValueError("Expected ARM64 Guest stub ABI v1")
     profile = bamboo_layout(
-        f"bamboojdk-21-guest-{spec['libjvm'][:12]}-{abi}", abi, 21,
+        f"bamboojdk-{major}-guest-{spec['libjvm'][:12]}-{abi}", abi, major,
         None if spec.get("guest_runtime") else spec["family"],
         spec["libjava"], spec["libjvm"], spec["classes"],
     )
@@ -382,7 +387,7 @@ def main():
     parser.add_argument("--abi", choices=DEFAULT_JRE, required=True)
     runtime = parser.add_mutually_exclusive_group()
     runtime.add_argument("--artifact", choices=BAMBOO_JRES)
-    runtime.add_argument("--bamboo-profile", type=Path, help="BambooJDK 21 .guest.json build manifest")
+    runtime.add_argument("--bamboo-profile", type=Path, help="BambooJDK 8, 17, 21 or 25 .guest.json build manifest")
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--jre", type=Path, required=True)
     parser.add_argument(

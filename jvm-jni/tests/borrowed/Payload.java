@@ -16,7 +16,7 @@ public final class Payload {
   public static native int guestJniMode();
   public static native int guestCapabilities();
   public static final int PEER_ROUTER = 1, PROCESS_INIT = 2;
-  public static native int watchDispatch(boolean enable);
+  public static native int watchDispatch(Object receiver);
   public static native boolean matchesHostEnv(long candidate);
   private static native int reportDescriptor();
   private static native int unloaded();
@@ -382,7 +382,8 @@ public final class Payload {
     if ((guestCapabilities() & PROCESS_INIT) != 0) {
       // First use after Guest startup used to change SIGCHLD on JDK 21.
       System.getenv("GW_DOMAIN_JAR");
-      Class.forName("java.lang.ProcessImpl");
+      Class.forName("1.8".equals(System.getProperty("java.specification.version"))
+          ? "java.lang.UNIXProcess" : "java.lang.ProcessImpl");
       System.out.println("BAMBOO_PROCESS_INIT after_start=1");
     }
     runBoundaryOnCarrier(jar, image, "measureHandles");
