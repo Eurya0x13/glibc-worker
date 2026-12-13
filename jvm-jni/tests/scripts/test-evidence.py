@@ -43,8 +43,6 @@ with tempfile.TemporaryDirectory(
         [
             sys.executable,
             str(PROJECT / "tests/run.py"),
-            "--group",
-            "coverage",
             "--device",
             "fake-device",
             "--reuse-apk",
@@ -58,7 +56,7 @@ with tempfile.TemporaryDirectory(
             "PATH": str(fakebin) + os.pathsep + os.environ["PATH"],
         },
     )
-    assert result.returncode and "device offline" in result.stderr
+    assert result.returncode and "device offline" in result.stderr, result.stderr
     assert not (output / "summary.json").exists()
     failed = json.loads((output / "run-state.json").read_text())
     assert failed["status"] == "FAILED"
