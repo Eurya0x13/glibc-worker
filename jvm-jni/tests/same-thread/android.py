@@ -40,7 +40,7 @@ if args.system_load and args.jni_domain:
 native = args.native.resolve()
 manifest = json.loads((native / "manifest.json").read_text())
 abi = manifest["abi"]
-if abi not in ("arm64-v8a", "x86_64") or manifest["host_libc"] != "bionic":
+if abi != "arm64-v8a" or manifest["host_libc"] != "bionic":
     parser.error("This APK fixture requires a built Android bionic Host")
 output = project / "build/tests/same-thread"
 profile = manifest["jre_artifact"]

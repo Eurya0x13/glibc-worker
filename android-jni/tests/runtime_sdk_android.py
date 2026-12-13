@@ -31,7 +31,7 @@ for name in (
     parser.add_argument("--" + name, type=Path, required=True)
 parser.add_argument("--serial", required=True)
 parser.add_argument(
-    "--abi", choices=("arm64-v8a", "x86_64"), default="arm64-v8a"
+    "--abi", choices=("arm64-v8a",), default="arm64-v8a"
 )
 parser.add_argument("--nonlocal", dest="nonlocal_test", action="store_true")
 parser.add_argument("--native-unwind", action="store_true")
@@ -78,12 +78,7 @@ for key, value in vars(args).items():
         setattr(args, key, value.resolve())
 source = project / "tests/runtime-sdk"
 out = project / "build/tests/runtime-sdk-android"
-guest_cc, loader = {
-    "arm64-v8a": ("aarch64-linux-gnu-gcc", "ld-linux-aarch64.so.1"),
-    "x86_64": ("gcc", "ld-linux-x86-64.so.2"),
-}[args.abi]
-if args.abi != "arm64-v8a":
-    out = out.with_name(out.name + "-" + args.abi)
+guest_cc, loader = "aarch64-linux-gnu-gcc", "ld-linux-aarch64.so.1"
 if args.nonlocal_test:
     out = out.with_name(out.name + "-nonlocal")
 if args.native_unwind:

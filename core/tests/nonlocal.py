@@ -11,7 +11,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--ndk", type=Path)
 parser.add_argument("--serial")
 parser.add_argument(
-    "--abi", choices=("arm64-v8a", "x86_64"), default="arm64-v8a"
+    "--abi", choices=("arm64-v8a",), default="arm64-v8a"
 )
 args = parser.parse_args()
 if bool(args.ndk) != bool(args.serial):
@@ -25,7 +25,7 @@ out = (
 out.mkdir(parents=True, exist_ok=True)
 (out / "summary.json").unlink(missing_ok=True)
 domain = core / "src/domain"
-arch = {"arm64-v8a": "aarch64", "x86_64": "x86_64"}[args.abi]
+arch = "aarch64"
 target = f"{arch}-linux-android.29" if args.ndk else "native"
 state_build = [
     os.environ.get("ZIG", "zig"),

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import platform
 import re
 import shutil
 import subprocess
@@ -16,14 +17,15 @@ core = root / "core/src/domain"
 core_fixture = root / "core/tests/same-thread"
 jvm = root / "jvm-jni/tests/same-thread"
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--abi", choices=["x86_64", "arm64-v8a"], required=True)
-parser.add_argument("--ndk", type=Path, required=True)
+parser.add_argument("--abi", choices=["arm64-v8a"], required=True)
+parser.add_argument("--ndk", type=Path)
+parser.add_argument("--jni-header", type=Path, help="Android JNI header for the Linux fixture")
 parser.add_argument("--jdk", type=Path, required=True)
 parser.add_argument("--runtime", type=Path, required=True)
 parser.add_argument("--system-load", action="store_true")
 parser.add_argument("--profile", action="store_true")
 parser.add_argument(
-    "--android", action="store_true", help="Build a bionic Host on x86_64"
+    "--linux", action="store_true", help="Build a native ARM64 Linux Host"
 )
 parser.add_argument(
     "--jre-build",
@@ -33,14 +35,19 @@ parser.add_argument(
 )
 parser.add_argument("--jvm-family", type=int, choices=range(1, 7))
 args = parser.parse_args()
-arm = args.abi == "arm64-v8a"
-android = arm or args.android
-triple = "aarch64-linux-android" if arm else "x86_64-linux-android"
+android = not args.linux
+if android and (not args.ndk or args.jni_header):
+    parser.error("Android requires --ndk and uses its own JNI header")
+if not android and platform.machine() != "aarch64":
+    parser.error("--linux requires an ARM64 Linux host")
+if not args.ndk and not args.jni_header:
+    parser.error("Supply --ndk or --jni-header")
+triple = "aarch64-linux-android"
 out = (
     root / "jvm-jni/build/tests/system-load"
     if args.system_load
     else project / "build/tests/same-thread"
-) / ("android-x86_64" if android and not arm else args.abi)
+) / args.abi
 if args.profile:
     out = out.with_name(out.name + "-profile")
 out.mkdir(parents=True, exist_ok=True)
@@ -61,8 +68,8 @@ subprocess.run(
 jni = out / "jni"
 jni.mkdir(exist_ok=True)
 shutil.copyfile(
-    args.ndk
-    / "toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/jni.h",
+    args.jni_header
+    or args.ndk / "toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/jni.h",
     jni / "jni.h",
 )
 subprocess.run(
@@ -123,7 +130,7 @@ host_cc = (
     if android
     else "clang"
 )
-guest_cc = "aarch64-linux-gnu-gcc" if arm else "gcc"
+guest_cc = "aarch64-linux-gnu-gcc"
 guest_ffi = root / "core/build/ffi-linux" / args.abi
 host_ffi = (
     root / "core/build" / ("ffi-android" if android else "ffi-linux") / args.abi
@@ -297,7 +304,7 @@ guest_sources = [
 guest_handoff = out / "guest_handoff.o"
 helper.build(
     guest_handoff,
-    ("aarch64" if arm else "x86_64") + "-linux-gnu",
+    "aarch64-linux-gnu",
     guest=True,
 )
 compile(
@@ -319,7 +326,7 @@ compile(
     ["-shared", "-I" + str(out / "conformance")],
 )
 dependency_fixtures = []
-soname_pair = args.system_load and android and not arm
+soname_pair = args.system_load and android
 if args.system_load:
     # Use the measured optimization level for the native workload in both DSOs.
     compile(
@@ -493,7 +500,7 @@ subprocess.run(
     check=True,
 )
 runtime = args.runtime.resolve()
-loader = "ld-linux-aarch64.so.1" if arm else "ld-linux-x86-64.so.2"
+loader = "ld-linux-aarch64.so.1"
 files = [
     *host_sources,
     *host_objects,

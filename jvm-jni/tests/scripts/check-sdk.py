@@ -9,7 +9,7 @@ from zipfile import ZipFile
 
 PROJECT = Path(__file__).resolve().parents[2]
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--abi", choices=("arm64-v8a", "x86_64"), required=True)
+parser.add_argument("--abi", choices=("arm64-v8a",), required=True)
 parser.add_argument("--ndk", type=Path, required=True)
 for name in ("core", "dlopen", "android-jni", "jvm-jni"):
     parser.add_argument("--" + name + "-prefix", type=Path, required=True)

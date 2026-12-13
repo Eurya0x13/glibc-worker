@@ -14,7 +14,7 @@ source = Path(__file__).resolve().parent
 core = source.parents[1]
 domain = core / "src/domain"
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--abi", choices=["x86_64", "arm64-v8a"], default="x86_64")
+parser.add_argument("--abi", choices=["arm64-v8a"], default="arm64-v8a")
 parser.add_argument("--runtime", type=Path)
 parser.add_argument("--output", type=Path)
 parser.add_argument("--host-source", type=Path, action="append", default=[])
@@ -294,7 +294,7 @@ if (
     not args.qemu
     and not args.serial
     and platform.machine()
-    != ("aarch64" if args.abi == "arm64-v8a" else "x86_64")
+    != "aarch64"
 ):
     parser.error("Foreign architecture execution needs explicit --qemu")
 command = [

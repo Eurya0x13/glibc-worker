@@ -13,19 +13,12 @@ project = Path(__file__).resolve().parents[1]
 root = project.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--runtime", type=Path, required=True)
-parser.add_argument("--abi", choices=["x86_64", "arm64-v8a"], default="x86_64")
+parser.add_argument("--abi", choices=["arm64-v8a"], default="arm64-v8a")
 parser.add_argument("--serial")
 args = parser.parse_args()
 if args.serial and args.abi != "arm64-v8a":
     parser.error("The device control currently supports ARM64")
-if (
-    not args.serial
-    and platform.machine()
-    != {
-        "x86_64": "x86_64",
-        "arm64-v8a": "aarch64",
-    }[args.abi]
-):
+if not args.serial and platform.machine() != "aarch64":
     parser.error("Native control requires the matching machine architecture")
 
 runtime = args.runtime.resolve()

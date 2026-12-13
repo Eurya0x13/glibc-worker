@@ -129,15 +129,11 @@ jobs:
           if-no-files-found: ignore
 
   build:
-    name: Build Android (${{ matrix.abi }})
+    name: Build Android (arm64-v8a)
     runs-on: ubuntu-24.04
     timeout-minutes: 65
-    strategy:
-      fail-fast: false
-      matrix:
-        abi: [arm64-v8a, x86_64]
     env:
-      GW_ABI: ${{ matrix.abi }}
+      GW_ABI: arm64-v8a
       GLIBC_BUILD_JOBS: '4'
       GW_BUILD_JOBS: '4'
     steps:
@@ -150,13 +146,9 @@ jobs:
           java-version: '17'
       - name: Install GNU build tools
         run: |
-          packages=(bison gawk texinfo)
-          if [[ "$GW_ABI" == arm64-v8a ]]; then
-            packages+=(gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
-              libgmp-dev libmpfr-dev libmpc-dev)
-          else
-            packages+=(clang libclang-rt-dev libffi-dev pkg-config)
-          fi
+          packages=(bison gawk texinfo clang libclang-rt-dev libffi-dev pkg-config
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+            libgmp-dev libmpfr-dev libmpc-dev)
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
       - name: Install Android NDK
@@ -188,12 +180,8 @@ jobs:
           GW_PACKAGE_LIBSTDCXX: '1'
         run: |
           provider="$PWD/core/build/ci-borrowed-carrier"
-          options=()
-          if [[ "$GW_ABI" == arm64-v8a ]]; then
-            options+=(--sdk-runtime)
-          fi
           python3 core/scripts/build-borrowed-runtime.py --abi "$GW_ABI" --carrier-compat \
-            --jobs "$GLIBC_BUILD_JOBS" "${options[@]}" "$GW_TEST_DOMAIN_RUNTIME" "$provider"
+            --jobs "$GLIBC_BUILD_JOBS" --sdk-runtime "$GW_TEST_DOMAIN_RUNTIME" "$provider"
           GW_BORROWED_PROVIDER="$provider" GW_DOMAIN_RUNTIME="$GW_TEST_DOMAIN_RUNTIME" \
             GW_RUNTIME_OUT="$PWD/jvm-jni/build/$GW_ABI/borrowed" \
             scripts/build-runtime.sh --module jvm-jni
@@ -207,16 +195,12 @@ jobs:
             --jvm-jni-prefix "$jvm_build/install" --output "$jvm_build/ci-sdk"
           (cd "$jvm_build/compat" && sha256sum --check SHA256SUMS)
           package="$jvm_build/compat"
-          runner=()
-          if [[ "$GW_ABI" == arm64-v8a ]]; then
-            runner=(--runner qemu-aarch64)
-          fi
           python3 android-jni/tests/runtime-aliases.py --package "$package" \
-            --helpers "$package/glibc-bridge-helpers.jar" --release-package "${runner[@]}"
+            --helpers "$package/glibc-bridge-helpers.jar" --release-package --runner qemu-aarch64
 
           (cd "$jvm_build/borrowed" && sha256sum --check SHA256SUMS)
           python3 android-jni/tests/runtime-aliases.py --package "$jvm_build/borrowed" \
-            --helpers "$package/glibc-bridge-helpers.jar" --release-package "${runner[@]}"
+            --helpers "$package/glibc-bridge-helpers.jar" --release-package --runner qemu-aarch64
 
           stage="$RUNNER_TEMP/glibc-worker-$GW_ABI"
           archive="glibc-worker-android-$GW_ABI.tar.gz"
@@ -228,56 +212,32 @@ jobs:
       - name: Upload SDK and runtime
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: glibc-worker-android-${{ matrix.abi }}
-          path: ${{ runner.temp }}/glibc-worker-${{ matrix.abi }}/
+          name: glibc-worker-android-arm64-v8a
+          path: ${{ runner.temp }}/glibc-worker-arm64-v8a/
           compression-level: 0
           if-no-files-found: error
 
-      - name: Upload the embedded JNI GNU provider
-        if: ${{ matrix.abi == 'x86_64' && steps.embedded-provider.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Stage inputs for native ARM64 Linux tests
+        run: |
+          cp -a "$GW_TEST_DOMAIN_RUNTIME" core/build/gnu-test-runtime
+          tar -czf "$RUNNER_TEMP/gnu-test-inputs.tar.gz" \
+            core/build/gnu-test-runtime core/build/ffi-linux/arm64-v8a \
+            android-jni/build/jni-include/jni.h
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: embedded-jni-gnu-x86_64
-          path: |
-            core/build/ci-borrowed-carrier/probe-profile.h
-            core/build/ci-borrowed-carrier/obj/libc.so
-            core/build/ci-borrowed-carrier/obj/elf/ld.so
-            core/build/ci-borrowed-carrier/libm.so.6
+          name: arm64-gnu-test-inputs
+          path: ${{ runner.temp }}/gnu-test-inputs.tar.gz
           if-no-files-found: error
       - name: Test JNI resources and failure handling on Linux
-        if: ${{ !cancelled() && matrix.abi == 'x86_64' && steps.runtime-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.runtime-build.outcome == 'success' }}
         run: |
           failed=0
           for suite in array_cache audit bindings context_pages failures lifecycle resources; do
             python3 "android-jni/tests/$suite.py" || failed=1
           done
           exit "$failed"
-      - name: Test GNU runtime on Linux
-        if: ${{ !cancelled() && matrix.abi == 'x86_64' && steps.linux-runtime.outcome == 'success' }}
-        run: |
-          failed=0
-          python3 core/tests/guest_async.py --runtime "$GW_TEST_DOMAIN_RUNTIME" \
-            --notification 55 || failed=1
-          python3 android-jni/tests/guest_signal_unwind.py \
-            --runtime "$GW_TEST_DOMAIN_RUNTIME" || failed=1
-          exit "$failed"
-      - name: Test same-thread JNI on Linux
-        if: ${{ !cancelled() && matrix.abi == 'x86_64' && steps.linux-runtime.outcome == 'success' }}
-        run: |
-          python3 android-jni/tests/same-thread/build.py --abi "$GW_ABI" \
-            --ndk "$ANDROID_NDK_HOME" --jdk "$JAVA_HOME" --runtime "$GW_TEST_DOMAIN_RUNTIME"
-          python3 android-jni/tests/same-thread/run.py \
-            --build "android-jni/build/tests/same-thread/$GW_ABI" --jdk "$JAVA_HOME"
-      - name: Test System.load with dual libc on Linux
-        if: ${{ !cancelled() && matrix.abi == 'x86_64' && steps.linux-runtime.outcome == 'success' }}
-        run: |
-          python3 android-jni/tests/same-thread/build.py --abi "$GW_ABI" \
-            --ndk "$ANDROID_NDK_HOME" --jdk "$JAVA_HOME" --runtime "$GW_TEST_DOMAIN_RUNTIME" \
-            --system-load --jvm-family 5
-          python3 jvm-jni/tests/same-thread/system-load.py \
-            --build "jvm-jni/build/tests/system-load/$GW_ABI" --jdk "$JAVA_HOME"
       - name: Upload JNI test results
-        if: ${{ !cancelled() && matrix.abi == 'x86_64' && steps.linux-runtime.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-jni-test-results
@@ -285,111 +245,27 @@ jobs:
             android-jni/build/*-tests/**/summary.json
             android-jni/build/*-tests/**/*.log
             android-jni/build/array-cache-tests/run.txt
-            android-jni/build/tests/guest-signal-unwind/*.json
-            android-jni/build/tests/guest-signal-unwind/*.log
-            android-jni/build/tests/same-thread/x86_64/runs/
-            core/build/tests/guest-async/*.json
-            core/build/tests/guest-async/*.log
-            jvm-jni/build/tests/system-load/x86_64/runs/
-          if-no-files-found: ignore
-
-      - name: Prepare the x86_64 Android test app
-        id: android-test-app
-        if: ${{ !cancelled() && matrix.abi == 'x86_64' && steps.runtime-build.outcome == 'success' }}
-        env:
-          GW_JRE_ARTIFACT: pojav-17-ec28559-x86_64
-        run: |
-          sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
-          "$sdk_tools/sdkmanager" --install \
-            emulator platform-tools 'platforms;android-36' 'system-images;android-36;google_apis;x86_64'
-          "$ANDROID_HOME/platform-tools/adb" version
-          printf '%s\n' "$sdk_tools" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-
-          results="$PWD/jvm-jni/build/ci-android"
-          mkdir -p "$results"
-          for suite in smoke coverage; do
-            jvm-jni/tests/"$suite"/run.sh --abi "$GW_ABI" --build-only \
-              2>&1 | tee "$results/build-$suite.log"
-          done
-          python3 jvm-jni/tests/scripts/test-jre-artifacts.py
-      - name: Test Android smoke and coverage in an emulator
-        if: ${{ !cancelled() && steps.android-test-app.outcome == 'success' }}
-        timeout-minutes: 20
-        run: |
-          results="$PWD/jvm-jni/build/ci-android"
-          scripts/ci/run-android-emulator.sh "$results" bash -euo pipefail -s -- "$results" <<'BASH'
-          jvm-jni/tests/smoke/run.sh --device "$ANDROID_SERIAL" --reuse-apk \
-            --timeout 240 --output "$1/smoke"
-          jvm-jni/tests/coverage/run.sh --device "$ANDROID_SERIAL" --reuse-apk \
-            --timeout 420 --output "$1/coverage"
-          BASH
-      - name: Upload Android test reports
-        if: ${{ !cancelled() && matrix.abi == 'x86_64' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: android-x86_64-test-results
-          path: |
-            jvm-jni/build/ci-android/
-            jvm-jni/build/aud10/artifact-tests.json
           if-no-files-found: ignore
       - name: Upload failure logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: android-build-failure-${{ matrix.abi }}
+          name: android-build-failure-arm64-v8a
           path: |
-            core/build/domain-runtime/${{ matrix.abi }}/*/configure.log
-            core/build/domain-runtime/${{ matrix.abi }}/*/build.log
-            core/build/domain-runtime/${{ matrix.abi }}/*/install.log
+            core/build/domain-runtime/arm64-v8a/*/configure.log
+            core/build/domain-runtime/arm64-v8a/*/build.log
+            core/build/domain-runtime/arm64-v8a/*/install.log
             core/build/ci-borrowed-carrier/*.log
-            jvm-jni/build/${{ matrix.abi }}/ci-sdk/build.log
+            jvm-jni/build/arm64-v8a/ci-sdk/build.log
           if-no-files-found: ignore
 
-  prepare-embedded-jars:
-    name: Fetch pinned embedded JNI JARs
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Download and verify original codec JARs
-        run: python3 core/tests/embedded-jni/artifact.py fetch --out "$RUNNER_TEMP/embedded-jni-jars"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: embedded-jni-release-jars
-          path: ${{ runner.temp }}/embedded-jni-jars/
-          compression-level: 0
-          if-no-files-found: error
-
-  test-bamboo:
-    name: Test embedded BambooJDK ${{ matrix.java }} (Android x86_64)
-    needs: [build, prepare-embedded-jars]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - java: 8
-            artifact: bamboojdk-8-3db4472-x86_64
-            sha256: 3db4472ec6af5ffe0055cc07fbae6e579bc00b2b0a076499e823b49348f37ea0
-          - java: 17
-            artifact: bamboojdk-17-022ffe5-x86_64
-            sha256: 022ffe5b0de2de02a55bf1e377328829a800b00d6e77bf0d8503850419c23c8b
-          - java: 21
-            artifact: bamboojdk-21-43185a7-x86_64
-            sha256: 43185a7efe10aea559e3d02a506b3a59a54ed4844abc8ac1e08d75f1525dffc9
-          - java: 25
-            artifact: bamboojdk-25-2e80c80-x86_64
-            sha256: 2e80c8045f874ce9eddb812f5a763397d460a6b039af459a45dbc10eacbc950d
+  test-gnu:
+    name: Test GNU and JNI integration on ARM64 Linux
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
     env:
-      GW_ABI: x86_64
-      BAMBOOJDK_RELEASE_URL: https://github.com/Eurya0x13/BambooJDK/releases/download/v0.1.0
-      GW_JRE_ARTIFACT: ${{ matrix.artifact }}
-      GW_JRE_ARCHIVE: jre${{ matrix.java }}-android-x86_64.tar.xz
-      GW_JRE_SHA256: ${{ matrix.sha256 }}
-      RESULTS: core/build/ci-embedded-jni
+      GW_ABI: arm64-v8a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -398,74 +274,50 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: glibc-worker-android-x86_64
-          path: ${{ runner.temp }}/android-sdk-artifact
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: embedded-jni-gnu-x86_64
-          path: ${{ runner.temp }}/embedded-jni-gnu
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: embedded-jni-release-jars
-          path: ${{ runner.temp }}/embedded-jni-jars
       - name: Install Zig 0.16.0
         run: scripts/ci/install-zig.sh
-      - name: Install Android NDK
-        run: scripts/ci/install-android-ndk.sh
-      - name: Install Android test tools and system image
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: arm64-gnu-test-inputs
+          path: ${{ runner.temp }}
+      - name: Unpack the matching GNU runtime and test headers
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
-            emulator platform-tools 'platforms;android-36' 'build-tools;36.0.0' \
-            'system-images;android-36;google_apis;x86_64'
-      - name: Prepare pinned Android inputs
+          tar -xzf "$RUNNER_TEMP/gnu-test-inputs.tar.gz"
+          echo "GW_TEST_DOMAIN_RUNTIME=$PWD/core/build/gnu-test-runtime" >> "$GITHUB_ENV"
+      - name: Test GNU runtime on Linux
+        if: ${{ !cancelled() }}
         run: |
-          sdk_archive="glibc-worker-android-$GW_ABI.tar.gz"
-          sdk_artifact="$RUNNER_TEMP/android-sdk-artifact"
-          test "$(<"$sdk_artifact/source-commit.txt")" = "$GITHUB_SHA"
-          (cd "$sdk_artifact" && sha256sum --check "$sdk_archive.sha256")
-          mkdir -p "$RUNNER_TEMP/worker-sdk" "$RUNNER_TEMP/bamboo" "$RESULTS"
-          tar -xzf "$sdk_artifact/$sdk_archive" -C "$RUNNER_TEMP/worker-sdk" \
-            prefixes borrowed
-
-          jre="$RUNNER_TEMP/$GW_JRE_ARCHIVE"
-          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
-            --proto-redir '=https' "$BAMBOOJDK_RELEASE_URL/$GW_JRE_ARCHIVE" -o "$jre"
-          printf '%s  %s\n' "$GW_JRE_SHA256" "$jre" | sha256sum --check
-          python3 -m tarfile --extract "$jre" "$RUNNER_TEMP/bamboo" --filter data
-      - name: Build the embedded JNI app
+          failed=0
+          python3 core/tests/guest_async.py --runtime "$GW_TEST_DOMAIN_RUNTIME" \
+            --notification 55 || failed=1
+          python3 android-jni/tests/guest_signal_unwind.py \
+            --runtime "$GW_TEST_DOMAIN_RUNTIME" || failed=1
+          exit "$failed"
+      - name: Test same-thread JNI on Linux
+        if: ${{ !cancelled() }}
         run: |
-          jars="$RUNNER_TEMP/embedded-jni-jars"
-          python3 core/tests/embedded-jni/build.py --abi "$GW_ABI" \
-            --artifact "$GW_JRE_ARTIFACT" --jre "$RUNNER_TEMP/bamboo" \
-            --borrowed-runtime "$RUNNER_TEMP/embedded-jni-gnu" \
-            --sdk-prefixes "$RUNNER_TEMP/worker-sdk/prefixes" \
-            --snappy "$jars/snappy.jar" --lz4 "$jars/lz4.jar" \
-            --out "$RUNNER_TEMP/embedded-jni-app" 2>&1 | tee "$RESULTS/build.log"
-          cp "$RUNNER_TEMP/embedded-jni-app/inputs.json" "$RESULTS/"
-      - name: Build the formal borrowed JNI SDK app
+          python3 android-jni/tests/same-thread/build.py --abi "$GW_ABI" \
+            --linux --jni-header android-jni/build/jni-include/jni.h --jdk "$JAVA_HOME" --runtime "$GW_TEST_DOMAIN_RUNTIME"
+          python3 android-jni/tests/same-thread/run.py \
+            --build "android-jni/build/tests/same-thread/$GW_ABI" --jdk "$JAVA_HOME"
+      - name: Test System.load with dual libc on Linux
+        if: ${{ !cancelled() }}
         run: |
-          python3 jvm-jni/tests/borrowed/build.py --abi "$GW_ABI" \
-            --artifact "$GW_JRE_ARTIFACT" --jre "$RUNNER_TEMP/bamboo" \
-            --sdk "$RUNNER_TEMP/worker-sdk/borrowed" --out "$RUNNER_TEMP/borrowed-app" \
-            --codecs "$RUNNER_TEMP/embedded-jni-jars"
-      - name: Run the SDK and embedded JNI suites in an emulator
-        run: |
-          scripts/ci/run-android-emulator.sh "$RESULTS" bash -euo pipefail -s <<'BASH'
-          python3 core/tests/native-catalog/catalog.py --abi "$GW_ABI" \
-            --fixed-tls-sdk "$RUNNER_TEMP/worker-sdk/borrowed" \
-            --out "$RESULTS/fixed-tls" --serial "$ANDROID_SERIAL"
-          jvm-jni/tests/borrowed/run.sh "$GW_ABI" "$ANDROID_SERIAL" \
-            "$RUNNER_TEMP/borrowed-app/borrowed-sdk.apk" "$RESULTS/sdk"
-          core/tests/embedded-jni/run-suite.sh "$GW_ABI" "$ANDROID_SERIAL" \
-            "$RUNNER_TEMP/embedded-jni-app/embeddedload.apk" "$RESULTS/runs" \
-            --artifact "$GW_JRE_ARTIFACT"
-          BASH
-      - name: Upload embedded JNI reports
+          python3 android-jni/tests/same-thread/build.py --abi "$GW_ABI" \
+            --linux --jni-header android-jni/build/jni-include/jni.h --jdk "$JAVA_HOME" --runtime "$GW_TEST_DOMAIN_RUNTIME" \
+            --system-load --jvm-family 5
+          python3 jvm-jni/tests/same-thread/system-load.py \
+            --build "jvm-jni/build/tests/system-load/$GW_ABI" --jdk "$JAVA_HOME"
+      - name: Upload JNI test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: embedded-jni-results-${{ matrix.artifact }}
-          path: ${{ env.RESULTS }}/
+          name: arm64-jni-test-results
+          path: |
+            android-jni/build/tests/guest-signal-unwind/*.json
+            android-jni/build/tests/guest-signal-unwind/*.log
+            android-jni/build/tests/same-thread/arm64-v8a/runs/
+            core/build/tests/guest-async/*.json
+            core/build/tests/guest-async/*.log
+            jvm-jni/build/tests/system-load/arm64-v8a/runs/
           if-no-files-found: ignore

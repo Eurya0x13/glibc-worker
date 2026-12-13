@@ -95,7 +95,9 @@ def exercise(package, helpers, runner, root, release_package):
             )
         if not (package / "gconv/IBM1047.so").is_file():
             raise SystemExit("Missing release gconv runtime")
-    compiler = {"x86_64": "gcc", "arm64-v8a": "aarch64-linux-gnu-gcc"}[abi]
+    if abi != "arm64-v8a":
+        raise ValueError("An ARM64 runtime package is required")
+    compiler = "aarch64-linux-gnu-gcc"
     loader_name = next(
         name
         for name, image in aliases_manifest.items()

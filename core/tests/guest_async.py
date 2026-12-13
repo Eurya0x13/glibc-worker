@@ -12,7 +12,7 @@ from pathlib import Path
 core = Path(__file__).resolve().parents[1]
 source = core / "tests/guest-async"
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--abi", choices=["x86_64", "arm64-v8a"], default="x86_64")
+parser.add_argument("--abi", choices=["arm64-v8a"], default="arm64-v8a")
 parser.add_argument("--runtime", required=True, type=Path)
 parser.add_argument("--notification", required=True, type=int)
 parser.add_argument("--ndk", type=Path)
@@ -28,14 +28,7 @@ if bool(args.ndk) != bool(args.serial):
     parser.error("Android requires both --ndk and --serial")
 if args.ubsan and args.ndk:
     parser.error("The UBSan fixture currently supports native Host/core only")
-if (
-    not args.ndk
-    and platform.machine()
-    != {
-        "x86_64": "x86_64",
-        "arm64-v8a": "aarch64",
-    }[args.abi]
-):
+if not args.ndk and platform.machine() != "aarch64":
     parser.error("Native execution requires a matching host architecture")
 if not 34 <= args.notification <= 62 or args.notification in [
     56,

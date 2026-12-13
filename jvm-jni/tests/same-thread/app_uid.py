@@ -32,7 +32,7 @@ def installed_paths(adb, apk, abi):
     if installed_sha256 != apk_sha256:
         raise SystemExit("Installed APK differs from the build")
 
-    isa = {"arm64-v8a": "arm64", "x86_64": "x86_64"}[abi]
+    isa = {"arm64-v8a": "arm64"}[abi]
     return str(Path(installed).parent / "lib" / isa), apk_sha256
 
 

@@ -11,7 +11,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--ndk", type=Path)
 parser.add_argument("--serial")
 parser.add_argument(
-    "--abi", choices=("arm64-v8a", "x86_64"), default="arm64-v8a"
+    "--abi", choices=("arm64-v8a",), default="arm64-v8a"
 )
 args = parser.parse_args()
 if bool(args.ndk) != bool(args.serial):

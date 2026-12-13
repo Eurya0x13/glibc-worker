@@ -15,7 +15,7 @@ root = project.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--group", choices=["smoke", "coverage"], required=True)
 parser.add_argument("--device")
-parser.add_argument("--abi", choices=["arm64-v8a", "x86_64"])
+parser.add_argument("--abi", choices=["arm64-v8a"])
 phase = parser.add_mutually_exclusive_group()
 phase.add_argument("--build-only", action="store_true")
 phase.add_argument("--reuse-apk", action="store_true")
@@ -41,19 +41,18 @@ def run():
             ],
             text=True,
         ).strip()
-        if detected not in ("arm64-v8a", "x86_64") or abi and abi != detected:
+        if detected != "arm64-v8a" or abi and abi != detected:
             raise ValueError(
                 f"Unsupported or mismatched device ABI: {detected}"
             )
         abi = detected
-    target = "android-x86_64" if abi == "x86_64" else abi
     smoke = args.group == "smoke"
     base = (
         project / "build/tests/system-load"
         if smoke
         else root / "android-jni/build/tests/same-thread"
     )
-    native = base / target
+    native = base / abi
     stage = args.jre_build.resolve()
     command = [
         sys.executable,
@@ -88,7 +87,6 @@ def run():
             [
                 sys.executable,
                 root / "android-jni/tests/same-thread/build.py",
-                "--android",
                 "--abi",
                 abi,
                 "--jdk",
