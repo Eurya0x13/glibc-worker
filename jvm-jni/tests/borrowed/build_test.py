@@ -5,12 +5,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from build import bamboo_profile
+from build import CARRIER_FEATURES, bamboo_profile
 
 
 class BambooProfileTest(unittest.TestCase):
     def profile(self, major, **features):
-        spec = dict(major=major, abi="arm64-v8a", guest_loader=1,
+        spec = dict(major=major, abi="arm64-v8a", **dict.fromkeys(CARRIER_FEATURES, 1),
                     libjava="a" * 64, libjvm="b" * 64, classes="c" * 64)
         spec.update(features)
         with tempfile.TemporaryDirectory() as tmp:
@@ -21,8 +21,7 @@ class BambooProfileTest(unittest.TestCase):
     def test_vm_owned_layouts(self):
         for major in (8, 17, 21, 25):
             with self.subTest(major=major):
-                profile = self.profile(major, guest_runtime=1, guest_owner=1,
-                                       guest_env_router=1, guest_peer_router=1)
+                profile = self.profile(major)
                 lib = "lib/aarch64" if major == 8 else "lib"
                 self.assertEqual(profile["major"], major)
                 self.assertIsNone(profile["family"])
@@ -31,21 +30,19 @@ class BambooProfileTest(unittest.TestCase):
                 self.assertEqual(profile["classes"]["path"],
                                  "lib/rt.jar" if major == 8 else "lib/modules")
 
-    def test_adapter_requires_reviewed_signature(self):
-        for major, family in ((8, 1), (17, 5), (21, 6), (25, 6)):
-            with self.subTest(major=major):
-                self.assertEqual(self.profile(major, family=family)["family"], family)
-                with self.assertRaisesRegex(ValueError, "family"):
-                    self.profile(major, family=4)
+    def test_required_capabilities(self):
+        for feature in CARRIER_FEATURES:
+            with self.subTest(feature=feature), self.assertRaisesRegex(ValueError, feature):
+                self.profile(21, **{feature: 0})
 
     def test_reject_mismatched_manifests(self):
         for major, features in (
             (11, {}), (8, dict(abi="x86_64")), (25, dict(libjvm="0" * 63)),
-            (17, dict(guest_owner=1, guest_peer_router=1)),
-            (21, dict(guest_env_router=1)), (8, dict(guest_tls=1)),
+            (17, dict(libjava="g" * 64)), (21, dict(classes=None)),
+            (8, dict(guest_carrier_router=0, guest_env_router=1, family=1)),
         ):
             with self.subTest(major=major, features=features), self.assertRaises(ValueError):
-                self.profile(major, guest_runtime=1, **features)
+                self.profile(major, **features)
 
 
 if __name__ == "__main__":

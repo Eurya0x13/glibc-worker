@@ -20,16 +20,10 @@ import java.util.concurrent.TimeUnit;
 public final class Runner extends Instrumentation {
   private static final CountDownLatch visible = new CountDownLatch(1);
   private boolean shellForeground;
-  private boolean originalStubs;
-  private boolean originalTls;
-  private boolean originalInline;
-  private boolean forceV3;
-  private String jniMode;
   private boolean interpreted;
   private boolean destroyVm;
   private static native void runHotSpot(
-      String nativeDirectory, String aliases, String files, boolean originalStubs,
-      boolean originalTls, boolean originalInline, boolean interpreted, boolean destroyVm);
+      String nativeDirectory, String aliases, String files, boolean interpreted, boolean destroyVm);
 
   public static final class Foreground extends Activity {
     @Override
@@ -52,11 +46,9 @@ public final class Runner extends Instrumentation {
   public void onCreate(Bundle args) {
     super.onCreate(args);
     shellForeground = args != null && "true".equals(args.getString("shellForeground"));
-    originalStubs = args != null && "off".equals(args.getString("guestWrappers"));
-    originalTls = args != null && "off".equals(args.getString("guestTls"));
-    forceV3 = args != null && "v3".equals(args.getString("guestInline"));
-    originalInline = args != null && "off".equals(args.getString("guestInline"));
-    jniMode = args == null ? "compat" : args.getString("guestJni", "compat");
+    if (args != null && !"handles".equals(args.getString("guestJni", "handles"))) {
+      throw new IllegalArgumentException("This SDK requires VM handles");
+    }
     interpreted = args != null && "on".equals(args.getString("guestInterpreter"));
     destroyVm = args != null && "destroy".equals(args.getString("guestExit"));
     start();
@@ -99,13 +91,10 @@ public final class Runner extends Instrumentation {
 
     File aliases = GuestLibraries.prepare(
         files, new File(nativeDirectory), context.getAssets().open("glibc-libs.tsv"));
-    Os.setenv("GW_TEST_JNI_MODE", jniMode, true);
-    if (forceV3) Os.setenv("GW_TEST_FORCE_V3", "1", true);
     Os.setenv("GW_DOMAIN_JAR",
         new File(files, "launcher.jar") + ":" + new File(files, "helpers.jar"), true);
     System.loadLibrary("borrowed_test");
-    runHotSpot(nativeDirectory, aliases.toString(), files.toString(), originalStubs,
-        originalTls, originalInline, interpreted, destroyVm);
+    runHotSpot(nativeDirectory, aliases.toString(), files.toString(), interpreted, destroyVm);
     if (pid != Process.myPid() || tid != Process.myTid()) {
       throw new AssertionError("ART carrier changed");
     }

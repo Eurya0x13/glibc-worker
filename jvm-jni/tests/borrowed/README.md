@@ -1,25 +1,21 @@
 # Borrowed JNI SDK test
 
-Build the ordinary core runtime for the selected `GW_ABI`. Set `JAVA_HOME`,
-`ANDROID_HOME`, and `ANDROID_NDK_HOME`. Use an Android device or emulator
-with the matching ABI and the BambooJDK 17 archive from
-[BambooJDK v0.1.0](https://github.com/Eurya0x13/BambooJDK/releases/tag/v0.1.0).
-Set `JRE_HOME` to that archive's unpacked directory.
+Use a matching ARM64 BambooJDK 8, 17, 21 or 25 runtime and carrier
+manifest. Set `JRE_HOME` to the unpacked runtime, `BAMBOO_PROFILE` to
+its companion `jre<major>-android-arm64.guest.json` and `ANDROID_SERIAL`
+to the test device. Set `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME`.
 
 ```sh
+export GW_ABI=arm64-v8a
 out="$PWD/core/build/borrowed-sdk-test/$GW_ABI"
 export GW_DOMAIN_RUNTIME
 GW_DOMAIN_RUNTIME=$(python3 core/scripts/build-domain-runtime.py --abi "$GW_ABI")
-options=()
-if [[ "$GW_ABI" == arm64-v8a ]]; then
-  options+=(--sdk-runtime)
-fi
 python3 core/scripts/build-borrowed-runtime.py --abi "$GW_ABI" --carrier-compat \
-  "${options[@]}" "$GW_DOMAIN_RUNTIME" "$out/provider"
+  --sdk-runtime "$GW_DOMAIN_RUNTIME" "$out/provider"
 GW_BORROWED_PROVIDER="$out/provider" GW_RUNTIME_OUT="$out/sdk" \
-  scripts/build-runtime.sh --module jvm-jni
+  scripts/build-runtime.sh --module android-jni
 python3 jvm-jni/tests/borrowed/build.py --abi "$GW_ABI" --sdk "$out/sdk" \
-  --jre "$JRE_HOME" --out "$out/app"
+  --jre "$JRE_HOME" --bamboo-profile "$BAMBOO_PROFILE" --out "$out/app"
 jvm-jni/tests/borrowed/run.sh "$GW_ABI" "$ANDROID_SERIAL" \
   "$out/app/borrowed-sdk.apk" "$out/results"
 ```
@@ -38,17 +34,10 @@ HotSpot collects a different module's class loader. Another caller can still
 enter Guest. The image stays mapped until the callback returns, and the
 fixture then checks unload, carrier retirement and re-admission.
 
-For a local BambooJDK build, unpack the archive into `JRE_HOME` and pass
-the matching manifest to `build.py`. On ARM64 use
-`--bamboo-profile /path/to/jre<major>-android-arm64.guest.json`, replacing
-`<major>` with 8, 17, 21 or 25. JDK 8 uses `lib/aarch64` and `lib/rt.jar`.
-Later releases use `lib` and `lib/modules`. For the x86_64 adapter use
-the corresponding x86_64 manifest.
-This option and `--artifact` are mutually exclusive. The test checks
-libjava, libjvm and the class image against the supplied manifest.
+The builder verifies the required carrier capabilities and checks libjava,
+libjvm and the class image against the supplied manifest. JDK 8 uses
+`lib/aarch64` and `lib/rt.jar`. Later releases use `lib` and `lib/modules`.
 It exports only the short symbol for two overloads with compatible ABIs.
-For a manifest with `guest_runtime=1`, build the SDK with
-`scripts/build-runtime.sh --module android-jni` using the same provider.
 The test starts the bridge from libjava through `BambooJDK_StartGuestV1`
 with `GW_HOST_VM_ADAPTER` clear. It rejects a packaged JvmAdapter and checks
 the absence of its registration and profile exports. The functional run
@@ -76,15 +65,13 @@ is alive, runs the payload on the starting thread, and checks that the
 owner is gone after shutdown. The owner test requests shutdown from another
 attached pthread and checks for `EALREADY` on the original thread.
 Look for distinct `starter_tid` and `stopper_tid` and `result=0`.
-The benchmark keeps its original measurement thread across both VM versions.
-Earlier manifests still need a dedicated lifecycle caller.
+The benchmark keeps its original measurement thread across JDK releases.
 
 With `guest_detach=1` and an SDK exporting `gw_host_runtime_detach_v1`, the
 functional test attaches the same native pthread four times. It checks two
 Guest TLS values per attachment, detaches without an explicit release and
 checks `JNI_EDETACHED`. Look for `BAMBOO_GUEST_DETACH` with `cycles=4`.
-An older SDK prints `legacy_sdk=1` and skips automatic release. During
-`JNI_OnLoad` an attempt to release the active carrier must return `EBUSY`.
+During `JNI_OnLoad` an attempt to release the active carrier must return `EBUSY`.
 
 With `guest_exit=1`, pass `-e guestExit destroy` to `am instrument` in a
 fresh process to test shutdown after quiescing all Guest calls. The test
@@ -93,40 +80,18 @@ arms the one-shot stop request and checks that a second request returns
 `FULL_HOST_SHUTDOWN`, followed by `BAMBOO_GUEST_EXIT destroy=0 stopped=1`.
 The default run still checks explicit Stop and retry.
 
-With `guest_inline_v5=1` and the `gw_jni_get_guest_stubs_v5` export,
-expect `BAMBOO_GUEST_DISPATCH version=5` for VM-managed carrier state.
-Use `-e guestInline v3` to select SDK-managed carrier state in the same APK.
-When only SDK-managed inline dispatch is available, expect
-`BAMBOO_GUEST_DISPATCH version=3`.
+The VM owns the carrier state. The probe requires the matching stub table
+and checks wrapper ownership. The VM caches the carrier TLS address.
+Retiring and adopting a context clears and reinitializes its TLS contents.
 The functional build wraps the inline callbacks to verify actual entries,
 matching exits and restoration of the enclosing carrier. It fills all
 integer registers, reenters Java, checks exception identity and forces GC
 inside a nested call. `BAMBOO_INLINE_WRAPPERS` counts generated wrappers.
 `BAMBOO_INLINE_CALLS` counts executed calls. The timing build always uses
-the original SDK callbacks. Use `-e guestInline off` for cached TLS without
-inline calls or `-e guestTls off` for uncached wrappers. Start a fresh
-process for each option.
-
-For `guest_interpreter=1` and an SDK with inline dispatch, pass
-`-e guestInterpreter on` to the functional build. This starts HotSpot with `-Xint -Xcheck:jni`.
-Expect no compiled Guest wrappers and positive nested inline call counts.
-
-For a manifest with `guest_tls=1` and the `gw_jni_get_guest_stubs_v2` export,
-`BAMBOO_GUEST_DISPATCH version=2` confirms selection. Pass `-e guestTls off`
-to run uncached wrappers in the same APK. Use a fresh process for each arm.
-The VM-owned cache holds the native TLS address for that carrier. Releasing
-and adopting a Guest context still clears and reinitializes the TLS contents.
-
-For older integrated builds, look for `BAMBOO_GUEST_LOADER abi=1 descriptor=hotspot` and
-`LOAD_PROXY restored=1` in the native log. Pinned legacy tests export
-the two long JNI names instead.
-
-With `guest_stubs=1` and a direct ARM64 SDK, the fixture checks ownership
-and requires a positive `BAMBOO_GUEST_WRAPPERS` generation count. For the
-control, pass `-e guestWrappers off` to `am instrument` in a fresh process
-using the same APK. This temporarily removes the table before binding any
-Guest methods and reinstalls it after retirement. The count must remain
-zero. Both modes exercise the same loader, JNI calls and shutdown.
+the original SDK callbacks. For interpreter checks pass
+`-e guestInterpreter on` in a fresh process. The functional build starts
+HotSpot with `-Xint -Xcheck:jni`. Expect zero compiled Guest wrappers and
+positive nested inline call counts.
 
 If the device blocks the test app from bringing its own Activity forward,
 pass `-e shellForeground true` and start its test window from a second
@@ -138,15 +103,10 @@ with the system DUMP permission, including adb shell.
 adb -s "$ANDROID_SERIAL" shell 'am start -W -n "dev.glibcworker.borrowed/.Runner\$Foreground"'
 ```
 
-Use `--artifact` to select BambooJDK 8, 17, 21 or 25. For BambooJDK 21
-v0.1.1 on ARM64 use `--artifact bamboojdk-21-060c4f7-arm64-v8a` with its
-matching `--jre` directory. The x86_64 CI matrix also
-passes `--codecs` with the pinned Snappy, LZ4 and Zstd JARs. Each original JAR
-extracts its own library and completes a compression round-trip across two
-class loaders using the package from the release workflow.
+Use `--codecs` with the pinned Snappy, LZ4 and Zstd JARs to test
+compression round trips across two class loaders.
 
-Use `--zstd PATH` to include the pinned Zstd JNI 1.5.7-6 or 1.5.7-4 JAR on
-either ABI. Distant Horizons 2.3.6-b bundles 1.5.7-4.
+Use `--zstd PATH` to include the pinned Zstd JNI 1.5.7-6 or 1.5.7-4 JAR. Distant Horizons 2.3.6-b bundles 1.5.7-4.
 The test calls its raw-address compression and decompression methods with
 live direct buffers and checks the JNI error string. ARM64 enables the
 SDK's x18 guard for this image. Twenty simultaneous streams exercise carrier
@@ -279,15 +239,10 @@ The run must finish with `Zstd benchmark image retired`. Compare matching
 chunk sizes and payloads across builds. This synthetic input measures the
 original codec and JNI together.
 
-When the ARM64 BambooJDK profile advertises `guest_env_router=1`, run
-`am instrument` with one of these options. Use the same APK and a fresh
-process for each mode. Check `BAMBOO_JNI_MODE` in the native log.
-
-| Option | Guest environment | References | Expected log field |
-| --- | --- | --- | --- |
-| `-e guestJni compat` | Private | SDK tokens | `version=0` |
-| `-e guestJni env` | HotSpot | SDK tokens | `version=16` |
-| `-e guestJni handles` | HotSpot | VM handles | `version=17` |
+The only supported mode uses the HotSpot JNIEnv and native JNI handles.
+Check for `BAMBOO_JNI_MODE handles=1` and, on functional runs,
+`retry_after_einval=1 rejected_modes=4`. The latter verifies rejection of
+incomplete bridge flags and the legacy adapter before a successful retry.
 
 Use `--boundary-cost handles` for a CheckJNI identity probe. It compares the
 entry JNIEnv with GetEnv, both forms of repeated AttachCurrentThread and a
@@ -325,7 +280,7 @@ IDs, cached slots across a separately attached GNU thread and virtual
 thread detection on routed JDK 21 and 25. `BOUNDARY_JNI` reports the Java
 release and verifies the exact JNI revision and `GetEnv` results on each
 side. JDK 25 also checks `GetStringUTFLengthAsLong` with empty and modified
-UTF-8 strings. Private Guest environments stop at JNI 10.
+UTF-8 strings.
 `BOUNDARY_MATRIX` runs the shared
 conformance fixture on both sides with all 90 method invocation forms,
 three constructors, 18 instance and static fields and eight primitive
@@ -360,17 +315,13 @@ Each side must also report `get=1 release=1` for the small integer array and
 
 The same GNU pthread attaches in daemon and regular mode in successive
 cycles. Each cycle checks repeated attachment, thread name, daemon state,
-environment identity and detached GetEnv. With `guest_peer_router=1` on both
-sides and routing enabled, expect `BOUNDARY_PEER,guest,host_env=true`.
-Handle mode also checks the supplied thread group. On a VM advertising
-`guest_process_init=1`, the probe loads `UNIXProcess` on JDK 8 or
+environment identity and detached GetEnv. Expect `BOUNDARY_PEER,guest,host_env=true,group=true`.
+After startup the probe loads `UNIXProcess` on JDK 8 or
 `ProcessImpl` on later releases after startup and then
 executes Guest JNI calls to check that the signal snapshot remains valid.
 Keep these checks separate from normal JIT timing with `--boundary-cost stages`.
 
-The normal SDK run records batch wall time, caller CPU time and scheduler
-switches. A diagnostic SDK with stage counters bound to the adopted carrier
-also records sampled bridge stages and per-API dispatch counts. Counter
-snapshots place warmup in its own window so first-use symbol lookup is visible.
-Keep each SDK's measurements with its own results. The APK uses the fixture's
-foreground activity during measurement so the OS can keep its process runnable.
+The benchmark records batch wall time, caller CPU time and scheduler
+switches. Profile the Guest thread printed by `BOUNDARY_TID` with simpleperf
+in a separate run. Keep the fixture in the foreground and verify the loaded
+libraries against the chosen SDK and JRE before comparing measurements.

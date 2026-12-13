@@ -49,7 +49,6 @@ public final class NativeMethods {
   }
 
   private native long captureEntryReference();
-  private native boolean compareSavedReference();
   private native int reenterWithReference(int depth);
   private native boolean deleteEntryReference();
   private native boolean retainThroughLocalFrame();
@@ -87,26 +86,11 @@ public final class NativeMethods {
     return reenterWithArguments(kept, erased, null, depth);
   }
 
-  private void expectStaleReference() {
-    // Feeding retired handles to a stock VM is outside the JNI contract.
-    if (Payload.guestJniMode() == 17) return;
-    try {
-      compareSavedReference();
-      throw new AssertionError("A retired entry reference was accepted");
-    } catch (IllegalStateException expected) {
-      if (!expected.getMessage().contains("Stale or foreign JNI reference token")) {
-        throw new AssertionError("Unexpected entry reference error", expected);
-      }
-    }
-  }
-
   private void verifyEntryReferences() {
     long first = captureEntryReference();
-    expectStaleReference();
     long second = captureEntryReference();
-    expectStaleReference();
-    if (first == 0 || second == 0 || (Payload.guestJniMode() != 17 && first == second)) {
-      throw new AssertionError("Entry reference token was reused");
+    if (first == 0 || second == 0) {
+      throw new AssertionError("Missing native receiver");
     }
 
     // Repeat after the first CallIntMethodA has populated the method cache.
@@ -119,7 +103,6 @@ public final class NativeMethods {
           throw expected;
         }
       }
-      expectStaleReference();
     }
 
     if (reenterWithReference(6) != 7 || !retainThroughLocalFrame()) {
@@ -128,9 +111,8 @@ public final class NativeMethods {
     if (!deleteEntryReference()) {
       throw new AssertionError("Entry reference deletion failed");
     }
-    expectStaleReference();
     if (reenterWithReference(2) != 3) {
-      throw new AssertionError("JNI did not recover after rejecting a stale reference");
+      throw new AssertionError("Reentry after DeleteLocalRef failed");
     }
 
     Object kept = new Object();
@@ -146,22 +128,18 @@ public final class NativeMethods {
     if (reenterWithArguments(kept, erased, null, DEEP_REENTRY) != DEEP_REENTRY + 1) {
       throw new AssertionError("Nested multi-argument JNI reference lifetime changed");
     }
-    expectStaleReference();
     if (returnEntryArgument(kept, null) != kept) {
       throw new AssertionError("An incoming local could not be returned to Java");
     }
-    expectStaleReference();
     if (roundtripCallbackLocals() != this) {
       throw new AssertionError("A callback local could not be promoted and returned");
     }
-    expectStaleReference();
     if (!verifyWideLocalArguments(kept, erased, kept, erased, kept, erased, kept, erased, kept,
             erased, kept, erased, kept, erased, kept, erased, kept, erased, kept, erased, kept,
             erased, kept, erased, kept, erased, kept, erased, kept, erased, kept, erased, kept,
             erased, kept, erased)) {
       throw new AssertionError("Wide entry references did not stay on the calling carrier");
     }
-    expectStaleReference();
   }
 
   private static void verifyTlsAdmission(String name) {

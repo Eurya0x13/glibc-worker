@@ -19,63 +19,35 @@ sys.path.insert(0, str(JRE_FIXTURE))
 sys.path.insert(0, str(CORE / "tests/embedded-jni"))
 from apk_build import create_header, package, run, stage_jre
 from artifact import JAR_SHA, NATIVES, ZSTD_1_5_7_4_SHA, stage_codecs
-from jre import BAMBOO_JRES, DEFAULT_JRE, bamboo_layout, profile_for
+from jre import bamboo_layout
+
+
+CARRIER_FEATURES = (
+    "guest_loader", "guest_runtime", "guest_owner", "guest_hotspot_loader",
+    "guest_detach", "guest_exit", "guest_stubs", "guest_tls", "guest_inline",
+    "guest_inline_v5", "guest_interpreter", "guest_process_init",
+    "guest_carrier_router", "guest_slot_router", "guest_array_cache", "guest_peer_router",
+)
 
 
 def bamboo_profile(path, abi):
-    """Use a separately supplied BambooJDK build manifest, never hashes from the test device."""
+    """Reject mismatched runtimes before building a real-handle-only probe."""
     spec = json.loads(path.read_text())
     major = spec["major"]
-    if (spec["abi"], spec["guest_loader"]) != (abi, 1) or major not in (8, 17, 21, 25):
-        raise ValueError("Expected a supported BambooJDK Guest loader for " + abi)
-    # The native loader supplies the method descriptor. Only an external
-    # adapter needs a reviewed libjava family (including the 17u backport).
-    if not spec.get("guest_runtime") and (major, spec.get("family")) not in (
-        (8, 1), (17, 5), (21, 6), (25, 6)
-    ):
-        raise ValueError("Unsupported BambooJDK adapter loading family")
+    if abi != "arm64-v8a" or spec["abi"] != abi or major not in (8, 17, 21, 25):
+        raise ValueError("Expected an ARM64 BambooJDK carrier runtime")
+    for name in CARRIER_FEATURES:
+        if spec.get(name) != 1:
+            raise ValueError("Missing or unsupported BambooJDK capability " + name)
     for name in ("libjava", "libjvm", "classes"):
         digest = spec[name]
         if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
             raise ValueError("Invalid BambooJDK SHA-256 for " + name)
-    if "guest_stubs" in spec and (abi != "arm64-v8a" or spec["guest_stubs"] != 1):
-        raise ValueError("Expected ARM64 Guest stub ABI v1")
     profile = bamboo_layout(
-        f"bamboojdk-{major}-guest-{spec['libjvm'][:12]}-{abi}", abi, major,
-        None if spec.get("guest_runtime") else spec["family"],
+        f"bamboojdk-{major}-guest-{spec['libjvm'][:12]}-{abi}", abi, major, None,
         spec["libjava"], spec["libjvm"], spec["classes"],
     )
-    if "guest_runtime" in spec and (abi != "arm64-v8a" or spec["guest_runtime"] != 1):
-        raise ValueError("Unsupported BambooJDK Guest runtime ABI")
-    if "guest_owner" in spec and (spec["guest_owner"] != 1 or not spec.get("guest_runtime")):
-        raise ValueError("Expected Guest owner v1 with runtime support")
-    profile["guest_owner"] = spec.get("guest_owner", 0)
-    for capability in ("guest_detach", "guest_exit", "guest_hotspot_loader", "guest_env_router",
-                       "guest_inline_v5", "guest_peer_router", "guest_process_init"):
-        if capability in spec and (spec[capability] != 1 or not profile["guest_owner"]):
-            raise ValueError(f"Expected {capability} v1 with a VM-owned runtime")
-        profile[capability] = spec.get(capability, 0)
-    if "guest_tls" in spec and (
-        spec["guest_tls"] != 1 or not spec.get("guest_runtime") or not spec.get("guest_stubs")
-    ):
-        raise ValueError("Expected ARM64 Guest TLS with runtime and wrapper support")
-    profile["guest_tls"] = spec.get("guest_tls", 0)
-    if "guest_inline" in spec and (
-        spec["guest_inline"] != 1 or not profile["guest_tls"] or not profile["guest_hotspot_loader"]
-    ):
-        raise ValueError("Expected ARM64 inline wrappers with TLS and the HotSpot loader")
-    profile["guest_inline"] = spec.get("guest_inline", 0)
-    if profile["guest_inline_v5"] and not profile["guest_inline"]:
-        raise ValueError("VM-owned Guest frames require inline entry support")
-    if profile["guest_peer_router"] and not profile["guest_env_router"]:
-        raise ValueError("Peer routing requires environment routing")
-    if "guest_interpreter" in spec and (
-        spec["guest_interpreter"] != 1 or not profile["guest_inline"]
-    ):
-        raise ValueError("Expected the V3 inline ABI for interpreted Guest calls")
-    profile["guest_interpreter"] = spec.get("guest_interpreter", 0)
-    profile["guest_runtime"] = spec.get("guest_runtime", 0)
-    profile["guest_stubs"] = spec.get("guest_stubs", 0)
+    profile.update({name: spec[name] for name in CARRIER_FEATURES})
     return profile
 
 
@@ -157,6 +129,7 @@ def stage_native(args, workspace, lib, target, profile, ndk):
     if (
         manifest["runtime"]["abi"] != args.abi
         or manifest["default_backend"] != "borrowed-carrier"
+        or manifest["capabilities"].get("rpc_profile")
     ):
         raise ValueError("A matching borrowed-carrier SDK package is required")
     for name, expected in manifest["sha256"].items():
@@ -172,11 +145,7 @@ def stage_native(args, workspace, lib, target, profile, ndk):
     compiler = (
         ndk / f"toolchains/llvm/prebuilt/linux-x86_64/bin/{triplet}29-clang"
     )
-    flags = (
-        ["-ffixed-x18", "-mtls-dialect=desc"]
-        if args.abi == "arm64-v8a"
-        else ["-mtls-dialect=gnu2"]
-    )
+    flags = ["-ffixed-x18", "-mtls-dialect=desc"]
     guest = lib / "libborrowed_probe.so"
     include = ndk / "toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include"
     shutil.copyfile(include / "jni.h", workspace / "jni.h")
@@ -193,7 +162,6 @@ def stage_native(args, workspace, lib, target, profile, ndk):
         "-I" + str(workspace),
         "-shared",
         "-Wl,-z,now,-z,defs",
-        *(["-DGW_TEST_BAMBOO_LOADER"] if args.bamboo_profile else []),
         HERE / "guest.c",
         "-lm",
         "-o",
@@ -201,7 +169,7 @@ def stage_native(args, workspace, lib, target, profile, ndk):
     )
     held = lib / "libborrowed_hold.so"
     shutil.copyfile(guest, held)
-    if profile.get("guest_runtime") and not args.boundary_cost:
+    if not args.boundary_cost:
         run(compiler, "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
             "-Wl,-z,defs", HERE / "platform.c", "-o", lib / "libborrowed_platform.so")
     images = [guest, held]
@@ -263,7 +231,7 @@ def stage_native(args, workspace, lib, target, profile, ndk):
     if snappy:
         if hashlib.sha256(snappy.read_bytes()).hexdigest() != JAR_SHA:
             raise ValueError("Unexpected Snappy JAR")
-        arch = "aarch64" if args.abi == "arm64-v8a" else "x86_64"
+        arch = "aarch64"
         with zipfile.ZipFile(snappy) as jar:
             elf = jar.read(
                 f"org/xerial/snappy/native/Linux/{arch}/libsnappyjava.so"
@@ -277,7 +245,7 @@ def stage_native(args, workspace, lib, target, profile, ndk):
         stage_codecs(lz4, zstd, args.abi, lib)
     if args.zstd_debug_elf:
         image = args.zstd_debug_elf.read_bytes()
-        machine = 183 if args.abi == "arm64-v8a" else 62
+        machine = 183
         if (
             image[:7] != b"\x7fELF\x02\x01\x01"
             or struct.unpack_from("<HH", image, 16) != (3, machine)
@@ -288,7 +256,7 @@ def stage_native(args, workspace, lib, target, profile, ndk):
             )
         (lib / "libtrial_zstd.so").write_bytes(image)
     if args.sqlite:
-        arch = "aarch64" if args.abi == "arm64-v8a" else "x86_64"
+        arch = "aarch64"
         with zipfile.ZipFile(args.sqlite) as jar:
             image = jar.read(f"org/sqlite/native/Linux/{arch}/libsqlitejdbc.so")
         (lib / "libtrial_sqlite.so").write_bytes(image)
@@ -302,15 +270,6 @@ def stage_native(args, workspace, lib, target, profile, ndk):
     )
 
     create_header(args.jre, profile, workspace / "jre-layout.h")
-    if not profile.get("guest_runtime"):
-        (workspace / "profile.h").write_text(
-            "static const struct gw_jvm_profile_v2 profile = {\n"
-            "  .abi_version = GW_JVM_PROFILE_ABI_V2, .struct_size = sizeof profile,\n"
-            f"  .family = {profile['family']}, .name = {json.dumps(profile['id'])},\n"
-            f"  .libjava_sha256 = {json.dumps(profile['libjava']['sha256'])},\n"
-            f"  .libjvm_sha256 = {json.dumps(profile['libjvm']['sha256'])},\n"
-            "};\n"
-        )
     vm = ROOT / "jvm-jni/tests/same-thread"
     run(
         compiler,
@@ -328,21 +287,6 @@ def stage_native(args, workspace, lib, target, profile, ndk):
         "-I" + str(ROOT / "jvm-jni/tests/native/harness"),
         HERE / "host.c",
         *(["-DGW_TEST_JVMTI"] if args.jvmti_header else []),
-        *(["-DGW_TEST_BAMBOO_RUNTIME"] if profile.get("guest_runtime") else []),
-        *(["-DGW_TEST_BAMBOO_OWNER"] if profile.get("guest_owner") else []),
-        *(["-DGW_TEST_BAMBOO_DETACH"] if profile.get("guest_detach") else []),
-        *(["-DGW_TEST_ENV_ROUTER"] if profile.get("guest_env_router") else []),
-        *(["-DGW_TEST_BAMBOO_EXIT"] if profile.get("guest_exit") else []),
-        *(["-DGW_TEST_BAMBOO_HOTSPOT_LOADER"] if profile.get("guest_hotspot_loader") else []),
-        *(["-DGW_TEST_BAMBOO_INLINE"] if profile.get("guest_inline") else []),
-        *(["-DGW_TEST_INLINE_V5"] if profile.get("guest_inline_v5") else []),
-        *(["-DGW_TEST_PROCESS_INIT"] if profile.get("guest_process_init") else []),
-        *(["-DGW_TEST_PEER_ROUTER"] if profile.get("guest_peer_router") else []),
-        *(["-DGW_TEST_BAMBOO_INTERPRETER"] if profile.get("guest_interpreter") else []),
-        *(["-DGW_TEST_BAMBOO_TLS"] if profile.get("guest_tls") else []),
-        *(["-DGW_TEST_BAMBOO_STUBS"] if profile.get("guest_stubs") and not
-          manifest["capabilities"].get("rpc_profile", False) else []),
-        f"-DGW_TEST_RPC_PROFILE={int(manifest['capabilities'].get('rpc_profile', False))}",
         *(
             [
                 "-DDEBUG",
@@ -362,12 +306,6 @@ def stage_native(args, workspace, lib, target, profile, ndk):
             else []
         ),
         *(
-            ["-DGW_TEST_BORROWED_X18"]
-            if (snappy or zstd or args.sqlite or args.boundary_cost)
-            and args.abi == "arm64-v8a"
-            else []
-        ),
-        *(
             ["-DGW_TEST_SNAPPY_SIGNAL", HERE / "snappy-signal.c"]
             if snappy and args.abi == "arm64-v8a"
             else []
@@ -384,10 +322,9 @@ def stage_native(args, workspace, lib, target, profile, ndk):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--abi", choices=DEFAULT_JRE, required=True)
-    runtime = parser.add_mutually_exclusive_group()
-    runtime.add_argument("--artifact", choices=BAMBOO_JRES)
-    runtime.add_argument("--bamboo-profile", type=Path, help="BambooJDK 8, 17, 21 or 25 .guest.json build manifest")
+    parser.add_argument("--abi", choices=["arm64-v8a"], required=True)
+    parser.add_argument("--bamboo-profile", type=Path, required=True,
+                        help="BambooJDK carrier .guest.json build manifest")
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--jre", type=Path, required=True)
     parser.add_argument(
@@ -416,7 +353,7 @@ def main():
     parser.add_argument(
         "--codecs",
         type=Path,
-        help="directory of pinned original x86_64 codec JARs",
+        help="directory of pinned ARM64 codec JARs",
     )
     parser.add_argument("--jvmti-header", type=Path,
                         help="probe live JNI table replacement using the matched JDK jvmti.h")
@@ -445,12 +382,7 @@ def main():
     tools = sdk / "build-tools/36.0.0"
     android = sdk / "platforms/android-36/android.jar"
     target = json.loads((CORE / "config/targets.json").read_text())[args.abi]
-    profile = (bamboo_profile(args.bamboo_profile, args.abi) if args.bamboo_profile
-               else profile_for(args.artifact or DEFAULT_JRE[args.abi]))
-    if profile["abi"] != args.abi:
-        parser.error("JRE artifact must match the SDK ABI")
-    if args.codecs and args.abi != "x86_64":
-        parser.error("Original ARM64 codec images use Android's reserved x18")
+    profile = bamboo_profile(args.bamboo_profile, args.abi)
     if args.codecs and (args.snappy or args.zstd):
         parser.error("--codecs already selects the Snappy and Zstd JARs")
     if args.zstd_debug_elf and (
@@ -482,8 +414,8 @@ def main():
         helpers = args.sdk / "glibc-bridge-helpers.jar"
         with zipfile.ZipFile(helpers) as jar:
             adapter = "dev/glibc/worker/JvmAdapter.class" in jar.namelist()
-        if adapter == bool(profile.get("guest_runtime")):
-            parser.error("Select android-jni SDK for guest_runtime=1, jvm-jni SDK otherwise")
+        if adapter:
+            raise ValueError("An adapter-free Android JNI SDK is required")
         compile_java(java, tools, android, work, helpers, args.boundary_cost, args.sqlite)
         stage_native(args, work, lib, target, profile, ndk)
         assets = {
@@ -508,7 +440,7 @@ def main():
             assets["snappy.jar"] = args.snappy
         if args.zstd:
             if args.zstd_debug_elf:
-                arch = "aarch64" if args.abi == "arm64-v8a" else "amd64"
+                arch = "aarch64"
                 entry = f"linux/{arch}/libzstd-jni-1.5.7-4.so"
                 debug_jar = work / "zstd-debug.jar"
                 with (

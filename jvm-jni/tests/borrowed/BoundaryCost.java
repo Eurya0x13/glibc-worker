@@ -562,8 +562,7 @@ public final class BoundaryCost {
     verifyThread(side);
     long env = environment();
     boolean hostEnv = Payload.matchesHostEnv(env);
-    boolean routed = Payload.guestJniMode() >= 16;
-    if (env == 0 || hostEnv != (routed || "bionic".equals(side))) {
+    if (env == 0 || !hostEnv) {
       throw new AssertionError("GetEnv disagrees with the native entry");
     }
     BoundaryCost[] receivers = {new BoundaryCost(), new BoundaryCost()};
@@ -577,7 +576,6 @@ public final class BoundaryCost {
       case "25": expected = 0x00180000; break;
       default: throw new AssertionError("Unexpected Java release " + release);
     }
-    if (!routed && "guest".equals(side)) expected = Math.min(expected, 0x000a0000);
     if (jni != expected || !checkVersions(expected)) {
       throw new AssertionError("JNI version negotiation failed on " + side + " for Java " + release);
     }
@@ -672,9 +670,7 @@ public final class BoundaryCost {
           throw new AssertionError("JVMTI callback result");
         }
       } finally {
-        // The token path translates V arguments to a decoded A call.
-        int expectedVCalls = bionic || Payload.guestJniMode() == 17 ? 1 : 0;
-        if (Payload.watchDispatch(null) != expectedVCalls) {
+        if (Payload.watchDispatch(null) != 1) {
           throw new AssertionError("JVMTI callback count");
         }
       }
@@ -687,10 +683,9 @@ public final class BoundaryCost {
       throw new AssertionError("JNI dispatch after restore");
     }
     boolean peer = bionic || (Payload.guestCapabilities() & Payload.PEER_ROUTER) != 0;
-    receivers[0].expectPeer = peer;
-    if (bionic || (peer && Payload.guestJniMode() == 17)) {
-      receivers[0].expectedGroup = new ThreadGroup("gw-peer-group");
-    }
+    if (!peer) throw new AssertionError("Missing VM peer router");
+    receivers[0].expectPeer = true;
+    receivers[0].expectedGroup = new ThreadGroup("gw-peer-group");
     checkWorker(receivers[0], side, true);
     System.out.printf("BOUNDARY_PEER,%s,host_env=%b,group=%b,cycles=2%n",
         side, peer, receivers[0].expectedGroup != null);

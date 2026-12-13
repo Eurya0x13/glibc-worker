@@ -21,10 +21,6 @@
 #include "runtime_bridge.h"
 #include "rpc_metrics.h"
 #include "jni_vm_adapter.h"
-#ifndef GW_TEST_BAMBOO_RUNTIME
-#include "jvm_adapter.h"
-#include "profile.h"
-#endif
 #include "vm-start.h"
 #ifdef GW_TEST_SNAPPY_SIGNAL
 #include "snappy-signal.h"
@@ -39,7 +35,7 @@
 
 struct trial {
   JavaVM *art;
-  jboolean original_stubs, original_tls, original_inline, interpreted, destroy_vm;
+  jboolean interpreted, destroy_vm;
   const char *native, *aliases, *files;
   const char *failed;
   int error;
@@ -47,11 +43,9 @@ struct trial {
 
 static int report = -1;
 
-#ifdef GW_TEST_BAMBOO_RUNTIME
 static void *bridge_dso;
 static jint (*stop_guest)(JNIEnv *);
 static int checked_busy;
-#ifdef GW_TEST_BAMBOO_HOTSPOT_LOADER
 static jint (JNICALL *loader_state)(void);
 static int verify_loader_owner(void) {
   const char *symbols[] = {"JVM_BambooGuestLoaderStateV1", "JVM_BambooLoadGuestV1",
@@ -69,11 +63,7 @@ static int verify_loader_owner(void) {
   }
   return loader_state() == 0 ? 0 : EPROTO;
 }
-#endif
-#ifdef GW_TEST_BAMBOO_DETACH
 static int (*detach_guest)(JNIEnv *);
-#endif
-#endif
 
 static int64_t nanos(clockid_t clock) {
   struct timespec now;
@@ -81,111 +71,67 @@ static int64_t nanos(clockid_t clock) {
   return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
 }
 
-#ifdef GW_TEST_BAMBOO_STUBS
-/* Test-only control. Both arms load identical binaries in fresh processes.
- * Remove the table before the first Guest binding, then restore it after
- * retiring every Guest module so the normal shutdown can release it. */
+/* Only the functional probe wraps the VM carrier callbacks. */
 typedef const struct gw_jni_guest_stubs_v1 *StubTable;
 static jint (*exchange_stubs)(StubTable, StubTable);
 static jlong (*wrapper_count)(void);
 static StubTable stubs, selected;
 static jlong initial_wrappers;
-#ifdef GW_TEST_BAMBOO_INLINE
 static jlong (*inline_count)(void);
 static jlong initial_inline;
-#if defined(GW_JNI_GUEST_STUBS_V3) && !defined(GW_TEST_BOUNDARY_COST)
+#ifndef GW_TEST_BOUNDARY_COST
 #define GW_TEST_INLINE_CALLS
 #include "inline-check.h"
 #endif
-#endif
 
 static int prepare_wrappers(const struct trial *t) {
-  StubTable v1 = gw_jni_get_guest_stubs_v1();
-  stubs = v1;
-#ifdef GW_TEST_BAMBOO_TLS
-  StubTable (*v2)(void) = dlsym(bridge_dso, "gw_jni_get_guest_stubs_v2");
-  if (v2) stubs = v2();
-#endif
-#ifdef GW_TEST_BAMBOO_INLINE
-  StubTable fallback = stubs;
-  const struct gw_jni_guest_stubs_v3 *(*v3)(void) =
-      dlsym(bridge_dso, "gw_jni_get_guest_stubs_v3");
-  if (v3) stubs = (StubTable)v3();
-#ifdef GW_TEST_INLINE_V5
-  StubTable legacy_inline = stubs;
-  const struct gw_jni_guest_stubs_v3 *(*v5)(void) =
-      dlsym(bridge_dso, "gw_jni_get_guest_stubs_v5");
-  if (v5) stubs = (StubTable)v5();
-#endif
+  (void)t;
+  stubs = (StubTable)gw_jni_get_guest_stubs_v5();
+  if (!stubs || stubs->version != GW_JNI_GUEST_STUBS_V5) return ENOTSUP;
   inline_count = dlsym(RTLD_DEFAULT, "JVM_BambooGuestInlineCountV1");
   if (!inline_count) return ENOSYS;
   initial_inline = inline_count();
-#endif
   exchange_stubs = dlsym(RTLD_DEFAULT, "JVM_BambooExchangeGuestStubsV1");
   wrapper_count = dlsym(RTLD_DEFAULT, "JVM_BambooGuestWrapperCountV1");
   if (!stubs || !exchange_stubs || !wrapper_count) return ENOSYS;
   struct gw_jni_guest_stubs_v1 other = *stubs;
   if (exchange_stubs(NULL, stubs) != JNI_ERR ||
       exchange_stubs(&other, NULL) != JNI_ERR) return EPROTO;
-  if (t->original_tls && (stubs == v1 || t->original_stubs)) return ENOTSUP;
-  selected = t->original_stubs ? NULL : (t->original_tls ? v1 : stubs);
-#ifdef GW_TEST_INLINE_V5
-  if (getenv("GW_TEST_FORCE_V3")) {
-    if (selected != stubs || !legacy_inline || legacy_inline->version != 3)
-      return ENOTSUP;
-    selected = legacy_inline;
-  }
-#endif
-  if (t->original_inline) {
-#ifdef GW_TEST_BAMBOO_INLINE
-    if (selected != stubs || (stubs->version != 3 && stubs->version != 5) ||
-        !fallback ||
-        fallback->version != 2) return ENOTSUP;
-    selected = fallback;
-#else
-    return ENOTSUP;
-#endif
-  }
+  selected = stubs;
 #ifdef GW_TEST_INLINE_CALLS
-  if (selected && (selected->version == 3 || selected->version == 5)) {
-    sdk_inline = (const struct gw_jni_guest_stubs_v3 *)selected;
-    if (selected->size != sizeof *sdk_inline || !sdk_inline->enter ||
-        !sdk_inline->leave) return EPROTO;
-    probe_inline = *sdk_inline;
-    probe_inline.enter = probe_enter;
-    probe_inline.leave = probe_leave;
-    selected = &probe_inline.base;
-  }
+  sdk_inline = (const struct gw_jni_guest_stubs_v3 *)selected;
+  if (selected->size != sizeof *sdk_inline || !sdk_inline->enter ||
+      !sdk_inline->leave) return EPROTO;
+  probe_inline = *sdk_inline;
+  probe_inline.enter = probe_enter;
+  probe_inline.leave = probe_leave;
+  selected = &probe_inline.base;
 #endif
   if (exchange_stubs(stubs, NULL) != JNI_OK ||
-      (selected && exchange_stubs(NULL, selected) != JNI_OK)) return EPROTO;
-  printf("BAMBOO_GUEST_DISPATCH version=%u\n", selected ? selected->version : 0);
+      exchange_stubs(NULL, selected) != JNI_OK) return EPROTO;
+  printf("BAMBOO_GUEST_DISPATCH version=%u\n", selected->version);
   initial_wrappers = wrapper_count();
   return 0;
 }
 
 static int check_wrappers(const struct trial *t) {
-  int compiled = !t->original_stubs && !t->interpreted;
+  int compiled = !t->interpreted;
   jlong generated = wrapper_count() - initial_wrappers;
   printf("BAMBOO_GUEST_WRAPPERS enabled=%d generated=%lld\n",
          compiled, (long long)generated);
-#ifdef GW_TEST_BAMBOO_INLINE
   jlong inlined = inline_count() - initial_inline;
-  int enabled = selected && (selected->version == 3 || selected->version == 5);
   printf("BAMBOO_INLINE_WRAPPERS enabled=%d generated=%lld\n",
-         enabled && compiled, (long long)inlined);
-  if (enabled && compiled ? (inlined <= 0 || inlined > generated) : inlined != 0)
+         compiled, (long long)inlined);
+  if (compiled ? (inlined <= 0 || inlined > generated) : inlined != 0)
     return EPROTO;
 #ifdef GW_TEST_INLINE_CALLS
-  if (enabled && check_inline_calls()) return EPROTO;
-#endif
+  if (check_inline_calls()) return EPROTO;
 #endif
   if (selected != stubs &&
-      ((selected && exchange_stubs(selected, NULL) != JNI_OK) ||
+      (exchange_stubs(selected, NULL) != JNI_OK ||
        exchange_stubs(NULL, stubs) != JNI_OK)) return EPROTO;
   return (compiled ? generated > 0 : generated == 0) ? 0 : EPROTO;
 }
-#endif
 
 #ifdef GW_TEST_JVMTI
 #include <jvmti.h>
@@ -319,23 +265,12 @@ static jint JNICALL watch_dispatch(JNIEnv *env, jclass cls, jobject receiver) {
 #endif
 }
 
-static jint jni_mode;
-static jint JNICALL guest_jni_mode(JNIEnv *env, jclass cls) {
-  (void)env;
-  (void)cls;
-  return jni_mode;
-}
-
 static jint JNICALL guest_capabilities(JNIEnv *env, jclass cls) {
   (void)env;
   (void)cls;
   jint result = 0;
-#ifdef GW_TEST_PEER_ROUTER
-  if (jni_mode >= 16 && dlsym(bridge_dso, "gw_jni_set_peer_router_v1")) result |= 1;
-#endif
-#ifdef GW_TEST_PROCESS_INIT
+  if (dlsym(bridge_dso, "gw_jni_set_carrier_router_v1")) result |= 1;
   result |= 2;
-#endif
   return result;
 }
 
@@ -441,20 +376,14 @@ static jint JNICALL host_tid(JNIEnv *env, jclass cls) {
 static jint JNICALL report_descriptor(JNIEnv *env, jclass cls) {
   (void)env;
   (void)cls;
-#ifdef GW_TEST_BAMBOO_RUNTIME
   /* Called inside JNI_OnLoad. The module is still provisional. A refused
      stop must leave both the loader and the compiled wrapper route live. */
   if (!checked_busy) {
-#ifdef GW_TEST_BAMBOO_DETACH
-    if (detach_guest && detach_guest(env) != EBUSY) return -1;
-#endif
+    if (detach_guest(env) != EBUSY) return -1;
     if (stop_guest(env) != EBUSY) return -1;
-#ifdef GW_TEST_BAMBOO_HOTSPOT_LOADER
     if (loader_state() != 2) return -1;
-#endif
     checked_busy = 1;
   }
-#endif
   return report;
 }
 
@@ -504,7 +433,6 @@ static jint JNICALL retire(JNIEnv *env, jclass cls) {
   return gw_host_runtime_release_thread();
 }
 
-#ifdef GW_TEST_BAMBOO_DETACH
 struct attachment_test {
   JavaVM *vm;
   jclass methods;
@@ -546,15 +474,9 @@ static void *reattach_worker(void *arg) {
   printf("BAMBOO_GUEST_DETACH tid=%d cycles=%d\n", tid, test->completed);
   return NULL;
 }
-#endif
 
 static jint JNICALL check_reattach(JNIEnv *env, jclass cls, jclass methods) {
   (void)cls;
-#ifdef GW_TEST_BAMBOO_DETACH
-  if (!detach_guest) {
-    puts("BAMBOO_GUEST_DETACH legacy_sdk=1");
-    return 0;
-  }
   struct attachment_test test = {0};
   if ((*env)->GetJavaVM(env, &test.vm) != JNI_OK) return EIO;
   test.probe = (*env)->GetStaticMethodID(env, methods, "export", "(IJDJI)J");
@@ -567,11 +489,6 @@ static jint JNICALL check_reattach(JNIEnv *env, jclass cls, jclass methods) {
   (*env)->DeleteGlobalRef(env, test.methods);
   if (error) return error;
   return test.completed == 4 ? 0 : EPROTO;
-#else
-  (void)env;
-  (void)methods;
-  return 0;
-#endif
 }
 
 static jlong JNICALL last_guest_handle(JNIEnv *env, jclass cls) {
@@ -633,7 +550,6 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
       {"hostTp", "()J", host_tp},
       {"hostTid", "()I", host_tid},
       {"matchesHostEnv", "(J)Z", matches_host_env},
-      {"guestJniMode", "()I", guest_jni_mode},
       {"guestCapabilities", "()I", guest_capabilities},
       {"watchDispatch", "(Ljava/lang/Object;)I", watch_dispatch},
       {"reportDescriptor", "()I", report_descriptor},
@@ -694,10 +610,8 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
                                 "runBoundaryHandles",
 #elif defined(GW_TEST_BOUNDARY_COST)
                                 "runBoundaryCost",
-#elif defined(GW_TEST_BAMBOO_OWNER)
-                                "runOnStarter",
 #else
-                                "run",
+                                "runOnStarter",
 #endif
                                 "(Ljava/lang/String;Ljava/lang/String;)V");
   if (!run) {
@@ -712,13 +626,8 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
   return (*env)->ExceptionCheck(env) ? EPROTO : 0;
 }
 
-#ifdef GW_TEST_BORROWED_X18
 static int prepare_vm_signals(JNIEnv *env, const char *readable_file) {
-#ifdef GW_TEST_BAMBOO_RUNTIME
   jclass cls = (*env)->FindClass(env, "dev/glibc/worker/GuestLibraries");
-#else
-  jclass cls = (*env)->FindClass(env, "dev/glibc/worker/JvmAdapter");
-#endif
   jmethodID prepare =
       cls ? (*env)->GetStaticMethodID(env, cls, "prepareSignalRegistrations",
                                       "(Ljava/lang/String;)V")
@@ -733,7 +642,6 @@ static int prepare_vm_signals(JNIEnv *env, const char *readable_file) {
   (*env)->DeleteLocalRef(env, cls);
   return (*env)->ExceptionCheck(env) ? EPROTO : 0;
 }
-#endif
 
 static int runtime_start(const struct trial *t, JNIEnv *env,
                          struct gw_loader_error *error) {
@@ -745,32 +653,14 @@ static int runtime_start(const struct trial *t, JNIEnv *env,
   struct gw_host_bridge_config bridge = {
       .abi_version = GW_HOST_BRIDGE_CONFIG_V2,
       .struct_size = sizeof bridge,
-#ifndef GW_TEST_BAMBOO_RUNTIME
-      .flags = GW_HOST_VM_ADAPTER,
-#endif
+      .flags = GW_HOST_VM_ENV | GW_HOST_VM_HANDLES,
       .native_directory = t->native,
       .image_catalog = catalog,
   };
-  const char *mode = getenv("GW_TEST_JNI_MODE");
-  if (mode && strcmp(mode, "compat")) {
-#ifdef GW_TEST_ENV_ROUTER
-    if (!strcmp(mode, "env")) jni_mode = 16;
-    else if (!strcmp(mode, "handles")) jni_mode = 17;
-    else return EINVAL;
-    bridge.flags |= GW_HOST_VM_ENV;
-    if (jni_mode == 17) bridge.flags |= GW_HOST_VM_HANDLES;
-#else
-    return ENOTSUP;
-#endif
-  }
-  printf("BAMBOO_JNI_MODE version=%d\n", jni_mode);
+  printf("BAMBOO_JNI_MODE handles=1\n");
   struct gw_host_runtime_config runtime = {
-#ifdef GW_TEST_BORROWED_X18
       .version = GW_HOST_RUNTIME_CONFIG_V3,
       .borrowed_options = GW_HOST_BORROWED_X18,
-#else
-      .version = GW_HOST_RUNTIME_CONFIG_V2,
-#endif
       .size = sizeof runtime,
       .backend = GW_EXECUTION_BORROWED_CARRIER,
       .loader_path = loader,
@@ -778,35 +668,42 @@ static int runtime_start(const struct trial *t, JNIEnv *env,
       .service_path = service,
       .bridge = &bridge,
   };
-#ifdef GW_TEST_BAMBOO_RUNTIME
   (void)error;
   bridge_dso = dlopen("libglibc_bridge.so", RTLD_NOW | RTLD_NOLOAD);
   jint (*start)(JNIEnv *, void *, const void *) =
       dlsym(RTLD_DEFAULT, "BambooJDK_StartGuestV1");
   stop_guest = dlsym(RTLD_DEFAULT, "BambooJDK_StopGuestV1");
   if (!bridge_dso || !start || !stop_guest ||
+      !dlsym(bridge_dso, "gw_jni_set_carrier_router_v1") ||
+      dlsym(bridge_dso, "gw_jni_register_vm_adapter") ||
       dlsym(bridge_dso, "gw_jvm_jni_register") ||
       dlsym(bridge_dso, "gw_jvm_jni_set_profile")) {
     return ENOSYS;
   }
-#ifdef GW_TEST_BAMBOO_HOTSPOT_LOADER
   int owner_error = verify_loader_owner();
   if (owner_error) return owner_error;
-#endif
-#ifdef GW_TEST_BAMBOO_DETACH
   detach_guest = dlsym(bridge_dso, "gw_host_runtime_detach_v1");
-#endif
-#if defined(GW_TEST_BAMBOO_OWNER) && !defined(GW_TEST_BOUNDARY_COST)
+  if (!detach_guest) return ENOSYS;
+#ifndef GW_TEST_BOUNDARY_COST
   /* An error before the bridge claims initialization must allow retry. */
   struct gw_host_runtime_config invalid = runtime;
   invalid.size = 0;
   if (start(env, bridge_dso, &invalid) != EINVAL || (*env)->ExceptionCheck(env)) {
     return EPROTO;
   }
-#ifdef GW_TEST_BAMBOO_HOTSPOT_LOADER
   if (loader_state() != 0) return EPROTO;
-#endif
-  printf("BAMBOO_GUEST_OWNER retry_after_einval=1\n");
+  /* No configuration can silently downgrade to tokens or a private env. */
+  const uint32_t rejected[] = {0, GW_HOST_VM_ENV, GW_HOST_VM_HANDLES,
+                               GW_HOST_VM_ENV | GW_HOST_VM_HANDLES | GW_HOST_VM_ADAPTER};
+  for (size_t i = 0; i < sizeof rejected / sizeof rejected[0]; ++i) {
+    struct gw_host_bridge_config old = bridge;
+    old.flags = rejected[i];
+    invalid = runtime;
+    invalid.bridge = &old;
+    if (start(env, bridge_dso, &invalid) != EINVAL || (*env)->ExceptionCheck(env) ||
+        loader_state() != 0) return EPROTO;
+  }
+  printf("BAMBOO_GUEST_OWNER retry_after_einval=1 rejected_modes=4\n");
 #endif
   int rc = start(env, bridge_dso, &runtime);
   if (rc) {
@@ -815,19 +712,12 @@ static int runtime_start(const struct trial *t, JNIEnv *env,
   if (start(env, bridge_dso, &runtime) != EALREADY) {
     return EPROTO;
   }
-#ifdef GW_TEST_BAMBOO_HOTSPOT_LOADER
   if (loader_state() != 2) return EPROTO;
   printf("BAMBOO_HOTSPOT_LOADER owner=libjvm.so direct=1\n");
-#endif
   printf("BAMBOO_GUEST_RUNTIME abi=1 adapter=0 duplicate_rejected=1\n");
   return 0;
-#else
-  int rc = gw_jvm_jni_set_profile(&profile, error);
-  return rc == GW_OK ? gw_host_runtime_start(env, &runtime) : EPROTO;
-#endif
 }
 
-#ifdef GW_TEST_BAMBOO_OWNER
 struct stop_request {
   JavaVM *vm;
   int result, tid;
@@ -863,29 +753,11 @@ static int stop_from_other_thread(JavaVM *vm) {
          gettid(), req.tid, req.result);
   return req.tid == gettid() ? EPROTO : req.result;
 }
-#endif
 
 static int verify_rpc_profile(void) {
-  int (*snapshot)(struct gw_rpc_breakdown *, size_t) =
-      dlsym(RTLD_DEFAULT, "gw_rpc_breakdown_snapshot");
-#if GW_TEST_RPC_PROFILE
-  struct gw_rpc_breakdown profile;
-  if (!snapshot || snapshot(&profile, sizeof profile) ||
-      profile.abi_version != GW_RPC_BREAKDOWN_ABI || !profile.enabled ||
-      !profile.host[GW_RPC_HOST_COMMAND_PACK].calls ||
-      !profile.guest[GW_RPC_GUEST_NATIVE_EXECUTE].calls ||
-      !profile.guest[GW_RPC_GUEST_RPC_PACK].calls) {
-    return EPROTO;
-  }
-#else
-  if (snapshot) {
-    return EPROTO;
-  }
-#endif
-  return 0;
+  return dlsym(RTLD_DEFAULT, "gw_rpc_breakdown_snapshot") ? EPROTO : 0;
 }
 
-#ifdef GW_TEST_BAMBOO_EXIT
 static int destroy_after_hooks(JavaVM *vm, JNIEnv **caller) {
   JNIEnv *env = *caller;
   jint (*arm)(JNIEnv *) = dlsym(RTLD_DEFAULT, "BambooJDK_ArmGuestExitV1");
@@ -905,7 +777,6 @@ static int destroy_after_hooks(JavaVM *vm, JNIEnv **caller) {
   printf("BAMBOO_GUEST_EXIT destroy=%d stopped=%d\n", result, stopped);
   return result == JNI_OK && stopped ? 0 : EIO;
 }
-#endif
 
 static void *run(void *opaque) {
   struct trial *t = opaque;
@@ -927,8 +798,7 @@ static void *run(void *opaque) {
       t->interpreted ? VM_CHECK_JNI_INTERPRETED : VM_CHECK_JNI_EMBEDDED;
 #endif
   if (t->interpreted) {
-#if defined(GW_TEST_BAMBOO_INTERPRETER) && \
-    (defined(GW_TEST_INLINE_CALLS) || defined(GW_TEST_BOUNDARY_HANDLES))
+#if (defined(GW_TEST_INLINE_CALLS) || defined(GW_TEST_BOUNDARY_HANDLES))
     printf("BAMBOO_GUEST_INTERPRETER Xint=1 check_jni=1\n");
 #else
     t->failed = "unsupported Guest interpreter probe";
@@ -948,14 +818,12 @@ static void *run(void *opaque) {
   snprintf(jar, sizeof jar, "%s/methods.jar", t->files);
   snprintf(image, sizeof image, "%s/libborrowed_probe.so", t->native);
 
-#ifdef GW_TEST_BORROWED_X18
   t->failed = "initialize HotSpot external signal registrations";
   t->error = prepare_vm_signals(env, jar);
   if (t->error) {
     (*env)->ExceptionDescribe(env);
     return NULL;
   }
-#endif
 #ifdef GW_TEST_SNAPPY_SIGNAL
   t->failed = "register Snappy test action behind ART";
   t->error = snappy_signal_prepare();
@@ -982,12 +850,10 @@ static void *run(void *opaque) {
   process = nanos(CLOCK_PROCESS_CPUTIME_ID) - process;
   printf("GUEST_START wall_ns=%lld cpu_ns=%lld process_cpu_ns=%lld\n",
          (long long)wall, (long long)cpu, (long long)process);
-#ifdef GW_TEST_BAMBOO_STUBS
   if (!t->error) {
     t->failed = "verify Guest wrapper registration";
     t->error = prepare_wrappers(t);
   }
-#endif
 #ifdef GW_TEST_SNAPPY_SIGNAL
   if (!t->error) {
     t->failed = "verify SDK entry before ART";
@@ -998,38 +864,25 @@ static void *run(void *opaque) {
     t->failed = "invoke and retire Guest library";
     t->error = run_payload(env, jar, image);
   }
-#ifdef GW_TEST_BAMBOO_STUBS
   if (!t->error) {
     t->failed = "verify Guest wrapper generation";
     t->error = check_wrappers(t);
   }
-#endif
   if (!t->error) {
     t->failed = "verify SDK diagnostic capability";
     t->error = verify_rpc_profile();
   }
   if (!t->error && t->destroy_vm) {
     t->failed = "destroy HotSpot after Guest quiescence";
-#ifdef GW_TEST_BAMBOO_EXIT
     t->error = destroy_after_hooks(vm, &env);
-#else
-    t->error = ENOTSUP;
-#endif
   } else if (!t->error) {
     t->failed = "shutdown SDK runtime";
-#ifdef GW_TEST_BAMBOO_RUNTIME
-#ifdef GW_TEST_BAMBOO_OWNER
     t->error = stop_from_other_thread(vm);
-#else
-    t->error = stop_guest(env);
-#endif
-#ifdef GW_TEST_BAMBOO_HOTSPOT_LOADER
     if (!t->error && loader_state() != 0) t->error = EPROTO;
-#endif
     if (!t->error && stop_guest(env) != EALREADY) {
       t->error = EPROTO;
     }
-#if defined(GW_TEST_BAMBOO_OWNER) && !defined(GW_TEST_BOUNDARY_COST)
+#ifndef GW_TEST_BOUNDARY_COST
     if (!t->error) {
       jclass payload = (*env)->FindClass(env, "probe/borrowed/Payload");
       jmethodID check = payload ? (*env)->GetStaticMethodID(
@@ -1046,9 +899,6 @@ static void *run(void *opaque) {
 #endif
     printf("BAMBOO_GUEST_RUNTIME stop=%d busy_checked=%d\n", t->error,
            checked_busy);
-#else
-    t->error = gw_host_runtime_shutdown();
-#endif
   }
 #ifdef GW_TEST_SNAPPY_SIGNAL
   if (!t->error) {
@@ -1074,13 +924,9 @@ static void *run(void *opaque) {
 
 JNIEXPORT void JNICALL Java_dev_glibcworker_borrowed_Runner_runHotSpot(
     JNIEnv *env, jclass cls, jstring native, jstring aliases, jstring files,
-    jboolean original_stubs, jboolean original_tls, jboolean original_inline,
     jboolean interpreted, jboolean destroy_vm) {
   (void)cls;
-  struct trial t = {.original_stubs = original_stubs,
-                    .original_tls = original_tls,
-                    .original_inline = original_inline,
-                    .interpreted = interpreted,
+  struct trial t = {.interpreted = interpreted,
                     .destroy_vm = destroy_vm};
   const jstring strings[] = {native, aliases, files};
   const char **const paths[] = {&t.native, &t.aliases, &t.files};

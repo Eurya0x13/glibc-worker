@@ -6,9 +6,8 @@
 #include <unistd.h>
 
 static int report = -1;
-static int vm_handles;
 static _Thread_local int calls;
-static _Thread_local jobject outer_reference, saved_reference;
+static _Thread_local jobject outer_reference;
 static _Thread_local jobject outer_argument;
 
 JNIEXPORT jlong JNICALL Java_probe_borrowed_NativeMethods_scalar(
@@ -28,28 +27,12 @@ JNIEXPORT jlong JNICALL Java_probe_borrowed_NativeMethods_scalar(
 // ABI-compatible reference arguments, different Java descriptors. The
 // integrated build exports only the ambiguous short name. Reflection
 // cannot select a descriptor for it, so an accidental fallback must fail.
-#ifdef GW_TEST_BAMBOO_LOADER
 JNIEXPORT jobject JNICALL Java_probe_borrowed_NativeMethods_shared(
     JNIEnv *env, jclass cls, jobject value) {
   (void)env;
   (void)cls;
   return value;
 }
-#else
-JNIEXPORT jobject JNICALL Java_probe_borrowed_NativeMethods_shared__Ljava_lang_Object_2(
-    JNIEnv *env, jclass cls, jobject value) {
-  (void)env;
-  (void)cls;
-  return value;
-}
-
-JNIEXPORT jstring JNICALL Java_probe_borrowed_NativeMethods_shared__Ljava_lang_String_2(
-    JNIEnv *env, jclass cls, jstring value) {
-  (void)env;
-  (void)cls;
-  return value;
-}
-#endif
 
 JNIEXPORT jboolean JNICALL
 Java_probe_borrowed_NativeMethods_verifyCurrentCpu(JNIEnv *env, jclass cls) {
@@ -109,21 +92,12 @@ JNIEXPORT jdouble JNICALL Java_probe_borrowed_NativeMethods_roundingProbe(
 }
 #endif
 
-static int is_carrier_local(jobject token) {
-  return token && (vm_handles || (uint32_t)(uintptr_t)token >= UINT32_C(0xffffffe0));
-}
+static int is_carrier_local(jobject ref) { return ref != NULL; }
 
 JNIEXPORT jlong JNICALL Java_probe_borrowed_NativeMethods_captureEntryReference(
     JNIEnv *env, jobject self) {
   (void)env;
-  saved_reference = self;
   return (jlong)(uintptr_t)self;
-}
-
-JNIEXPORT jboolean JNICALL
-Java_probe_borrowed_NativeMethods_compareSavedReference(JNIEnv *env,
-                                                        jobject self) {
-  return (*env)->IsSameObject(env, saved_reference, self);
 }
 
 JNIEXPORT jint JNICALL Java_probe_borrowed_NativeMethods_reenterWithReference(
@@ -133,7 +107,7 @@ JNIEXPORT jint JNICALL Java_probe_borrowed_NativeMethods_reenterWithReference(
     return -1;
   }
   if (!depth) {
-    saved_reference = (*env)->NewLocalRef(env, self);
+    jobject saved_reference = (*env)->NewLocalRef(env, self);
     return saved_reference ? 1 : -1;
   }
 
@@ -164,37 +138,17 @@ JNIEXPORT jint JNICALL Java_probe_borrowed_NativeMethods_reenterWithReference(
     return -4;
   }
 
-  if (depth == 1 && !vm_handles) {
-    /* The deepest entry has returned. Its token must already be stale
-       while the parent entry is still active. */
-    (void)(*env)->IsSameObject(env, saved_reference, self);
-    if (!(*env)->ExceptionCheck(env)) {
-      return -5;
-    }
-    (*env)->ExceptionClear(env);
-    if (!(*env)->IsSameObject(env, self, self)) {
-      return -6;
-    }
-  }
-
   return result + 1;
 }
 
 JNIEXPORT jboolean JNICALL
 Java_probe_borrowed_NativeMethods_deleteEntryReference(JNIEnv *env,
                                                        jobject self) {
-  saved_reference = self;
   (*env)->DeleteLocalRef(env, self);
   if ((*env)->ExceptionCheck(env)) {
     return JNI_FALSE;
   }
 
-  if (vm_handles) return JNI_TRUE;
-  (void)(*env)->IsSameObject(env, saved_reference, NULL);
-  if (!(*env)->ExceptionCheck(env)) {
-    return JNI_FALSE;
-  }
-  (*env)->ExceptionClear(env);
   return JNI_TRUE;
 }
 
@@ -208,15 +162,6 @@ Java_probe_borrowed_NativeMethods_retainThroughLocalFrame(JNIEnv *env,
   jobject copy = (*env)->NewLocalRef(env, self);
   jobject promoted = (*env)->PopLocalFrame(env, copy);
   return promoted && (*env)->IsSameObject(env, promoted, self);
-}
-
-static int rejects_local(JNIEnv *env, jobject token) {
-  (*env)->IsSameObject(env, token, NULL);
-  if (!(*env)->ExceptionCheck(env)) {
-    return 0;
-  }
-  (*env)->ExceptionClear(env);
-  return 1;
 }
 
 JNIEXPORT jobject JNICALL
@@ -244,15 +189,13 @@ Java_probe_borrowed_NativeMethods_roundtripCallbackLocals(JNIEnv *env,
   jobject last = locals[LOCAL_COUNT - 1];
   jobject promoted = (*env)->PopLocalFrame(env, last);
   if (!is_carrier_local(promoted) ||
-      !(*env)->IsSameObject(env, outer, promoted) ||
-      (!vm_handles && (!rejects_local(env, locals[0]) || !rejects_local(env, last)))) {
+      !(*env)->IsSameObject(env, outer, promoted)) {
     return NULL;
   }
 
   (*env)->DeleteLocalRef(env, outer);
-  saved_reference = (*env)->NewLocalRef(env, promoted);
-  if (!saved_reference ||
-      (!vm_handles && (saved_reference == outer || !rejects_local(env, outer)))) {
+  jobject saved_reference = (*env)->NewLocalRef(env, promoted);
+  if (!saved_reference) {
     return NULL;
   }
   return promoted;
@@ -276,13 +219,6 @@ JNIEXPORT jint JNICALL Java_probe_borrowed_NativeMethods_reenterWithArguments(
     if ((*env)->ExceptionCheck(env)) {
       return -3;
     }
-    if (vm_handles) return (*env)->IsSameObject(env, kept, previous) ? 1 : -5;
-    (void)(*env)->IsSameObject(env, erased, NULL);
-    if (!(*env)->ExceptionCheck(env)) {
-      return -4;
-    }
-    (*env)->ExceptionClear(env);
-    saved_reference = kept;
     return (*env)->IsSameObject(env, kept, previous) ? 1 : -5;
   }
 
@@ -307,16 +243,6 @@ JNIEXPORT jint JNICALL Java_probe_borrowed_NativeMethods_reenterWithArguments(
     return -8;
   }
 
-  if (depth == 1 && !vm_handles) {
-    (void)(*env)->IsSameObject(env, saved_reference, kept);
-    if (!(*env)->ExceptionCheck(env)) {
-      return -9;
-    }
-    (*env)->ExceptionClear(env);
-    if (!(*env)->IsSameObject(env, kept, previous)) {
-      return -10;
-    }
-  }
   return result + 1;
 }
 
@@ -334,7 +260,6 @@ JNIEXPORT jobject JNICALL Java_probe_borrowed_NativeMethods_returnEntryArgument(
     JNIEnv *env, jobject self, jobject kept, jobject absent) {
   (void)env;
   (void)self;
-  saved_reference = kept;
   return !absent && is_carrier_local(kept) ? kept : NULL;
 }
 
@@ -358,12 +283,11 @@ Java_probe_borrowed_NativeMethods_verifyWideLocalArguments(
   }
 
   for (unsigned i = 2; i < sizeof refs / sizeof *refs; i++) {
-    if (!is_carrier_local(refs[i]) || (!vm_handles && refs[i] == refs[i - 2]) ||
+    if (!is_carrier_local(refs[i]) ||
         !(*env)->IsSameObject(env, refs[i], refs[i % 2])) {
       return JNI_FALSE;
     }
   }
-  saved_reference = a35;
   return JNI_TRUE;
 }
 
@@ -468,12 +392,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
   if (!descriptor) {
     return JNI_ERR;
   }
-  jmethodID mode = (*env)->GetStaticMethodID(env, payload, "guestJniMode", "()I");
-  if (!mode) return JNI_ERR;
-  jint selected = (*env)->CallStaticIntMethod(env, payload, mode);
-  if ((*env)->ExceptionCheck(env)) return JNI_ERR;
-  vm_handles = selected == 17;
-  if (selected >= 16) {
+  {
     jmethodID matches = (*env)->GetStaticMethodID(env, payload, "matchesHostEnv", "(J)Z");
     if (!matches) return JNI_ERR;
     jboolean same = (*env)->CallStaticBooleanMethod(env, payload, matches,

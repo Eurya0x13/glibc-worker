@@ -13,7 +13,6 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class Payload {
   private static native long hostTp();
   public static native int hostTid();
-  public static native int guestJniMode();
   public static native int guestCapabilities();
   public static final int PEER_ROUTER = 1, PROCESS_INIT = 2;
   public static native int watchDispatch(Object receiver);

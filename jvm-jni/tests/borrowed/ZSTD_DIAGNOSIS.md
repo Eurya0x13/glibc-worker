@@ -32,7 +32,7 @@ out="$PWD/core/build/zstd-jni-audit/$GW_ABI"
 mkdir -p "$out"
 python3 jvm-jni/tests/borrowed/build_zstd_jni_audit.py \
   --source "$ZSTD_SOURCE" --cc aarch64-linux-gnu-gcc --out "$out/zstd-audit.so"
-python3 jvm-jni/tests/borrowed/build.py --abi "$GW_ABI" --artifact "$GW_JRE_ARTIFACT" \
+python3 jvm-jni/tests/borrowed/build.py --abi "$GW_ABI" --bamboo-profile "$BAMBOO_PROFILE" \
   --sdk "$GW_SDK" --jre "$JRE_HOME" --zstd "$ZSTD_JAR" \
   --debug-pointer-audit --zstd-debug-elf "$out/zstd-audit.so" --out "$out/jni-app"
 
@@ -44,7 +44,7 @@ python3 jvm-jni/tests/borrowed/verify_zstd_jni_audit.py --critical-mode raw \
 python3 jvm-jni/tests/borrowed/build_zstd_jni_audit.py \
   --source "$ZSTD_SOURCE" --cc aarch64-linux-gnu-gcc --guarded-copy \
   --out "$out/zstd-audit-copy.so"
-python3 jvm-jni/tests/borrowed/build.py --abi "$GW_ABI" --artifact "$GW_JRE_ARTIFACT" \
+python3 jvm-jni/tests/borrowed/build.py --abi "$GW_ABI" --bamboo-profile "$BAMBOO_PROFILE" \
   --sdk "$GW_SDK" --jre "$JRE_HOME" --zstd "$ZSTD_JAR" \
   --debug-pointer-audit --zstd-debug-elf "$out/zstd-audit-copy.so" --out "$out/jni-app-copy"
 GW_BORROWED_TEST_TIMEOUT=300 jvm-jni/tests/borrowed/run.sh \
@@ -91,13 +91,13 @@ or a full Launcher workload. The trace covers `ZstdInputStream` and
 
 Start from the normal prerequisites in [README.md](README.md): a matching
 borrowed SDK, unpacked BambooJDK and Android SDK/NDK. For example, with
-`GW_ABI`, `GW_JRE_ARTIFACT`, `ANDROID_SERIAL`, `GW_SDK`, `JRE_HOME`,
-`ZSTD_JAR`, `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` already set
-(`build.py --help` lists the supported artifact IDs):
+`GW_ABI`, `BAMBOO_PROFILE`, `ANDROID_SERIAL`, `GW_SDK`, `JRE_HOME`,
+`ZSTD_JAR`, `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` already set.
+Use the matching ARM64 BambooJDK carrier JSON as `BAMBOO_PROFILE`.
 
 ```sh
 out="$PWD/core/build/zstd-pointer-audit/$GW_ABI"
-python3 jvm-jni/tests/borrowed/build.py --abi "$GW_ABI" --artifact "$GW_JRE_ARTIFACT" \
+python3 jvm-jni/tests/borrowed/build.py --abi "$GW_ABI" --bamboo-profile "$BAMBOO_PROFILE" \
   --sdk "$GW_SDK" --jre "$JRE_HOME" --zstd "$ZSTD_JAR" \
   --debug-pointer-audit --out "$out/app"
 GW_BORROWED_TEST_TIMEOUT=240 jvm-jni/tests/borrowed/run.sh \
