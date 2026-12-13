@@ -20,7 +20,7 @@ Horizons release. The runner verifies both native hashes and reads the other
 three JARs from the [release artifact catalog](../../../jvm-jni/tests/config/native-jars.json).
 
 Set `JAVA_HOME` for the JNI headers and `ANDROID_NDK_HOME` for the Android
-compiler. The desktop control uses native Linux on x86_64 or `qemu-aarch64`
+compiler. The desktop control uses `qemu-aarch64`
 with the AArch64 GNU toolchain and sysroot. `--serial` adds the Android target.
 
 ```sh

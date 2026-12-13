@@ -9,9 +9,7 @@
 ART、HotSpot、GNU loader 和 Guest JNI 共用游戏 PID。
 
 借用载体保留 bionic 的硬件 TP，并拥有逻辑 GNU 线程描述符和 TLS。
-AArch64 保留 `TPIDR_EL0`，x86_64 保留 `%fs` 基址。
-x86_64 切换时通过 `ARCH_GET_FS` 读取当前基址，目标基址不同时通过
-`ARCH_SET_FS` 更新。
+AArch64 保留 `TPIDR_EL0`。
 借用前先准备 Guest 模组，在所属线程存活时回收载体。调用、回调和信号投递
 全部静止后才可释放可执行映像。保留原生 GNU owner 线程执行装载，以及
 依赖 GNU 固定偏移 TLS 或写入 x18 的已审阅代码。JNI 句柄遵循桥的所有权契约。
@@ -82,8 +80,8 @@ Guest 的 `signalfd` 根据调用者的线程和进程队列报告就绪，覆�
 [Host 等待契约](SIGNAL_WAITING.md)
 
 ART 启动后的故障用例验证 Guest 与 Host 分别按各自的故障 PC 恢复，HotSpot 仍可处理
-文件截断后的映射访问。两个架构均覆盖原生 `SIGSEGV`、`SIGBUS`、`SIGILL`、`SIGTRAP`，
-以及内核产生的 `SIGSYS`。x86_64 另验证硬件 `SIGFPE`。
+文件截断后的映射访问。ARM64 覆盖原生 `SIGSEGV`、`SIGBUS`、`SIGILL`、`SIGTRAP`，
+以及内核产生的 `SIGSYS`。
 
 ### ARM64 硬件 SIGFPE
 
@@ -101,14 +99,14 @@ ART 启动后的故障用例验证 Guest 与 Host 分别按各自的故障 PC �
 
 ## 覆盖范围
 
-[内嵌 JNI 套件](../../tests/embedded-jni/README.md)在 ARM64 和 x86_64 上以 BambooJDK
+[内嵌 JNI 套件](../../tests/embedded-jni/README.md)在 ARM64 上以 BambooJDK
 8、17、21、25 运行原版 Snappy。套件检查三条装载路径、GD TLS、
 两条 TLSDESC 路径、私有等待、信号和借用载体上的托管恢复。
 内嵌套件也测试 LZ4 Java 1.8.0。[借用载体 JNI SDK 回归](../../../jvm-jni/tests/borrowed/README.md)
 在 VM 调用线程上覆盖原版 Snappy 和 Zstd 的地址、缓冲区调用，并验证 JAR 自动解包和
 两轮 ClassLoader 生命周期。
 
-[原生库清单](../../tests/native-catalog/README.md)在两种 ABI 的原生 Host 进程中测试
+[原生库清单](../../tests/native-catalog/README.md)在 ARM64 的原生 Host 进程中测试
 LZ4、Snappy、Zstd、SQLite 和 RocksDB。该测试使用真实 GNU owner，在 C 边界运行原版 ELF。
 内嵌套件使用实际 JVM 提供的 `JNIEnv`。
 清单的 `--carrier-lifecycle` 用例在同一个借用 Host 线程上分四轮调用原版 LZ4 和 Zstd 的

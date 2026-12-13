@@ -45,7 +45,7 @@ jump uses bridge unwind and does not execute the abandoned wrapper's epilogue.
 
 NULL temporary masks and unbound GNU pthreads retain native paths, including
 cancellation. The patch retains glibc's cancellation wrappers and timeout code.
-Reviewed paths are LP64 time64 on x86_64/AArch64; time32 is not established.
+Reviewed paths are LP64 time64 on Linux x86_64 and AArch64. Time32 is not established.
 
 ## Host deferred channel
 

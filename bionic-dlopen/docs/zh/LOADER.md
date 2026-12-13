@@ -74,15 +74,15 @@ python3 tests/elf_route.py --output build/elf-route.json
 从仓库根目录运行。将 `CORE_CMAKE_DIR` 设为目标架构安装后存放 `GlibcWorkerCoreConfig.cmake` 的目录。指定 `GW_ROUTE_TEST_LOADER` 即启用此项测试，装载器所在目录须包含配套的 `libc.so.6` 和 `libm.so.6`。
 
 ```sh
-runtime=$(python3 core/scripts/build-domain-runtime.py --abi x86_64)
+runtime=$(python3 core/scripts/build-domain-runtime.py --abi arm64-v8a)
 out=bionic-dlopen/build/route-runtime
 cmake -S bionic-dlopen -B "$out" -DBUILD_TESTING=ON \
   -DGlibcWorkerCore_DIR="$CORE_CMAKE_DIR" \
-  -DGW_ROUTE_TEST_LOADER="$runtime/ld-linux-x86-64.so.2"
+  -DGW_ROUTE_TEST_LOADER="$runtime/ld-linux-aarch64.so.1"
 cmake --build "$out" --target route_runtime_host
 ctest --test-dir "$out" --no-tests=error -R '^explicit_guest_dependency_runtime$' --output-on-failure
 ```
 
-这项测试已在 x86_64 Linux 原生环境和 QEMU 用户态的 AArch64 GNU/Linux 通过。复现后者时，使用单独的 Linux AArch64 交叉构建目录及对应架构的 core 安装，改用 `--abi arm64-v8a`、`ld-linux-aarch64.so.1`，并设置 `CMAKE_CROSSCOMPILING_EMULATOR='qemu-aarch64;-L;/usr/aarch64-linux-gnu'`。GNU sysroot 路径需与交叉工具链一致。
+以上命令适用于原生 ARM64 Linux。用 QEMU 验证时，请使用 Linux AArch64 交叉构建及配套的 core 安装，并设置 `CMAKE_CROSSCOMPILING_EMULATOR='qemu-aarch64;-L;/usr/aarch64-linux-gnu'`。GNU sysroot 路径需与交叉工具链一致。
 
 无 GNU 标记的入口在 AUTO 下返回 `GW_PASS`，随后由平台装载器持续持有。测试对同一个文件运行四轮显式 `GW_OPEN_GUEST`，通过独立 GNU 装载器打开，按设备号和 inode 核对入口、辅助库和 `cos` 的提供者，调用函数后关闭三个 Guest 映像。每一轮都验证旧句柄失效而 Host 入口仍可调用。这一项覆盖单个 Linux 进程内通过测试 transport 使用公开 C 接口的行为。Android VM 和启动器接入另有测试。

@@ -52,12 +52,12 @@ JFR 提供真实 VM 采样负载；[OpenJDK 的 Java 采样路径使用 Suspende
 从仓库根目录运行。先按 [core 测试说明](../../../core/tests/same-thread/README.md) 构建带收养和信号所有权补丁的 runtime，并准备两种 libc 对应的 libffi、Zig 工具链及指定 Android JRE 17 制品。
 
 ```sh
-# 桌面 x86_64：Host 与 Guest 是两套 glibc，不能替代 bionic 验证。
+# 原生 ARM64 Linux：Host 与 Guest 是两套 glibc，不能替代 bionic 验证。
 python3 android-jni/tests/same-thread/build.py \
-  --abi x86_64 --ndk "$ANDROID_NDK" --jdk "$JDK17" \
-  --runtime "$DOMAIN_RUNTIME_X86_64"
+  --linux --abi arm64-v8a --ndk "$ANDROID_NDK" --jdk "$JDK17" \
+  --runtime "$DOMAIN_RUNTIME_ARM64"
 python3 android-jni/tests/same-thread/run.py \
-  --build android-jni/build/tests/same-thread/x86_64 --jdk "$JDK17"
+  --build android-jni/build/tests/same-thread/arm64-v8a --jdk "$JDK17"
 
 # 真机 ARM64：bionic Host + Android HotSpot + glibc Guest。
 python3 android-jni/tests/same-thread/build.py \

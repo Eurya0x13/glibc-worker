@@ -83,15 +83,15 @@ Pass `--libraries /path/to/test-dsos` to add real ELF artifacts, and set `GW_ABI
 Run from the repository root with `CORE_CMAKE_DIR` set to the target's installed directory containing `GlibcWorkerCoreConfig.cmake`. Supplying `GW_ROUTE_TEST_LOADER` enables this test. Its directory must contain the matching `libc.so.6` and `libm.so.6`.
 
 ```sh
-runtime=$(python3 core/scripts/build-domain-runtime.py --abi x86_64)
+runtime=$(python3 core/scripts/build-domain-runtime.py --abi arm64-v8a)
 out=bionic-dlopen/build/route-runtime
 cmake -S bionic-dlopen -B "$out" -DBUILD_TESTING=ON \
   -DGlibcWorkerCore_DIR="$CORE_CMAKE_DIR" \
-  -DGW_ROUTE_TEST_LOADER="$runtime/ld-linux-x86-64.so.2"
+  -DGW_ROUTE_TEST_LOADER="$runtime/ld-linux-aarch64.so.1"
 cmake --build "$out" --target route_runtime_host
 ctest --test-dir "$out" --no-tests=error -R '^explicit_guest_dependency_runtime$' --output-on-failure
 ```
 
-The same test passed on native x86_64 Linux and GNU/Linux AArch64 under QEMU user mode. For the latter, use a separate Linux AArch64 cross-build with its matching core install, `--abi arm64-v8a`, `ld-linux-aarch64.so.1`, and `CMAKE_CROSSCOMPILING_EMULATOR='qemu-aarch64;-L;/usr/aarch64-linux-gnu'` (adjust the GNU sysroot for your toolchain).
+These commands target native ARM64 Linux. For a QEMU run, cross-build for Linux AArch64 with the matching core install and set `CMAKE_CROSSCOMPILING_EMULATOR='qemu-aarch64;-L;/usr/aarch64-linux-gnu'` (adjust the GNU sysroot for your toolchain).
 
 The unmarked entry returns `GW_PASS` in AUTO and stays loaded through the platform loader. Four explicit `GW_OPEN_GUEST` cycles open the same file under the separate GNU loader, verify the entry, helper and `cos` provider by device and inode, call the function, and close all three Guest images. Each retired handle is rejected while the Host entry remains callable. This covers the public C path with a test transport in one Linux process. Android VM and launcher integration have separate tests.

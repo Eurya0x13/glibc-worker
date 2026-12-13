@@ -56,7 +56,7 @@ python3 jvm-jni/tests/same-thread/report-performance.py "$CAPTURE" \
 
 System.load 的 shell 测试可以在同线程后端运行上游 zstd-jni 1.5.7-6 JAR 和其中的
 GNU 原生库。先为目标架构构建 System.load 测试程序，再在仓库根目录执行以下命令。
-在 Linux 桌面上使用 x86_64 构建并省略 `--serial`。
+在原生 ARM64 Linux 上使用 `--linux` 构建并省略 `--serial`。
 
 ```sh
 python3 jvm-jni/tests/scripts/prepare-zstd.py --fetch-only

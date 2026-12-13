@@ -16,9 +16,6 @@ Host/Guest 私有传输协议版本为 29。部署时须一并替换 Host 和 Gu
 调用直接将帧交给另一侧栈，接收方先取走帧再派发，让重入回调可以使用独立帧。
 普通反向 JNI 由 Zig 使用当前载体的帧执行，并恢复上层回调状态，VM 调用仍经真实
 JNI 表。跨线程、应急、性能测量及原生恢复路径使用带序号的交接。
-Android x86_64 的普通信号路径使用
-Linux 信号帧的公共字段。原生展开需要完整布局相同，遇到 bionic 与 glibc 的上下文
-布局差异时返回 `EPROTO`。
 
 Host 在建立绑定时验证完整的原生方法描述符，为常见整数和引用签名选择 Guest 类型化
 调用。命令只填充接收者和声明的参数。其余签名及原生展开构建继续使用 Guest libffi
@@ -145,7 +142,7 @@ ABI 类型，因此模块卸载时仍可正常释放原生方法。
 ### 打包后的 glibc 库名
 
 打包时校验每个随包 Guest 库的架构与完整 `DT_SONAME`。`domain-runtime.json` 中的
-`glibc_aliases` 记录 ABI 库名及其打包文件。两个 ABI 的 `libdl.so.2` 均对应
+`glibc_aliases` 记录 ABI 库名及其打包文件。`libdl.so.2` 对应
 `libguest_dl.so`。解包使用时，将 `compat/glibc-libs` 加入 `library_path`。移动制品时保留
 目录中的相对符号链接。
 
@@ -176,7 +173,7 @@ GNU loader 通过搜索路径处理裸库名和 `DT_NEEDED`。按路径装载时
 例如 `<别名目录>/libdl.so.2`。内置别名采用完整 ABI 名称。应用按需提供其他依赖，GNU loader
 按宿主配置的目录及依赖的 RUNPATH 查找。
 
-Android x86_64 冒烟套件以已安装测试 APK 的应用 UID 启动 HotSpot。主用例通过
+Android ARM64 冒烟套件以已安装测试 APK 的应用 UID 启动 HotSpot。主用例通过
 `System.load` 装载 `DT_NEEDED` 中只有 `libdl.so.2` 的 DSO，检查冷装载会映射
 APK 内的 `libguest_dl.so`。对照 DSO 只依赖 bionic 的 `libdl.so`，Guest 装载增量为零。
 两个 DSO 都使用无版本约束的依赖。[冒烟测试入口](../../../jvm-jni/tests/smoke/run.sh)

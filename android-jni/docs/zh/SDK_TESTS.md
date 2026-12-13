@@ -257,8 +257,7 @@ python3 android-jni/tests/same-thread/cost.py --batches 101
 ```
 
 测 Android 时，将 `NDK_BIN` 设置为 NDK 的 LLVM 工具链 bin 目录，
-将 `ANDROID_SERIAL` 设置为目标设备序列号。x86_64 使用
-`x86_64-linux-android29-clang`。
+将 `ANDROID_SERIAL` 设置为目标设备序列号。
 
 ```sh
 python3 android-jni/tests/same-thread/cost.py \
@@ -299,8 +298,7 @@ Guest TLS 使用[借用载体 SDK 基准](../../../jvm-jni/tests/borrowed/README
 一次往返包含两次切换。记录 SDK 和编译器标识。独立原生测量与 JVM、编解码
 负载分别运行。预热后用 10,000、100,000 和 1,000,000 次操作重复采样，
 先在同一目标上做 A/A，再交替运行两种配置。原始采样同时保留结果校验、调用线程
-CPU 时间和批次均值。Android x86_64 模拟器用于验证正确性和系统调用。每种架构
-以自己的基线衡量延迟。
+CPU 时间和批次均值。在同一台 ARM64 设备上验证正确性、系统调用次数和相对基线的延迟。
 
 再测调用帧复用，以及跨过 12 个内联槽时的首次扩容。以相同的 VM 局部帧和引用语义，
 对照 Guest 类型化分发与通用 libffi 路径。用已安装 SDK 补测真实数组、直接缓冲区、

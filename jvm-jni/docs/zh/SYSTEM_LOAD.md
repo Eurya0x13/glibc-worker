@@ -31,7 +31,7 @@ Android 运行器用 debug APK 提供应用 UID 和原生库部署，直接执�
 ## 验证与 ART 共存
 
 构建 [借用载体 SDK](../../../android-jni/docs/zh/RUNTIME.md#在已有-art-的进程中借用载体)，
-在 arm64-v8a 和 x86_64 上运行 [已安装 SDK 测试](../../tests/borrowed/README.md)。
+在 arm64-v8a 上运行 [已安装 SDK 测试](../../tests/borrowed/README.md)。
 APK 通过 SDK 执行自动装载、JNI 调用分派、卸载和载体回收。它在 ART 应用中
 启动 BambooJDK HotSpot，验证两种 JVM 装载方法、`JNI_OnLoad`、`RegisterNatives`、
 原生导出、Java 回调和 ClassLoader 驱动的卸载重载。

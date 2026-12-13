@@ -50,9 +50,9 @@ python3 core/tests/same-thread/check-signals.py \
 从仓库根目录运行。先按 core 测试文档准备匹配的收养 runtime。
 
 ```sh
-# 桌面 Linux：Host 与 Guest 是两套 glibc。
+# 原生 ARM64 Linux：Host 与 Guest 是两套 glibc。
 python3 jvm-jni/tests/same-thread/run.py \
-  --jdk "$JDK17" --runtime "$DOMAIN_RUNTIME_X86_64"
+  --jdk "$JDK17" --runtime "$DOMAIN_RUNTIME_ARM64"
 
 # 真机 shell：bionic HotSpot + glibc Guest。
 python3 jvm-jni/tests/same-thread/run.py \

@@ -37,7 +37,7 @@
 先按 [core 构建说明](../../docs/zh/README.md) 准备匹配的 glibc runtime。脚本会检查实际文件与编译器，不下载或改写正常 runtime。以下从仓库根目录运行：
 
 ```sh
-# 本机 Linux x86_64，Host/Guest 为两套 glibc，不是 bionic 验证。
+# 本机 Linux ARM64，Host/Guest 为两套 glibc，不是 bionic 验证。
 python3 core/tests/same-thread/run.py
 
 # ARM64 Linux 用户态 QEMU；显式填写本机实际 sysroot。
@@ -82,7 +82,7 @@ python3 core/tests/same-thread/run.py \
   --serial "$ANDROID_SERIAL"
 ```
 
-本机 x86_64 可构建 `--abi x86_64` 的收养 runtime，再省略 `--ndk`、`--serial` 运行。ARM64 Linux QEMU 使用 `--qemu --sysroot` 检查 Linux 用户态路径。
+ARM64 Linux 可构建 `--abi arm64-v8a` 的收养 runtime，再省略 `--ndk`、`--serial` 运行。ARM64 Linux QEMU 使用 `--qemu --sysroot` 检查 Linux 用户态路径。
 
 ### 限定信号路由
 

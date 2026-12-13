@@ -79,29 +79,19 @@ with the required static JNI target. See the [bootstrap guide](../../core/docs/e
   cleanup.
 - Desktop HotSpot tests exercise the loader adapters on JRE 8, 11, 17, 21 and
   25, signal registration reclamation on JDK 17, and test result recovery.
-- After the x86_64 Android SDK build, Linux runs the JNI resource and failure
-  fixtures under ASan/UBSan, GNU signal and SONAME tests, and the real JNI and
-  `System.load` suites across both libc domains.
-- An Android API 36 x86_64 emulator runs the application smoke and coverage
-  suites with the pinned Pojav JRE 17. The runner validates the installed APK
-  hash and starts each test group through ADB using its prepared APK. It uploads the
-  reports and logcat.
-- The embedded JNI matrix runs BambooJDK 8, 17, 21 and 25 on Android API 36
-  x86_64. Each job verifies the JRE archive digest and builds the test app from
-  the relocated SDK produced in the same run. The suite checks Snappy loading
-  and unloading, Zstd and LZ4 JNI reload, Guest TLS, native and Java signal
-  delivery, Host waits and cross-domain restoration. The runner uploads
-  reports per JRE. Android ARM64 execution uses the same fixture on a device.
-  [Embedded JNI suite](../../core/tests/embedded-jni/README.md)
+- Linux runs JNI resource and failure handling tests under ASan/UBSan.
+- A native ARM64 Linux runner uses the GNU runtime and headers from the
+  Android build for signal, JNI and `System.load` tests across two libc domains.
+- Run Android smoke and coverage tests on an ARM64 device. The
+  [embedded JNI suite](../../core/tests/embedded-jni/README.md) exercises
+  Snappy, Zstd, LZ4, TLS and signal handling with BambooJDK 8, 17, 21 and 25.
 
-The Android build jobs cross-compile arm64-v8a and x86_64 and link relocated
-C/C++ SDK consumers. Each `glibc-worker-android-<ABI>` artifact contains a
-checked archive with the four installed CMake SDKs under `prefixes/` and the
-legacy runtime package under `compat/`. The archive has a separate SHA256 file
-and source commit record. The runtime carries its own build properties and
-checksums. Tagged releases publish both ABI archives from the successful
-`main` CI run for the tagged commit. Verify the `.sha256` file for your ABI
-before extracting the archive. [GitHub Releases](https://github.com/Eurya0x13/glibc-worker/releases)
+The Android build cross-compiles `arm64-v8a` and links C/C++ consumers against
+the relocated SDK. The `glibc-worker-android-arm64-v8a` artifact contains a
+checked archive, its SHA256 file and the source commit record.
+Tagged releases publish the archive from the successful `main` CI run for
+that commit. Verify the `.sha256` file before extracting the archive.
+[GitHub Releases](https://github.com/Eurya0x13/glibc-worker/releases)
 
 ## Cleaning generated caches
 

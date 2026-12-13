@@ -10,9 +10,7 @@ the platform's activity launch and result handling. ART, HotSpot, the GNU
 loader and Guest JNI share the game PID.
 
 A borrowed carrier keeps bionic's hardware TP and owns a logical GNU thread
-descriptor and TLS. AArch64 keeps `TPIDR_EL0` and x86_64 keeps the `%fs` base.
-The x86_64 switch reads the live `%fs` base with `ARCH_GET_FS` and uses
-`ARCH_SET_FS` when the destination needs a different base.
+descriptor and TLS. AArch64 keeps `TPIDR_EL0`.
 Prepare the Guest module before lending a carrier.
 Retire the carrier while its owning thread is alive and pin executable
 mappings until every caller, callback and signal dispatch has retired.
@@ -104,8 +102,8 @@ shared options intact. [Host waiting contract](SIGNAL_WAITING.md)
 
 The post-ART fault test checks that Guest and Host recover at their own fault
 PCs and that HotSpot still handles a truncated mapped file. Native controls on
-both architectures cover `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGTRAP` and a
-kernel-generated `SIGSYS`. The x86_64 test also verifies a hardware `SIGFPE`.
+ARM64 cover `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGTRAP` and a
+kernel-generated `SIGSYS`.
 
 ### ARM64 hardware SIGFPE
 
@@ -128,7 +126,7 @@ trap capability.
 ## Coverage
 
 The [embedded JNI suite](../../tests/embedded-jni/README.md) exercises the
-original Snappy image with BambooJDK 8, 17, 21 and 25 on ARM64 and x86_64.
+original Snappy image with BambooJDK 8, 17, 21 and 25 on ARM64.
 It covers the three loading routes, general-dynamic TLS, both TLSDESC paths,
 private waits, signals and managed recovery on the borrowed carrier.
 The embedded suite also tests LZ4 Java 1.8.0. The [borrowed JNI SDK test](../../../jvm-jni/tests/borrowed/README.md)
@@ -136,7 +134,7 @@ tests the original Snappy and Zstd address and buffer calls on the calling VM
 thread, with automatic JAR extraction and two class-loader lifecycles.
 
 The [native library catalog](../../tests/native-catalog/README.md) tests LZ4,
-Snappy, Zstd, SQLite and RocksDB inside a native Host process on both ABIs.
+Snappy, Zstd, SQLite and RocksDB inside a native Host process on ARM64.
 That catalog uses a real GNU owner to exercise the release ELF files at the C
 boundary. The embedded suite exercises a live JVM `JNIEnv`.
 The catalog's `--carrier-lifecycle` case also executes LZ4 and Zstd release

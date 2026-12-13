@@ -69,22 +69,17 @@ android-jni 的 Host 资源存储固定使用 Zig 0.16.0，构建机器必须提
   Linux x86_64 还会检查文档和缓存清理脚本。
 - 桌面 HotSpot 回归覆盖 JRE 8、11、17、21、25 的装载适配器、JDK 17 的信号注册回收，
   以及测试报告恢复。
-- x86_64 Android SDK 构建完成后，Linux 运行 ASan/UBSan 下的 JNI 资源与失败夹具、GNU
-  信号及 SONAME 测试，以及跨两套 libc 的真实 JNI 和 `System.load` 套件。
-- Android API 36 x86_64 模拟器使用固定的 Pojav JRE 17 执行应用冒烟和覆盖测试。
-  测试脚本校验已安装 APK 的散列，通过 ADB 启动各组已构建的 APK，并上传报告和
-  logcat。
-- 内嵌 JNI 矩阵在 Android API 36 x86_64 上运行 BambooJDK 8、17、21 和 25。
-  各任务验证归档的 SHA256，并用同一轮构建产出的可迁移 SDK 打包测试应用。套件覆盖
-  Snappy 装载与卸载、Zstd 和 LZ4 的 JNI 重载、Guest TLS、原生和 Java 执行期间的信号投递、Host 等待及跨域恢复。
-  报告按 JRE 上传。Android ARM64 可在真机运行同一套用例。[内嵌 JNI 套件](../../core/tests/embedded-jni/README.md)
+- Linux 在 ASan/UBSan 下运行 JNI 资源与失败处理测试。
+- ARM64 Linux 原生运行器使用 Android 构建产出的 GNU 运行时和头文件，
+  验证两套 libc 之间的信号、JNI 和 `System.load`。
+- 在 ARM64 真机上运行 Android 冒烟和覆盖测试。
+  [内嵌 JNI 套件](../../core/tests/embedded-jni/README.md) 使用 BambooJDK 8、17、21、25
+  验证 Snappy、Zstd、LZ4、TLS 和信号处理。
 
-Android 构建任务交叉编译 arm64-v8a 和 x86_64，并验证 C/C++ 调用方能链接到迁移后的
-SDK。每个 `glibc-worker-android-<ABI>` 制品包含一份经过验证的归档，其中 `prefixes/`
-包含四个已安装的 CMake SDK，`compat/` 包含现有宿主所需的兼容运行时。制品附带归档的
-SHA256 校验文件和源码提交记录，运行时带有自己的构建属性和校验文件。正式版本发布
-对应提交在 `main` 上通过 CI 的两种 ABI 归档。解包前，请用所选 ABI 的 `.sha256`
-文件校验归档。[GitHub Releases](https://github.com/Eurya0x13/glibc-worker/releases)
+Android 构建任务交叉编译 `arm64-v8a`，并验证 C/C++ 调用方能链接到迁移后的 SDK。
+`glibc-worker-android-arm64-v8a` 制品包含已验证的归档、SHA256 校验文件和源码提交记录。
+正式版本发布对应提交在 `main` 上通过 CI 的归档。解包前请用 `.sha256` 文件校验归档。
+[GitHub Releases](https://github.com/Eurya0x13/glibc-worker/releases)
 
 ## 清理生成缓存
 

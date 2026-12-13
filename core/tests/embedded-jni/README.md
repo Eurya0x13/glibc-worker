@@ -27,7 +27,7 @@ bash "$fixture/recovery-desktop.sh" "$JAVA_HOME" "$GW_DOMAIN_RUNTIME" "$desktop"
 
 ## Android
 
-Build the SDK modules for `GW_ABI=arm64-v8a` or `GW_ABI=x86_64`. Set `JAVA_HOME`,
+Build the SDK modules for `GW_ABI=arm64-v8a`. Set `JAVA_HOME`,
 `ANDROID_HOME` and `ANDROID_NDK_HOME`. Set `GW_CORE_SDK` to the installed core
 SDK for the selected ABI. For a relocated SDK archive, pass its `prefixes/`
 directory with `--sdk-prefixes` in place of `--core-sdk`. Supply the original
@@ -38,17 +38,17 @@ JARs with `--snappy` and `--lz4`, or place them under
 Set `JRE_HOME` to the unpacked runtime matching `--artifact`. Each profile
 pins `libjava.so`, `libjvm.so` and the boot classes (`rt.jar` or `modules`).
 
-| BambooJDK | ARM64 `--artifact` | x86_64 `--artifact` | HotSpot unload lock |
-| --- | --- | --- | --- |
-| 8 | `bamboojdk-8-c99cfa9-arm64-v8a` | `bamboojdk-8-3db4472-x86_64` | `ClassLoader.loadedLibraryNames` vector monitor |
-| 17 | `bamboojdk-17-ef766d3-arm64-v8a` | `bamboojdk-17-022ffe5-x86_64` | `NativeLibraries.loadedLibraryNames` set monitor |
-| 21 | `bamboojdk-21-9f51230-arm64-v8a` | `bamboojdk-21-43185a7-x86_64` | Library name |
-| 25 | `bamboojdk-25-294a81f-arm64-v8a` | `bamboojdk-25-2e80c80-x86_64` | Library name |
+| BambooJDK | ARM64 `--artifact` | HotSpot unload lock |
+| --- | --- | --- |
+| 8 | `bamboojdk-8-c99cfa9-arm64-v8a` | `ClassLoader.loadedLibraryNames` vector monitor |
+| 17 | `bamboojdk-17-ef766d3-arm64-v8a` | `NativeLibraries.loadedLibraryNames` set monitor |
+| 21 | `bamboojdk-21-9f51230-arm64-v8a` | Library name |
+| 25 | `bamboojdk-25-294a81f-arm64-v8a` | Library name |
 
 Java 8 uses the finalizer's vector monitor. For Java 21 and 25 the fixture
 serializes adapter restoration with the Cleaner using the library name passed
-by HotSpot. GitHub Actions verifies the x86_64 archive SHA256 for each version
-before extracting it. [BambooJDK v0.1.0 archives](https://github.com/Eurya0x13/BambooJDK/releases/tag/v0.1.0)
+by HotSpot. Verify the ARM64 archive SHA256 before extracting it.
+[BambooJDK v0.1.0 archives](https://github.com/Eurya0x13/BambooJDK/releases/tag/v0.1.0)
 
 ```sh
 fixture=core/tests/embedded-jni

@@ -44,8 +44,6 @@ AngelAura 测试应用将库复制到原始 JRE 目录并标为只读，按 Poja
 
 所核对的 [OpenJDK8 维护快照](https://github.com/openjdk/jdk8u/blob/b661ee6ff840d6922aa7424a4d8f24760b21cf26/hotspot/src/share/vm/prims/jniCheck.cpp) 在 check_wrapped_array_release 中无条件释放 GuardedMemory 副本，包括 JNI_COMMIT；这与 [JNI_COMMIT 保留复制缓冲区的契约](https://docs.oracle.com/en/java/javase/24/docs/specs/jni/functions.html#releaseprimitivetypearrayelements-routines) 不符。项目没有跳过提交/最终释放断言，没有屏蔽崩溃，也没有以关闭 CheckJNI 后的通过替换严格组结果。此制品的正常模式验证为 go，严格数组检查模式为 no-go；需要严格模式的调用方应修复或更换 VM 后重验。
 
-x86_64 制品使用独立的归档和散列，特别是 JRE8 的补丁版本与 ARM64 不同。清单包含它们以便模拟器复现，不能由 ARM64 通过推断其覆盖结果，也不能把 x86_64 的旧结果当作新制品的验证。
-
 ## OpenJDK GA 接口族
 
 逐一核对 JDK8–27 的 20 个 GA 基线，并另外固定一个 JDK28 early-access 开发快照。主要装载/查找/卸载边界可归纳为以下五组；同组不表示整个实现或运行行为逐字相同。

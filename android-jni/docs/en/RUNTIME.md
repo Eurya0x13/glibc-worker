@@ -23,10 +23,7 @@ to the other stack. A receiver takes the frame before dispatch so a reentrant
 callback can use its own frame. Zig runs ordinary reverse JNI on the current
 carrier's frame and restores the parent callback state. VM calls continue
 through the real JNI table. Cross-thread, emergency, profiling, and native
-recovery paths use the sequenced exchange. On Android x86_64 the normal signal
-path shares the Linux signal
-frame prefix. Native unwind requires matching complete contexts and rejects
-the bionic/glibc layout difference with `EPROTO`.
+recovery paths use the sequenced exchange.
 
 The Host validates each native method descriptor at binding time and selects
 a typed Guest call for common integer and reference signatures. The command
@@ -204,7 +201,7 @@ so unloading a module releases its native methods as usual.
 The package validates the architecture and exact `DT_SONAME` of each bundled
 Guest library. The `glibc_aliases` object in `domain-runtime.json` records the
 ABI names and their packaged files. For example, `libdl.so.2` maps to
-`libguest_dl.so` on both ABIs. Use `compat/glibc-libs` in `library_path` for an
+`libguest_dl.so`. Use `compat/glibc-libs` in `library_path` for an
 unpacked compatibility package. Keep its relative symlinks when relocating
 the package.
 
@@ -245,7 +242,7 @@ path. For a path-based open, use an existing alias entry, such as
 names. App-supplied dependencies use the normal GNU search rules in the
 directories and RUNPATHs supplied by the embedder or the dependency.
 
-The Android x86_64 smoke suite starts HotSpot under the installed test APK's
+The Android ARM64 smoke suite starts HotSpot under the installed test APK's
 application UID. It uses `System.load` on a DSO with only `libdl.so.2` in
 `DT_NEEDED` and checks that the cold load maps the packaged `libguest_dl.so`.
 The control DSO depends only on bionic `libdl.so` and records zero Guest

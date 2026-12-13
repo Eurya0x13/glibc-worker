@@ -367,8 +367,7 @@ python3 android-jni/tests/same-thread/cost.py --batches 101
 ```
 
 For Android, set `NDK_BIN` to the NDK's LLVM toolchain bin directory and
-`ANDROID_SERIAL` to the target serial. Use
-`x86_64-linux-android29-clang` for x86_64.
+`ANDROID_SERIAL` to the target serial.
 
 ```sh
 python3 android-jni/tests/same-thread/cost.py \
@@ -414,8 +413,7 @@ identity and keep native execution separate from the JVM and codec workload.
 Use repeated warm batches of 10,000, 100,000 and 1,000,000 operations.
 Record an A/A control before alternating two configurations on the same
 target. Keep checked results, CPU time and batch means with the raw samples.
-Use the Android x86_64 emulator for correctness and syscall coverage.
-Measure latency on each architecture's own baseline.
+Check correctness, syscall counts and latency against the same ARM64 device baseline.
 
 Next measure frame reuse and first growth beyond the 12 inline slots. Exercise
 JNI signatures through both typed Guest dispatch and the generic libffi

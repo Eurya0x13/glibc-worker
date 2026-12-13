@@ -74,7 +74,7 @@ python3 jvm-jni/tests/same-thread/report-performance.py "$CAPTURE" \
 The System.load shell fixture can measure the published zstd-jni 1.5.7-6 JAR
 with its original GNU library on the same-thread backend. Build the System.load
 fixture for the target, then run the following from the repository root. For
-desktop Linux, use the x86_64 build and omit `--serial`.
+native ARM64 Linux, build with `--linux` and omit `--serial`.
 
 ```sh
 python3 jvm-jni/tests/scripts/prepare-zstd.py --fetch-only

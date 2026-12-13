@@ -14,10 +14,6 @@
 
 android-jni 的 `GW_NATIVE_UNWIND_INTEGRATION` 默认关闭。Host 库与 Guest 服务必须共同选择，私有传输能力握手拒绝不匹配制品；消费者显式链接 core 拦截目标。用例见 [已安装 SDK 测试](../../../android-jni/docs/zh/SDK_TESTS.md)。
 
-x86_64 Android 的握手接受已核对的 Bionic 与 GNU `ucontext_t` 组合。
-桥接共享 Linux 内核信号帧的前缀。各 libc 保存的上下文及其私有尾部由
-原 libc 恢复。
-
 用例覆盖 Guest native 执行期间恢复 Host 目标，包括保留外层 Java 回调、保存/不保存掩码、处理器内部跳转、备用栈、再次调用和关闭。它不跨过 Java 帧。独立 core 测试覆盖 glibc 强化入口 `__longjmp_chk`；最终恢复保留 libc 检查，不替换为无检查跳转。
 
 启用带标签投递后，已安装服务可以先退出嵌套的 Guest 处理器，再穿过 `GetVersion`
@@ -200,7 +196,7 @@ android-jni 负责桥/JNI 资源协调；jvm-jni 负责受支持调用和生命�
 | 活跃 JNI 引用与模块借用 | VM 检查通过；桥资源平衡；应用资源保持原生语义。 |
 | 重复恢复、再次调用、关闭 | 无累积活跃标记、孤立请求、失效令牌、泄漏或关闭挂起。 |
 | 无效/失效目标 | 行为确定且不破坏其他 continuation；不能替代有效跳转成功。 |
-| x86_64 与 Android ARM64 | 使用实际匹配 libc；桌面通过不证明 Android 兼容。 |
+| Linux 与 Android ARM64 | 使用实际匹配 libc；桌面通过不证明 Android 兼容。 |
 
 信号注册回收的静止证明必须考虑 continuation 生命周期。处理器计数为零不能排除之后恢复到保存信号帧。
 

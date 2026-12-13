@@ -43,8 +43,6 @@ Pinned ARM64 JRE8 CheckJNI returns isCopy=true for GetBooleanArrayElements, then
 
 The inspected [OpenJDK8 snapshot](https://github.com/openjdk/jdk8u/blob/b661ee6ff840d6922aa7424a4d8f24760b21cf26/hotspot/src/share/vm/prims/jniCheck.cpp) unconditionally frees GuardedMemory in check_wrapped_array_release, including JNI_COMMIT, contrary to [retaining copies on commit](https://docs.oracle.com/en/java/javase/24/docs/specs/jni/functions.html#releaseprimitivetypearrayelements-routines). Tests do not skip commit/final-release checks, hide crashes or substitute non-CheckJNI success for strict results. Ordinary mode is go; strict array checking is no-go until the VM is repaired/replaced and retested.
 
-x86_64 archives/hashes are independent, notably a different JRE8 patch level. Manifest entries permit emulator reproduction but ARM64 results or old x86_64 artifacts do not validate them.
-
 ## OpenJDK GA families
 
 The audit inspects 20 GA baselines from JDK8–27 plus one pinned JDK28 early-access snapshot. Five broad loading/find/unload shapes emerge; membership does not mean identical implementation/behavior.

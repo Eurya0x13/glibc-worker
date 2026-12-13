@@ -30,10 +30,6 @@ capability handshake rejects mismatches. Consumers explicitly link the core
 interposition target. The validation fixture is described in
 [the installed SDK test](../../../android-jni/docs/en/SDK_TESTS.md).
 
-On x86_64 Android the handshake permits the reviewed Bionic and GNU
-`ucontext_t` pair. The bridge shares the Linux kernel frame prefix. Saved libc
-contexts stay with the libc that captured them, including private tail state.
-
 The fixture exercises Host-target recovery while Guest native code is executing,
 including a surviving outer Java callback, saved/unsaved masks, handler-local
 jumps, alternate stacks, subsequent calls and teardown. It does not jump across
@@ -334,7 +330,7 @@ tested configurations and how to reproduce them.
 | Live JNI references and module borrows | VM checks pass; balanced bridge-owned resources; application-owned resources retain native semantics. |
 | Repeated recovery, subsequent call, close and shutdown | No accumulated active flags, orphan requests, stale tokens, leaks or teardown hangs. |
 | Invalid/stale targets | Deterministic adapter behavior without corrupting another live continuation; these cases cannot substitute for valid-jump success. |
-| x86_64 and Android ARM64 | Exercise actual matched libcs; desktop results alone do not establish Android compatibility. |
+| Linux and Android ARM64 | Exercise actual matched libcs; desktop results alone do not establish Android compatibility. |
 
 Signal registration reclamation must use this continuation-lifetime accounting
 when proving quiescence. A zero handler-entry count cannot rule out later
