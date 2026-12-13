@@ -55,10 +55,6 @@ fi
 python3 scripts/apply-patches.py --verify-only --source "$src" "${patches[@]}"
 
 if [[ ! -f $obj/Makefile ]]; then
-  arch_options=()
-  if [[ $GW_ABI == x86_64 ]]; then
-    arch_options+=(--enable-cet)
-  fi
   (
     cd "$obj"
     CC="$GW_GUEST_CC" CXX="${GW_GUEST_CC%gcc}g++" \
@@ -67,7 +63,7 @@ if [[ ! -f $obj/Makefile ]]; then
       --host="$GW_GNU_TRIPLET" \
       --prefix=/data/data/com.termux/files/usr/glibc \
       --libdir=/data/data/com.termux/files/usr/glibc/lib \
-      --enable-bind-now --disable-multi-arch "${arch_options[@]}" \
+      --enable-bind-now --disable-multi-arch \
       --disable-nscd --disable-profile --disable-werror --disable-default-pie \
       --enable-stack-protector=strong
   )

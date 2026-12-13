@@ -142,7 +142,7 @@ struct jni_domain_session {
 };
 
 static inline struct gw_jni_wire_layout gw_jni_transport_layout(void) {
-#if defined(__x86_64__)
+#if defined(__x86_64__) && !defined(__ANDROID__)
   _Static_assert(offsetof(ucontext_t, uc_stack) == 16 &&
                      offsetof(ucontext_t, uc_mcontext) == 40 &&
                      offsetof(mcontext_t, gregs) == 0 &&

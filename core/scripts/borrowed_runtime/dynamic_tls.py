@@ -25,7 +25,7 @@ def apply_owner(replace, fragments):
     )
 
 
-def apply(src, replace, fragments, *, arm64):
+def apply(src, replace, fragments):
     """Apply after the two-slot static TLSDESC variant has been installed."""
     mod = "elf/dl-tls.c"
     path = src / mod
@@ -108,8 +108,7 @@ tls_get_addr_tail (tls_index *ti, dtv_t *dtv, struct link_map *the_map)
 
 """,
     )
-    if arm64:
-        install_arm64_assembly(replace, fragments)
+    install_arm64_assembly(replace, fragments)
     replace(
         "elf/Versions",
         "__gw_trial_blocks;",

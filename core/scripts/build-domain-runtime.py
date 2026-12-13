@@ -23,7 +23,7 @@ fragments = core / "src/runtime"
 dependency_patch = core / "patches/domain/0001-verify-dependency-reuse.patch"
 loader_auxv = core / "src/bootstrap/loader_auxv.h"
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--abi", choices=["x86_64", "arm64-v8a"], required=True)
+parser.add_argument("--abi", choices=["arm64-v8a"], required=True)
 parser.add_argument("--jobs", type=int, default=4)
 args = parser.parse_args()
 base = core / "build/glibc-runtime" / args.abi
@@ -359,8 +359,6 @@ if not (obj / "Makefile").exists():
         "--disable-default-pie",
         "--enable-stack-protector=strong",
     ]
-    if args.abi == "x86_64":
-        command.append("--enable-cet")
     with (runtime / "configure.log").open("w") as log:
         subprocess.run(
             command,

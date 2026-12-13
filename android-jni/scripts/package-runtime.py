@@ -126,7 +126,9 @@ def package(
         flags.is_file()
         and "-DGW_RPC_PROFILE=1" in flags.read_text().splitlines()
     )
-    machine = {"x86_64": 62, "arm64-v8a": 183}[abi]
+    if abi != "arm64-v8a":
+        raise ValueError("Android requires arm64-v8a")
+    machine = 183  # EM_AARCH64
     images = {
         "libguest_loader.so": (runtime / loader, loader),
         "libguest_libc.so": (runtime / "libc.so.6", "libc.so.6"),
@@ -273,7 +275,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runtime", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("abi", choices=("x86_64", "arm64-v8a"))
+    parser.add_argument("abi", choices=("arm64-v8a",))
     parser.add_argument("loader")
     parser.add_argument("--unwind", type=Path)
     parser.add_argument("--libstdcxx", type=Path)

@@ -13,7 +13,6 @@ mkdir -p "$(dirname "$GW_GUEST_OUT")"
 flags=(-O3 -g -fPIC -Wall -Wextra -Werror -DGW_DOMAIN_JNI)
 case "${GW_ABI:?Set the target ABI}" in
   arm64-v8a) zig_target=aarch64-linux-gnu ;;
-  x86_64) zig_target=x86_64-linux-gnu ;;
   *)
     echo "Unsupported Guest Zig target: $GW_ABI" >&2
     exit 2

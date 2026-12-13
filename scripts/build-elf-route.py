@@ -8,7 +8,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "bionic-dlopen"
-MACHINES = {"arm64-v8a": "aarch64", "x86_64": "x86_64"}
+MACHINES = {"arm64-v8a": "aarch64"}
 
 
 def main():

@@ -3,7 +3,7 @@
 import argparse, json, os, struct, subprocess
 from pathlib import Path
 
-ABI = os.environ.get("GW_ABI", "x86_64")
+ABI = os.environ.get("GW_ABI", "arm64-v8a")
 
 p = argparse.ArgumentParser()
 p.add_argument(
@@ -117,7 +117,7 @@ subprocess.run(
 neutral = bytearray((work / "neutral.so").read_bytes())
 # Metadata-only fixture: the host compiler's machine differs when checking
 # ARM inputs. Match the selected machine; this image is never executed.
-struct.pack_into("<H", neutral, 18, 183 if ABI == "arm64-v8a" else 62)
+struct.pack_into("<H", neutral, 18, 183)
 (work / "neutral-metadata.so").write_bytes(neutral)
 cases.append((work / "neutral-metadata.so", 0, 0))
 
@@ -137,7 +137,7 @@ def metadata(needed=b"libother.so", version=None):
         0,
         ident,
         3,
-        183 if ABI == "arm64-v8a" else 62,
+        183,
         1,
         0,
         64,
@@ -192,7 +192,7 @@ for n in [0, 1, 4, 16, 32, 63, 64, 128, 511]:
 for name, offset, fmt, value in [
     ("elf32", 4, "B", 1),
     ("big-endian", 5, "B", 2),
-    ("wrong-machine", 18, "H", 62 if ABI == "arm64-v8a" else 183),
+    ("wrong-machine", 18, "H", 62),
     ("excess-phdr", 56, "H", 129),
     ("offset-wrap", 32, "Q", 2**64 - 1),
 ]:
@@ -215,11 +215,8 @@ case("gnu-version-without-direct-libc", b, 1, 0)
 case("no-libc-or-gnu-marker", bytes(b).replace(b"GLIBC_", b"OTHER_"), 0, 0)
 
 
-arm_loader = "ld-linux-aarch64.so.1"
-x86_loader = "ld-linux-x86-64.so.2"
-loader, other_loader = (
-    (arm_loader, x86_loader) if ABI == "arm64-v8a" else (x86_loader, arm_loader)
-)
+loader = "ld-linux-aarch64.so.1"
+other_loader = "ld-linux-x86-64.so.2"  # negative fixture
 for soname in (
     "libc.so.6",
     "libdl.so.2",

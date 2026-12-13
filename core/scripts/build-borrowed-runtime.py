@@ -13,7 +13,6 @@ from borrowed_runtime import (
     lifetime,
     locale,
     mutex,
-    x86_64,
 )
 from borrowed_runtime.retirement import patch_retirement
 from borrowed_runtime.signal_mask import patch_signal_masks
@@ -73,13 +72,10 @@ parser.add_argument(
 )
 args = parser.parse_args()
 target = TARGETS[args.abi]
-arm64 = args.abi == "arm64-v8a"
-if args.sdk_runtime and (not arm64 or not args.carrier_compat):
+if args.sdk_runtime and not args.carrier_compat:
     parser.error("--sdk-runtime requires ARM64 and --carrier-compat")
 if args.compiler_runtime and not args.sdk_runtime:
     parser.error("--compiler-runtime requires --sdk-runtime")
-if not arm64 and not args.carrier_compat:
-    parser.error("x86_64 requires --carrier-compat")
 if args.carrier_compat:
     args.carrier_keys = True
 if args.carrier_keys:
@@ -166,22 +162,19 @@ replace(
   return __glibc_likely (cpu_id >= 0) ? cpu_id : vsyscall_sched_getcpu ();""",
     "  return vsyscall_sched_getcpu ();",
 )
-if arm64:
-    desc = (FRAGMENTS / "tlsdesc-static.inc").read_text()
-    replace(
-        "sysdeps/aarch64/dl-tlsdesc.S",
-        "_dl_tlsdesc_return:\n\tbti\tc\n\tldr\tx0, [x0, 8]\n",
-        "_dl_tlsdesc_return:\n\tbti\tc\n\tldr\tx0, [x0, 8]\n" + desc,
-    )
-else:
-    x86_64.install(src, replace, FRAGMENTS)
+desc = (FRAGMENTS / "tlsdesc-static.inc").read_text()
+replace(
+    "sysdeps/aarch64/dl-tlsdesc.S",
+    "_dl_tlsdesc_return:\n\tbti\tc\n\tldr\tx0, [x0, 8]\n",
+    "_dl_tlsdesc_return:\n\tbti\tc\n\tldr\tx0, [x0, 8]\n" + desc,
+)
 if args.carriers_only:
     # Preserve the allocation/locking transition, but do not install a
     # process-wide credential handler for a workload without GNU pthreads.
     replace("nptl/gw-adopt.inc", "    late_init();", "    /* No GNU peers. */")
     if args.carrier_compat:
         patch_threads(src, replace)
-        patch_signal_masks(replace, arm64=arm64)
+        patch_signal_masks(replace)
     else:
         replace(
             "nptl/pthread_create.c",
@@ -206,7 +199,7 @@ if args.carriers_only:
         )
 
 if args.advanced_carriers:
-    dynamic_tls.apply(src, replace, FRAGMENTS, arm64=arm64)
+    dynamic_tls.apply(src, replace, FRAGMENTS)
     lifetime.apply(src, replace, FRAGMENTS, dynamic_keys=args.carrier_keys)
 
 if args.carrier_libc:
@@ -253,8 +246,8 @@ if args.sdk_runtime:
 env = dict(
     os.environ,
     CC=guest_cc,
-    CXX="aarch64-linux-gnu-g++" if arm64 else "g++",
-    CFLAGS="-O2 -g -ffixed-x18" if arm64 else "-O2 -g",
+    CXX="aarch64-linux-gnu-g++",
+    CFLAGS="-O2 -g -ffixed-x18",
 )
 with (output / "build.log").open("w") as log:
     for cmd in (

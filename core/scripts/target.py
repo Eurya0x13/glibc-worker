@@ -1,6 +1,6 @@
 """One target profile for build, packaging and verification scripts.
 
-GW_ABI selects Android ABI, defaulting to the original x86_64 experiment.
+GW_ABI selects the Android target. Only ARM64 is supported.
 Shell consumers source the safely quoted output of ``target.py --shell``.
 """
 
@@ -11,7 +11,7 @@ import shlex
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-ABI = os.environ.get("GW_ABI", "x86_64")
+ABI = os.environ.get("GW_ABI", "arm64-v8a")
 PROFILES = json.loads((ROOT / "config/targets.json").read_text())
 if ABI not in PROFILES:
     raise SystemExit("Unsupported GW_ABI: " + ABI)

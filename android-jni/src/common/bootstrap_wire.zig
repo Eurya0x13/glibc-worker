@@ -3,12 +3,6 @@ const std = @import("std");
 
 const magic = 0x47574a4e49424f54;
 const version = 31;
-const x86_64 = 2;
-const native_unwind = 4;
-const x86_bionic_ucontext_size = 816;
-const x86_gnu_ucontext_size = 968;
-const x86_mcontext_offset = 40;
-const x86_kernel_mask_offset = 296;
 const again = 11;
 const protocol_error = 71;
 const image_error = 80;
@@ -66,47 +60,22 @@ fn protocolMatches(record: *const Record) bool {
         record.size == @sizeOf(Record);
 }
 
-fn compatible(host: Layout, guest: Layout) bool {
-    var host_layout = host;
-    if (guest.architecture == x86_64 and guest.features & native_unwind == 0) {
-        // Both libcs expose the kernel's 64-bit mask. They can differ in the
-        // private floating-point storage following that frame prefix.
-        if (host.ucontext < guest.sigmask + @sizeOf(u64)) return false;
-        host_layout.ucontext = guest.ucontext;
-    }
-
-    if (guest.architecture == x86_64 and guest.features & native_unwind != 0 and
-        host.ucontext == x86_bionic_ucontext_size and guest.ucontext == x86_gnu_ucontext_size and
-        host.mcontext == x86_mcontext_offset and guest.mcontext == x86_mcontext_offset and
-        host.sigmask == x86_kernel_mask_offset and guest.sigmask == x86_kernel_mask_offset)
-    {
-        // Only kernel-frame fields cross the bridge for this libc pair. A
-        // saved getcontext/setcontext record stays with the capturing libc.
-        host_layout.ucontext = guest.ucontext;
-    }
-
-    return std.meta.eql(host_layout, guest);
-}
-
-test "native unwind accepts only the reviewed x86 libc frame pair" {
-    var guest = std.mem.zeroes(Layout);
-    guest.architecture = x86_64;
-    guest.features = native_unwind;
-    guest.ucontext = x86_gnu_ucontext_size;
-    guest.mcontext = x86_mcontext_offset;
-    guest.sigmask = x86_kernel_mask_offset;
-    var host = guest;
-    host.ucontext = x86_bionic_ucontext_size;
-    try std.testing.expect(compatible(host, guest));
-
-    host.ucontext += 8;
-    try std.testing.expect(!compatible(host, guest));
-    host.ucontext = x86_bionic_ucontext_size;
-    host.sigmask += 8;
-    try std.testing.expect(!compatible(host, guest));
-    host.sigmask = x86_kernel_mask_offset;
-    host.session += 8;
-    try std.testing.expect(!compatible(host, guest));
+test "transport layouts require identical signal frame and session sizes" {
+    var host = std.mem.zeroes(Record);
+    host.magic = magic;
+    host.version = version;
+    host.size = @sizeOf(Record);
+    host.session_address = 8;
+    const guest = host.layout;
+    try std.testing.expectEqual(0, validate(&host, &guest, &host.identity, 0));
+    host.layout.ucontext += 8;
+    try std.testing.expectEqual(protocol_error, validate(&host, &guest, &host.identity, 0));
+    host.layout = guest;
+    host.layout.sigmask += 8;
+    try std.testing.expectEqual(protocol_error, validate(&host, &guest, &host.identity, 0));
+    host.layout = guest;
+    host.layout.session += 8;
+    try std.testing.expectEqual(protocol_error, validate(&host, &guest, &host.identity, 0));
 }
 
 fn validate(record: *const Record, layout: *const Layout, identity: *const [32]u8, supported: u64) callconv(.c) c_int {
@@ -115,7 +84,7 @@ fn validate(record: *const Record, layout: *const Layout, identity: *const [32]u
         return protocol_error;
 
     if (!std.mem.eql(u8, &record.identity, identity)) return image_error;
-    if (!compatible(record.layout, layout.*) or record.required & ~supported != 0)
+    if (!std.meta.eql(record.layout, layout.*) or record.required & ~supported != 0)
         return protocol_error;
 
     return 0;

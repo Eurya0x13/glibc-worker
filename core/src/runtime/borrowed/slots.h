@@ -78,22 +78,6 @@ static inline struct trial_lifetime *gw_trial_find(struct gw_trial_block *block,
 	b	.Lgw_block_\@
 .endm
 
-#elif defined(__x86_64__)
-
-.macro GW_TRIAL_FIND tp, cursor, found, missing
-	movq	__gw_trial_local_blocks(%rip), \cursor
-.Lgw_block_\@:
-	testq	\cursor, \cursor
-	jz	\missing
-.rept GW_TRIAL_BLOCK_SLOTS
-	cmpq	(\cursor), \tp
-	je	\found
-	addq	$GW_TRIAL_SLOT_BYTES, \cursor
-.endr
-	movq	(\cursor), \cursor
-	jmp	.Lgw_block_\@
-.endm
-
 #endif
 
 #endif

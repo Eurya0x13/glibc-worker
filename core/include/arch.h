@@ -13,7 +13,7 @@
 #define GW_ARCH_PLATFORM "aarch64"
 #define GW_ELF_MACHINE EM_AARCH64
 #define GW_LOADER_NAME "ld-linux-aarch64.so.1"
-#elif defined(__x86_64__)
+#elif defined(__x86_64__) && !defined(__ANDROID__)
 #define GW_ARCH_NAME "x86_64"
 #define GW_ARCH_PLATFORM "x86_64"
 #define GW_ELF_MACHINE EM_X86_64
