@@ -129,6 +129,7 @@ extern JavaVM *gw_host_vm;
 extern jint gw_host_jni_version;
 #if GW_BAMBOO_CARRIER
 #define gw_vm_handles 1
+extern JNIEnv gw_vm_functions;
 int fh_enable_vm_array_cache(void);
 #else
 #define gw_vm_handles 0
@@ -183,7 +184,11 @@ void fh_throw(JNIEnv *, enum fb_failure, const char *);
 
 enum { GW_DOMAIN_CONTEXT_BUSY = 1 };
 
-int gw_domain_context_start(struct host_context *);
+struct gw_adoption_failure {
+  const char *stage;
+  int code;
+};
+int gw_domain_context_start(struct host_context *, struct gw_adoption_failure *);
 int gw_domain_context_stop(struct host_context *, int thread_exiting);
 int fh_on_shutdown_owner(void);
 int fh_release_application_context(JNIEnv *env);

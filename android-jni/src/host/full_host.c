@@ -25,6 +25,9 @@ struct full_bridge *gw_host_bridge;
 gw_jni_peer_router_v1 gw_active_peer_router __attribute__((visibility("hidden")));
 #endif
 JavaVM *gw_host_vm;
+#if GW_BAMBOO_CARRIER
+JNIEnv gw_vm_functions;
+#endif
 jint gw_host_jni_version;
 __thread struct host_context *gw_host_current;
 static pthread_t lifecycle_owner;
@@ -501,8 +504,16 @@ struct host_context *fh_context(JNIEnv *env, struct gw_loader_error *error) {
                              "Cannot allocate Host thread-local context");
     }
 
-    int status = gw_domain_context_start(c);
+    struct gw_adoption_failure failure = {"unknown", 0};
+    int status = gw_domain_context_start(c, &failure);
     if (status != JNI_OK) {
+      char detail[192];
+      snprintf(detail, sizeof detail,
+               "Cannot adopt Guest domain for Host thread "
+               "(stage=%s rc=%d status=%d tid=%d slot=%d capacity=%d)",
+               failure.stage, failure.code, status, w->host_tid, i,
+               fb_context_capacity(gw_host_bridge));
+      fprintf(stderr, "GUEST_ADOPT %s\n", detail);
       pthread_setspecific(context_key, NULL);
       gw_host_current = NULL;
 #if GW_RPC_PROFILE
@@ -519,7 +530,7 @@ struct host_context *fh_context(JNIEnv *env, struct gw_loader_error *error) {
       }
       return context_failure(env, error,
                              status == JNI_ENOMEM ? GW_E_CAPACITY : GW_E_BRIDGE,
-                             "Cannot adopt Guest domain for Host thread");
+                             detail);
     }
     atomic_store_explicit(&w->state, FB_RUNNING, memory_order_release);
     return c;
@@ -747,6 +758,10 @@ static int start_bridge(struct full_bridge **bridge, JNIEnv *env,
   jint host_version = (*env)->GetVersion(env);
 #if GW_BAMBOO_CARRIER
   if (!gw_jni_routed_slots(host_version)) return JNI_ERR;
+  /* BambooJDK initializes on its own daemon before publishing the bridge.
+     Share only the VM function table, never the daemon's JNIEnv pointer.
+     A later application thread may own an LWJGL copy with reserved slots. */
+  gw_vm_functions = *env;
   gw_host_jni_version = host_version;
 #else
   gw_host_jni_version = gw_jni_negotiate(host_version);

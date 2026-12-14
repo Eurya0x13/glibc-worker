@@ -18,14 +18,21 @@
 static int mode, created, deleted, loader_busy;
 static void wait_for_peer(void);
 static int release_attempts;
+static _Atomic int thread_exits;
 
-int gw_domain_context_start(struct host_context *ctx) {
+int gw_domain_context_start(struct host_context *ctx,
+                            struct gw_adoption_failure *failure) {
+  (void)failure;
   assert(!mode && ctx->id > 0);
   return JNI_OK;
 }
 
 int gw_domain_context_stop(struct host_context *ctx, int exiting) {
-  assert(!mode && ctx == gw_host_current && !exiting);
+  assert(!mode && ctx == gw_host_current);
+  if (exiting) {
+    atomic_fetch_add(&thread_exits, 1);
+    return 0;
+  }
   if (++release_attempts == 1) {
     wait_for_peer(); /* Owner attempts shutdown while release is active. */
     wait_for_peer();
@@ -240,6 +247,38 @@ static void *release_application(void *unused) {
   return NULL;
 }
 
+/* Keep more application threads alive than fit in the inline slots.
+   Repeated entry must reuse the thread's context. Exit without explicitly
+   detaching so only the production TLS destructor can return each slot. */
+static void *application_thread(void *unused) {
+  (void)unused;
+  JNIEnv local = &vm;
+  struct host_context *ctx = fh_context(&local, NULL);
+  assert(ctx && ctx->id > 0);
+  wait_for_peer();
+  assert(fh_context(&local, NULL) == ctx);
+  return NULL;
+}
+
+static void race_thread_exit(void) {
+  enum { count = FB_CONTEXTS + 8 };
+  pthread_t threads[count];
+  assert(!pthread_barrier_init(&start_barrier, NULL, count));
+  int capacity = 0;
+  for (int round = 1; round <= 4; ++round) {
+    for (int i = 0; i < count; ++i)
+      assert(!pthread_create(&threads[i], NULL, application_thread, NULL));
+    for (int i = 0; i < count; ++i)
+      assert(!pthread_join(threads[i], NULL));
+    assert(atomic_load(&thread_exits) == round * count);
+    if (!capacity) capacity = fb_context_capacity(gw_host_bridge);
+    assert(capacity > count && capacity == fb_context_capacity(gw_host_bridge));
+    for (int i = 1; i < capacity; ++i)
+      assert(atomic_load(&fb_context_at(gw_host_bridge, i)->state) == FB_FREE);
+  }
+  assert(!pthread_barrier_destroy(&start_barrier));
+}
+
 static void race_detach(void) {
   pthread_t t;
   assert(!fh_release_application_context(&env));
@@ -404,6 +443,7 @@ static void run_case(void) {
       assert(full_host_ready(&boot) == JNI_ERR);
       if (!mode) {
         race_detach();
+        race_thread_exit();
         assert(atomic_load(&gw_host_bridge->ctx[1].state) == FB_FREE);
         fb_context_reset(&gw_host_bridge->ctx[1]);
         atomic_store(&gw_host_bridge->ctx[1].state, FB_RUNNING);

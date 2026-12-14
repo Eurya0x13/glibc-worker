@@ -677,7 +677,9 @@ int domain_owner_start(const char *loader, const char *libraries,
 }
 
 /* Called only after fh_context has reserved its stable production slot. */
-int gw_domain_context_start(struct host_context *host) {
+int gw_domain_context_start(struct host_context *host,
+                            struct gw_adoption_failure *failure) {
+  *failure = (struct gw_adoption_failure){"allocate", ENOMEM};
   struct fb_context *w = fb_context_at(gw_host_bridge, host->id);
   int status = JNI_ENOMEM;
   int injected = atomic_exchange(&fail_next_context, 0);
@@ -721,7 +723,10 @@ int gw_domain_context_start(struct host_context *host) {
     gw_domain_call_end();
     goto fail;
   }
-  if (gw_domain_borrowed_x18 && gw_borrowed_platform_stack(&borrowed_stack)) {
+  int stack_error =
+      gw_domain_borrowed_x18 ? gw_borrowed_platform_stack(&borrowed_stack) : 0;
+  if (stack_error) {
+    *failure = (struct gw_adoption_failure){"host-stack", stack_error};
     gw_domain_call_end();
     goto fail;
   }
@@ -735,6 +740,7 @@ int gw_domain_context_start(struct host_context *host) {
                       ? owner_command(c, JNI_DOMAIN_ALLOC)
                       : ENOMEM;
   if (allocated) {
+    *failure = (struct gw_adoption_failure){"owner", allocated};
     gw_domain_call_end();
     if (borrowed && c->borrowed.storage) {
       gw_dlopen_quarantine();
@@ -801,9 +807,10 @@ int gw_domain_context_start(struct host_context *host) {
   atomic_fetch_add(&domains_created, 1);
 #if GW_BAMBOO_CARRIER
   if (borrowed) {
-    /* Capture the real VM table before registration. JVMTI may replace
-     * individual functions in this table during any subsequent call. */
-    JNIEnv functions = *host->env;
+    /* The VM validates the thread's table at registration. Keep callouts
+     * on the live VM table even when that thread has a private copy.
+     * The actual JNIEnv and its reserved slots remain thread-specific. */
+    JNIEnv functions = gw_vm_functions;
     e->host.saved[23] = (uintptr_t)host->env;
     e->host.saved[24] = (uintptr_t)functions;
     c->vm_callout = gw_host_vm_callout;
@@ -812,6 +819,7 @@ int gw_domain_context_start(struct host_context *host) {
                                    c->guest_entries, gw_jni_routed_slots(gw_host_jni_version),
                                    &c->vm_active_context, gw_active_vm_slots);
     if (rc) {
+      *failure = (struct gw_adoption_failure){"vm-router", rc};
       c->vm_active_context = NULL;
       c->vm_callout = NULL;
       if (gw_domain_context_stop(host, 0)) gw_dlopen_quarantine();

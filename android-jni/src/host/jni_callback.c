@@ -271,7 +271,7 @@ static inline int ensure_vm_local_frame(struct host_context *c) {
 }
 
 /* Already on the Host stack. Dispatch through the live CheckJNI/JVMTI
- * table captured at carrier registration, keeping the real env as x0.
+ * table captured at VM startup, keeping the real env as x0.
  * Re-entering the public router here would classify the same call twice. */
 static inline JNIEnv host_jni(struct host_context *c) {
 #if GW_DIRECT_HANDOFF && defined(__ANDROID__) && defined(__aarch64__)

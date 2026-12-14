@@ -16,11 +16,16 @@ static struct host_context service_context;
 static _Atomic int stop_server, mode;
 static int domain_starts;
 
-int gw_domain_context_start(struct host_context *ctx) {
+int gw_domain_context_start(struct host_context *ctx,
+                            struct gw_adoption_failure *failure) {
   assert(ctx->id == 1);
   int action = atomic_load(&mode);
-  assert(action == 2 || action == 3);
+  assert(action == 2 || action == 3 || action == 4);
   ++domain_starts;
+  if (action == 4) {
+    *failure = (struct gw_adoption_failure){"vm-router", EBUSY};
+    return JNI_ERR;
+  }
   return action == 2 ? JNI_ENOMEM : JNI_OK;
 }
 
@@ -547,6 +552,12 @@ int main(void) {
   CHECK(!gw_host_current && atomic_load(&bridge.ctx[1].state) == FB_FREE);
   pending = 0;
   atomic_store(&fail_tls, 0);
+  atomic_store(&mode, 4);
+  CHECK(!fh_context(&environment, &error) && error.code == GW_E_BRIDGE &&
+        pending == FB_FAILURE_STATE && strstr(error.message, "stage=vm-router") &&
+        strstr(error.message, "slot=1 "));
+  CHECK(!gw_host_current && atomic_load(&bridge.ctx[1].state) == FB_FREE);
+  pending = 0;
   atomic_store(&mode, 2);
   CHECK(!fh_context(&environment, &error) && error.code == GW_E_CAPACITY &&
         pending == FB_FAILURE_MEMORY);
@@ -572,7 +583,7 @@ int main(void) {
   jni_extensions();
   atomic_store(&stop_server, 1);
   assert(!pthread_join(worker, NULL));
-  CHECK(domain_starts == 2);
+  CHECK(domain_starts == 3);
   CHECK(!atomic_load(&bridge.live_local) && !atomic_load(&bridge.live_global));
   printf(
       "{\"result\":\"PASS\",\"checks\":%u,\"depth_recovery\":true,\"oom_"
