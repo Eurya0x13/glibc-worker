@@ -6,6 +6,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Host-side image policy; the launcher explicitly chooses catalog or direct mode. */
 public final class GuestImages {
@@ -44,6 +46,36 @@ public final class GuestImages {
 
   private static volatile Configuration configuration;
 
+  // Published by the volatile configuration write. Never accept new approvals after startup.
+  private static Path requestRoot;
+  private static Map<String, Long> approvals;
+
+  /**
+   * Optional, before configure. The host supplies a private session directory and a trusted
+   * SHA-256 to byte count map for audited ARM64 GNU images, never a list derived from requests.
+   * Retain the directory until VM shutdown and remove it with the rest of the session.
+   */
+  public static synchronized void allowPrivateImages(File root, Map<String, Long> approved)
+      throws IOException {
+    if (configuration != null || approvals != null) {
+      throw new IllegalStateException("Image policy already configured");
+    }
+    Path directory = root.toPath().toRealPath();
+    if (!Files.isDirectory(directory) || directory.getParent() == null
+        || (((int) Files.getAttribute(directory, "unix:mode")) & 0022) != 0) {
+      throw new IOException("Expected a private Guest image directory");
+    }
+    Map<String, Long> pins = new HashMap<>(approved);
+    for (Map.Entry<String, Long> pin : pins.entrySet()) {
+      if (pin.getKey() == null || !pin.getKey().matches("[0-9a-f]{64}")
+          || pin.getValue() == null || pin.getValue() <= 0) {
+        throw new IOException("Invalid private Guest image approval");
+      }
+    }
+    requestRoot = directory;
+    approvals = pins;
+  }
+
   /**
    * One-shot setup invoked from native code before any image load: canonicalizes both paths and
    * requires the installed directory (and, in catalog mode, the catalog file) to exist.
@@ -57,6 +89,7 @@ public final class GuestImages {
     if (!dir.isDirectory() || (!direct && !file.isFile())) {
       throw new IOException("Image policy paths are unavailable");
     }
+    if (direct && approvals != null) throw new IOException("Private Guest images require catalog mode");
     configuration = new Configuration(dir, file, direct);
   }
 
@@ -108,6 +141,10 @@ public final class GuestImages {
    * as a load failure.
    */
   public static String resolve(String requested) {
+    return resolve(requested, null);
+  }
+
+  private static String resolve(String requested, byte[] expected) {
     try {
       Configuration options = configuration;
       if (options == null) {
@@ -143,13 +180,35 @@ public final class GuestImages {
             "GUEST_IMAGE_MAP sha256=" + hash + " requested=" + file + " installed=" + image);
         return image.getPath();
       }
+      if (approvals != null && approvals.containsKey(hash)) {
+        Path source = Paths.get(requested);
+        if (!source.isAbsolute() || !source.startsWith(requestRoot)
+            || !source.equals(file.toPath()) || !source.equals(source.toRealPath())
+            || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)
+            || Files.size(source) != approvals.get(hash)) {
+          throw new IOException("Private Guest image outside policy");
+        }
+        // The native loader reopens each component without following links, then verifies
+        // the selected descriptor against this exact digest before reserving the image.
+        if (expected != null) {
+          System.arraycopy(hash.getBytes(StandardCharsets.US_ASCII), 0, expected, 0, 64);
+        }
+        return file.getPath();
+      }
       throw new IOException("No installed Guest image matches content SHA256 " + hash);
     } catch (Exception e) {
       throw new UnsatisfiedLinkError("Guest image routing: " + e.getMessage());
     }
   }
 
-  private static byte[] resolveNative(byte[] requested) {
-    return encodePath(resolve(decodePath(requested)));
+  private static byte[] resolveNative(byte[] requested, byte[] expected) {
+    return encodePath(resolve(decodePath(requested), expected));
+  }
+
+  private static boolean verifyNative(byte[] descriptor, byte[] expected) throws IOException {
+    File file = new File(decodePath(descriptor));
+    String hash = new String(expected, StandardCharsets.US_ASCII);
+    Long size = approvals.get(hash);
+    return size != null && file.isFile() && file.length() == size && hash.equals(sha256(file));
   }
 }

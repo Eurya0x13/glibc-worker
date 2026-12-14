@@ -163,6 +163,12 @@ as `OutOfMemoryError`, preserving pending exceptions. See
 
 BambooJDK requires the installed image catalog and matching original bytes. It rejects `GW_HOST_VM_ADAPTER` and `GW_HOST_DIRECT_IMAGES`. Android execution policy applies.
 
+A launcher can call `GuestImages.allowPrivateImages(requestRoot, approved)` once before native initialization. Use a fresh app-private session directory and a map of lowercase SHA-256 digests to byte counts from independently approved ARM64 GNU JNI resources. The launcher selects the trusted resources before starting mod code. Never grant approval based on the file being requested.
+
+The installed catalog takes priority. Keep an empty catalog file when no images are bundled. On a miss, the private image must be a regular file under the session root with no symlinks in any path component. The host opens the original file component by component, checks its digest and size again through the descriptor, and passes `/proc/self/fd/N` to the GNU loader. It retains the descriptor until the module closes successfully. It never copies, renames or changes permissions on the file. Loading fails if Android denies access or executable mappings.
+
+The descriptor protects against path replacement. In-place writes to the same inode remain possible. Protect the session directory and files until unload. The GNU loader resolves dependencies outside this approval list. Append verified private dependency directories to `libraryPath` before startup and provide the exact names in `DT_NEEDED`. Do not rely on `$ORIGIN` pointing to the original directory.
+
 See [array caching](ARRAY_COPY_CACHE.md). Domains share agreed POD/addresses/lengths only, not arbitrary ownership of allocators, FILE, pthread, exception objects or JNI references.
 
 Real tests use Android HotSpot. Public JNI does not prove ART compatibility; never pass application ART JNIEnv to a HotSpot bridge. This does not globally intercept bionic dlopen; GNU-internal dlopen uses the Guest loader.

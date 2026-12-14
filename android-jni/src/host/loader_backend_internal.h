@@ -30,6 +30,8 @@ struct gw_loader_config {
    is serving. Stop refuses live modules and leaves the backend usable. */
 int gw_loader_configure(const struct gw_loader_config *,
                         struct gw_loader_error *);
+/* On success the current open transaction takes ownership of fd. */
+int gw_loader_pin_image(int fd);
 int gw_loader_activate(struct gw_loader_error *);
 int gw_loader_stop(struct gw_loader_error *);
 int gw_loader_enter(uint64_t handle);

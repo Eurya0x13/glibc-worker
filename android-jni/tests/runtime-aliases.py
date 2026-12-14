@@ -125,7 +125,20 @@ def exercise(package, helpers, runner, root, release_package):
         "-d",
         root,
         Path(__file__).with_name("runtime-aliases") / "AliasProbe.java",
+        Path(__file__).with_name("runtime-aliases") / "PrivateImageProbe.java",
     )
+    for mode in ("catalog", "private"):
+        case = root / mode
+        case.mkdir()
+        shutil.copyfile(root / "module.so", case / "module.so")
+        run(
+            "java",
+            "-cp",
+            str(root) + os.pathsep + str(helpers),
+            "PrivateImageProbe",
+            case,
+            *(["private"] if mode == "private" else []),
+        )
     staged = Path(
         run(
             "java",

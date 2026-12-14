@@ -2,6 +2,8 @@
 #include "dlopen_backend.h"
 #include "jni_capabilities.h"
 #include "jni_layout.h"
+#include "module_id.h"
+#include <unistd.h>
 #include <stdio.h>
 #include <string.h>
 #ifdef GW_DOMAIN_JNI
@@ -11,6 +13,21 @@
 #endif
 
 static struct gw_loader_config config;
+
+/* Each synchronous open has its own pending descriptor, including recursive
+   JNI_OnLoad calls. Keep live descriptor names unique until Guest dlclose:
+   glibc can match a previously opened object by its literal path. The module
+   registry serializes ownership of each slot through load and retirement. */
+static _Thread_local int *pending_image;
+static int image_fds[FB_MODULES]; /* fd + 1, zero means installed image */
+
+int gw_loader_pin_image(int fd) {
+  if (!pending_image || *pending_image >= 0 || fd < 0) {
+    return 0;
+  }
+  *pending_image = fd;
+  return 1;
+}
 
 #ifdef GW_DOMAIN_JNI
 _Static_assert(GW_OK == 1 && GW_RETIREMENT_QUEUED == 0 &&
@@ -87,12 +104,27 @@ static int load(void *context, uint64_t id, const char *path, int32_t *metadata,
                 struct gw_loader_error *error) {
   jint version = config.transport.load(context, id, path, error);
   *metadata = version;
-  return gw_loader_version_supported(version) ? GW_OK : GW_ERROR;
+  if (!gw_loader_version_supported(version)) {
+    return GW_ERROR;
+  }
+  if (pending_image && *pending_image >= 0) {
+    image_fds[fb_module_index(id)] = *pending_image + 1;
+    *pending_image = -1;
+  }
+  return GW_OK;
 }
 
 static int close_image(void *context, uint64_t id,
                        struct gw_loader_error *error) {
-  return config.transport.close(context, id, error);
+  int rc = config.transport.close(context, id, error);
+  if (rc == GW_OK) {
+    int *slot = &image_fds[fb_module_index(id)];
+    if (*slot) {
+      close(*slot - 1);
+      *slot = 0;
+    }
+  }
+  return rc;
 }
 
 static int find(void *context, uint64_t id, const char *symbol,
@@ -217,7 +249,14 @@ static int open_image(JNIEnv *env, const char *path, uint32_t flags,
   }
 
   struct gw_dlopen_library library = {0};
+  int fd = -1;
+  int *outer = pending_image;
+  pending_image = &fd;
   int rc = base_api()->open(env, path, flags, &library, error);
+  pending_image = outer;
+  if (fd >= 0) {
+    close(fd); /* Duplicate, failed reservation, or rejected load. */
+  }
   out->handle = library.handle;
   out->jni_version = library.metadata;
   return rc;

@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
@@ -14,6 +15,7 @@
 
 enum failure { CREATE_FAILURE, JOIN_FAILURE };
 static enum failure mode;
+static int pinned = -1, last_fd;
 static unsigned creates, joins, attaches, detaches, closes;
 static pthread_t retirement_thread;
 static struct full_bridge counters;
@@ -80,7 +82,9 @@ static int resolve(JNIEnv *self, const char *requested, char *image,
                    struct gw_loader_error *error, void *context) {
   (void)error;
   assert(self == &env && !context && !gw_loader_on_retirement_thread());
-  snprintf(image, GW_LOADER_PATH, "%s", requested);
+  last_fd = open(requested, O_RDONLY | O_CLOEXEC);
+  assert(last_fd >= 0 && gw_loader_pin_image(last_fd));
+  snprintf(image, GW_LOADER_PATH, "/proc/self/fd/%d", last_fd);
   return GW_OK;
 }
 
@@ -88,6 +92,8 @@ static jint load(JNIEnv *self, uint64_t id, const char *image,
                  struct gw_loader_error *error) {
   (void)error;
   assert(self == &env && id && image[0] && !gw_loader_on_retirement_thread());
+  pinned = last_fd;
+  assert(fcntl(pinned, F_GETFD) >= 0);
   return JNI_VERSION_1_6;
 }
 
@@ -95,6 +101,7 @@ static int close_image(JNIEnv *self, uint64_t id,
                        struct gw_loader_error *error) {
   (void)error;
   assert(self == &env && id && gw_loader_on_retirement_thread());
+  assert(fcntl(pinned, F_GETFD) >= 0);
   closes++;
   return GW_OK;
 }
@@ -141,6 +148,11 @@ int main(int argc, char **argv) {
   assert(fd >= 0 && !close(fd));
   struct gw_loader_library library;
   assert(api->open(&env, path, GW_OPEN_GUEST, &library, &error) == GW_OK);
+  struct gw_loader_library duplicate;
+  assert(api->open(&env, path, GW_OPEN_GUEST, &duplicate, &error) == GW_ERROR);
+  assert(error.code == GW_E_DUPLICATE && last_fd != pinned);
+  assert(fcntl(last_fd, F_GETFD) == -1 && errno == EBADF);
+  assert(fcntl(pinned, F_GETFD) >= 0);
   assert(!unlink(path));
   uint64_t id = library.handle;
 
@@ -158,6 +170,7 @@ int main(int argc, char **argv) {
     }
 
     assert(atomic_load(&counters.active_modules) == 0 && closes == 1);
+    assert(fcntl(pinned, F_GETFD) == -1 && errno == EBADF);
     assert(gw_loader_stop(&error) == GW_ERROR);
     assert(error.code == GW_E_QUARANTINED && strstr(error.message, "join"));
     assert(creates == 1 && joins == 1);

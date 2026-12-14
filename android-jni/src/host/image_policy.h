@@ -6,7 +6,7 @@
    full_host_shutdown so the class and method IDs stay valid VM-wide. */
 struct gw_image_policy {
   jclass helper;
-  jmethodID resolve;
+  jmethodID resolve, verify;
 };
 
 /* Bind the helper class with a global ref and run its one-shot configure.

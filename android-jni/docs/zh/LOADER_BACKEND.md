@@ -137,6 +137,12 @@ Guest 装载查找中，符号或描述符超限返回 `GW_E_CAPACITY`，描述�
 
 BambooJDK 使用已安装映像清单和匹配的原始文件，启动时拒绝 `GW_HOST_VM_ADAPTER` 和 `GW_HOST_DIRECT_IMAGES`。可执行性仍受 Android 策略限制。
 
+启动器可以在原生初始化前调用一次 `GuestImages.allowPrivateImages(requestRoot, approved)`。传入新建的应用私有会话目录，以及已独立批准的 ARM64 GNU JNI 资源的小写 SHA-256 到字节数的映射。启动器应在模组代码运行前确定可信资源，禁止根据待加载文件本身授予许可。
+
+已安装清单优先。没有预置映像时仍须提供空清单文件。未命中时，私有映像必须是会话目录内的普通文件，路径各级均禁止软链。宿主逐级打开原文件，通过文件描述符复核摘要和大小，向 GNU 加载器传入 `/proc/self/fd/N`，并保留描述符直到成功关闭模块。此流程不复制、重命名或修改文件权限。Android 拒绝访问或映射时加载失败。
+
+描述符可防止路径替换，无法防止其他写入者就地修改同一文件。宿主必须保护会话目录和文件直到卸载。依赖由 GNU 加载器解析，不经过此批准表。启动前请将已验证的私有依赖目录追加到 `libraryPath`，按 `DT_NEEDED` 中的名称提供依赖，不要依赖 `$ORIGIN` 指向原目录。
+
 大数组策略见 [副本缓存](ARRAY_COPY_CACHE.md)。Host/Guest 只能共享约定的 POD、地址与长度，allocator、FILE、pthread、异常对象及 JNI 引用的所有权不能跨 libc 自由互换。
 
 已有真实测试使用 Android HotSpot。实现使用公开 JNI 并不构成 ART 完整兼容证明；HotSpot 宿主不能把 Android 应用入口的 ART JNIEnv 传入此桥。本接口也不全局劫持任意 bionic dlopen；GNU 库内部 dlopen 则继续使用 Guest loader。
