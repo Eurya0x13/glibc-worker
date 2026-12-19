@@ -4,8 +4,10 @@
 #include "guest-ready.h"
 #include "guest-signalfd.h"
 #include "signal-user-copy.h"
+#include "nonlocal-mask.h"
 #include <assert.h>
 #include <errno.h>
+#include <sys/resource.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -43,6 +45,49 @@ static int replace_on_wait(struct pollfd *fds, nfds_t count,
   return 1;
 }
 
+/* Exercise multiple complete batches and a tail. Bypass close hooks to
+ * simulate descriptors released by a library outside the Guest adapters. */
+static void check_reap(const sigset_t *mask) {
+  enum { count = 70 };
+
+  int fds[count], handled;
+  for (int i = 0; i < count; ++i) {
+    fds[i] = gw_guest_signalfd(target, -1, mask, SFD_NONBLOCK, &handled);
+    assert(fds[i] >= 0 && handled);
+  }
+  int alias = dup(fds[0]);
+  assert(alias >= 0);
+  for (int i = 0; i < count; i += 2) {
+    assert(!syscall(SYS_close, fds[i]));
+  }
+
+  uint64_t physical = gw_nonlocal_mask_block();
+  gw_guest_fds_lock();
+  assert(gw_guest_signalfd_reap());
+  assert(gw_guest_fds_state()->count == count / 2 + 1);
+  assert(!gw_guest_signalfd_reap());
+  assert(gw_guest_signalfd_cookie(alias));
+  for (int i = 1; i < count; i += 2) {
+    assert(gw_guest_signalfd_cookie(fds[i]));
+    assert(!syscall(SYS_close, fds[i]));
+  }
+
+  /* Force EINVAL for vector ppoll without invalidating open numbers. */
+  struct rlimit original;
+  assert(!getrlimit(RLIMIT_NOFILE, &original));
+  struct rlimit reduced = original;
+  reduced.rlim_cur = 8;
+  assert(!setrlimit(RLIMIT_NOFILE, &reduced));
+  assert(gw_guest_signalfd_reap());
+  assert(!setrlimit(RLIMIT_NOFILE, &original));
+  assert(gw_guest_fds_state()->count == 1 && gw_guest_signalfd_cookie(alias));
+  assert(!syscall(SYS_close, alias));
+  assert(gw_guest_signalfd_reap());
+  assert(!gw_guest_fds_state()->count && !gw_guest_signalfd_reap());
+  gw_guest_fds_unlock();
+  gw_nonlocal_mask_restore(physical);
+}
+
 int main(void) {
   gw_signal_targets_init(&registry, 0, 4096, notify, NULL);
   assert(!gw_signal_target_open(&registry, 1, syscall(SYS_gettid), 0, NULL,
@@ -52,6 +97,7 @@ int main(void) {
   sigset_t mask;
   sigemptyset(&mask);
   sigaddset(&mask, SIGUSR1);
+  check_reap(&mask);
   int handled;
   signal_fd = gw_guest_signalfd(target, -1, &mask, SFD_NONBLOCK, &handled);
   assert(signal_fd >= 0 && handled);

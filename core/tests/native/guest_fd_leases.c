@@ -121,14 +121,17 @@ static void descriptor_and_storage(void) {
   assert(read(held, &value, 1) == 1 && value == 'X');
 
   void *first = gw_guest_fd_lease_reserve(lease, 5);
-  assert(first);
+  assert(first && live_maps == 1);
   memcpy(first, "kept", 5);
   fail_allocation = 1;
-  assert(!gw_guest_fd_lease_reserve(lease, 40) && errno == ENOMEM);
-  assert(lease->storage == first && lease->size == 5);
+  size_t capacity = 4096 - sizeof(*lease);
+  assert(gw_guest_fd_lease_reserve(lease, capacity) == first);
+  assert(!gw_guest_fd_lease_reserve(lease, capacity + 1) && errno == ENOMEM);
+  assert(lease->storage == first && lease->size == capacity);
   fail_allocation = 0;
-  void *grown = gw_guest_fd_lease_reserve(lease, 40);
-  assert(grown && !memcmp(grown, "kept", 5) && lease->size == 40);
+  void *grown = gw_guest_fd_lease_reserve(lease, capacity + 1);
+  assert(grown && !memcmp(grown, "kept", 5) && lease->size == capacity + 1 &&
+         live_maps == 2);
 
   lease->retire = record_retirement;
   lease->subscribed = 1;

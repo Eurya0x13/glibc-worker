@@ -161,33 +161,54 @@ static struct signal_fd *find(uint64_t cookie) {
              : NULL;
 }
 
-static int retired(const struct signal_fd *fd) {
-  if (socket_cookie(fd->peer) != fd->peer_cookie) {
-    return 0;
-  }
-  struct pollfd peer = {.fd = fd->peer};
-  struct timespec immediate = {0};
-  if (syscall(SYS_ppoll, &peer, 1, &immediate, NULL, 8) == 1 &&
-      (peer.revents & POLLHUP)) {
-    syscall(SYS_close, fd->peer);
-    if (fd->native >= 0) {
-      syscall(SYS_close, fd->native);
-    }
-    return 1;
-  }
-  return 0;
-}
-
+/* Probe all peers, including aliases closed outside our wrappers. Only HUP
+ * candidates need an identity check: a private fd table can have an unrelated
+ * description at the same number. Never close it on a stale HUP. */
 int gw_guest_signalfd_reap(void) {
   struct gw_guest_fd_state *state = gw_guest_fds_state();
-  size_t retained = 0;
-  for (size_t i = 0; i < state->count; ++i) {
-    if (!retired(&state->descriptors[i])) {
-      state->descriptors[retained++] = state->descriptors[i];
+  struct signal_fd *fds = state->descriptors;
+  const size_t count = state->count;
+  struct pollfd peers[32];
+  size_t limit = sizeof peers / sizeof peers[0], retained = 0;
+  for (size_t base = 0; base < count;) {
+    size_t n = count - base;
+    if (n > limit) {
+      n = limit;
     }
+    for (size_t i = 0; i < n; ++i) {
+      peers[i] = (struct pollfd){.fd = fds[base + i].peer};
+    }
+    struct timespec zero = {0};
+    long ready = syscall(SYS_ppoll, peers, n, &zero, NULL, 8);
+    if (ready < 0 && n > 1) {
+      /* RLIMIT_NOFILE may have fallen since registration. Retry this
+       * batch and the remainder with the original single-peer probes. */
+      limit = 1;
+      continue;
+    }
+    if (ready <= 0 && retained == base) {
+      retained += n;
+    } else {
+      for (size_t i = 0; i < n; ++i) {
+        struct signal_fd *fd = &fds[base + i];
+        if (ready > 0 && (peers[i].revents & POLLHUP) &&
+            socket_cookie(fd->peer) == fd->peer_cookie) {
+          syscall(SYS_close, fd->peer);
+          if (fd->native >= 0) {
+            syscall(SYS_close, fd->native);
+          }
+        } else {
+          fds[retained++] = *fd;
+        }
+      }
+    }
+    base += n;
   }
-  return atomic_exchange_explicit(&state->count, retained,
-                                  memory_order_release) != retained;
+  if (retained == count) {
+    return 0;
+  }
+  atomic_store_explicit(&state->count, retained, memory_order_release);
+  return 1;
 }
 
 uint64_t gw_guest_signalfd_probe(int descriptor, int *is_socket) {

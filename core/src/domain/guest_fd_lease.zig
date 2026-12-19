@@ -23,14 +23,24 @@ const Ops = extern struct {
     close_owned: *const fn (*Lease) callconv(.c) void,
 };
 
+// A standalone 64-byte lease already costs at least one Linux page.
+// Request the full 4 KiB explicitly, leaving the shared C layout intact.
+const allocation_size = 4096;
+const inline_capacity = allocation_size - @sizeOf(Lease);
+
+fn inlineStorage(loan: *Lease) [*]u8 {
+    const base: [*]u8 = @ptrCast(loan);
+    return base + @sizeOf(Lease);
+}
+
 fn create(head: *?*Lease, out: *?*Lease, target: ?*Target, fd: c_int, stack: usize, ops: *const Ops) callconv(.c) c_int {
     var memory: [*]u8 = undefined;
-    const status = ops.allocate(@sizeOf(Lease), &memory);
+    const status = ops.allocate(allocation_size, &memory);
     if (status != 0) return status;
 
     const copy = if (fd >= 0) ops.duplicate(fd) else -1;
     if (fd >= 0 and copy < 0) {
-        ops.unmap(memory, @sizeOf(Lease));
+        ops.unmap(memory, allocation_size);
         return copy;
     }
 
@@ -53,13 +63,18 @@ fn create(head: *?*Lease, out: *?*Lease, target: ?*Target, fd: c_int, stack: usi
 
 fn grow(loan: *Lease, size: usize, ops: *const Ops) callconv(.c) ?[*]u8 {
     if (size <= loan.size) return loan.storage;
+    if (size <= inline_capacity) {
+        loan.storage = inlineStorage(loan);
+        loan.size = size;
+        return loan.storage;
+    }
 
     var memory: [*]u8 = undefined;
     if (ops.allocate(size, &memory) != 0) return null;
     if (loan.storage) |previous| {
         const initialized = previous[0..loan.size];
         @memcpy(memory[0..initialized.len], initialized);
-        ops.unmap(previous, initialized.len);
+        if (previous != inlineStorage(loan)) ops.unmap(previous, initialized.len);
     }
     loan.storage = memory;
     loan.size = size;
@@ -101,8 +116,10 @@ fn reclaim(head: *?*Lease, rule: Rule, ops: *const Ops) void {
         if (loan.subscribed != 0) ops.disarm(loan.target);
         if (loan.fd >= 0) ops.close_owned(loan);
         if (loan.retire) |retire| retire(loan);
-        if (loan.storage) |memory| ops.unmap(memory, loan.size);
-        ops.unmap(@ptrCast(loan), @sizeOf(Lease));
+        if (loan.storage) |memory| {
+            if (memory != inlineStorage(loan)) ops.unmap(memory, loan.size);
+        }
+        ops.unmap(@ptrCast(loan), allocation_size);
         if (rule == .exact) break;
     }
 }
