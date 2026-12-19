@@ -403,7 +403,7 @@ struct gw_fast_callin_state {
 _Static_assert(offsetof(struct gw_fast_callin_state, guest_env) == 0 &&
                    offsetof(struct gw_fast_callin_state, guest_sp) == 8 &&
                    offsetof(struct gw_fast_callin_state, domain_ctx) == 16 &&
-                   sizeof(struct gw_fast_callin_state) <= 608 &&
+                   sizeof(struct gw_fast_callin_state) <= GW_SDK_STATE_BYTES &&
                    sizeof(jvalue) == sizeof(uint64_t) &&
                    _Alignof(struct binding) >= 4,
                "ARM64 fast call-in frame ABI");
@@ -456,10 +456,9 @@ static __attribute__((noinline, cold)) void fast_callin_frame_fail(
  * still need lazy local frame management for stack/FP arguments. */
 enum callin_kind { SDK_FRAME, SDK_STACK_FRAME, VM_FRAME };
 static inline __attribute__((always_inline)) void *fast_callin_enter(
-    struct binding *b, JNIEnv *env, uint64_t *xregs,
+    struct binding *b, JNIEnv *env,
     struct gw_fast_callin_state *state, void **cache, enum callin_kind kind,
     const void *stack_args) {
-  (void)xregs;
   /* The TLS object outlives context retirement. Only cache its address.
      The Host, domain and module guards below are checked on every call. */
   struct gw_carrier_fast_tls *tls = cache ? *cache : NULL;
@@ -534,7 +533,7 @@ static inline __attribute__((always_inline)) void *fast_callin_enter(
                              FB_FAILURE_DEPTH);
       return NULL;
     }
-    memcpy((void *)sp, stack_args, b->stack_words * sizeof(uint64_t));
+    gw_arm64_copy_arguments((void *)sp, stack_args, b->stack_words);
     state->guest_sp = sp;
   }
   state->domain_ctx = ctx;
@@ -608,21 +607,21 @@ static inline __attribute__((always_inline)) uint64_t fast_callin_leave(
 }
 
 __attribute__((visibility("hidden"))) void *gw_fast_callin_enter(
-    struct binding *b, JNIEnv *env, uint64_t *xregs,
-    struct gw_fast_callin_state *state, void **cache) {
-  return fast_callin_enter(b, env, xregs, state, cache, SDK_FRAME, NULL);
+    JNIEnv *env, struct binding *b, struct gw_fast_callin_state *state,
+    void **cache) {
+  return fast_callin_enter(b, env, state, cache, SDK_FRAME, NULL);
 }
 
 __attribute__((visibility("hidden"))) uint64_t gw_fast_callin_leave(
-    struct binding *b, struct gw_fast_callin_state *state, uint64_t raw_ret) {
+    uint64_t raw_ret, struct gw_fast_callin_state *state, struct binding *b) {
   return fast_callin_leave(b, state, raw_ret, SDK_FRAME);
 }
 
 /* Only the full SDK entry can supply a suspended Host argument area. */
 __attribute__((visibility("hidden"))) void *gw_fast_stack_enter(
-    struct binding *b, JNIEnv *env, uint64_t *xregs,
-    struct gw_fast_callin_state *state, void **cache, const void *stack_args) {
-  return fast_callin_enter(b, env, xregs, state, cache, SDK_STACK_FRAME,
+    JNIEnv *env, struct binding *b, struct gw_fast_callin_state *state,
+    void **cache, const void *stack_args) {
+  return fast_callin_enter(b, env, state, cache, SDK_STACK_FRAME,
                            stack_args);
 }
 
@@ -633,7 +632,8 @@ static __attribute__((aligned(64)))
 void *vm_callin_enter(void *binding, JNIEnv *env, uint64_t *xregs,
                       void *storage,
                       struct gw_jni_guest_carrier_v3 *carrier) {
-  return fast_callin_enter(binding, env, xregs, storage, &carrier->tls, VM_FRAME,
+  (void)xregs; /* Retained in the VM stub ABI. */
+  return fast_callin_enter(binding, env, storage, &carrier->tls, VM_FRAME,
                            NULL);
 }
 

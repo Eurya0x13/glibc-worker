@@ -1348,11 +1348,17 @@ static void arm64_stack_arguments(void) {
   assert(!gw_arm64_argument_sp(low, high, 0, 255));
   assert(!gw_arm64_argument_sp(UINTPTR_MAX - 31, UINTPTR_MAX,
                                UINTPTR_MAX - 15, 1));
+  _Alignas(16) uint64_t source[255], dest[258];
+  for (int i = 0; i < 255; ++i) source[i] = UINT64_MAX - i;
   for (int slots = 1; slots <= 255; ++slots) {
     size_t bytes = (size_t)((slots + 1) / 2) * 16;
     assert(gw_arm64_argument_sp(low, high, top + bytes, slots) == top);
     assert(!gw_arm64_argument_sp(low, high, top + bytes - 16, slots));
     assert(gw_arm64_argument_sp(low, high, high, slots) == high - bytes);
+    memset(dest, 0, sizeof dest);
+    gw_arm64_copy_arguments(dest + 2, source, slots);
+    assert(!memcmp(dest + 2, source, slots * sizeof *source));
+    assert(!dest[1] && !dest[slots + 2]);
   }
 }
 

@@ -7,6 +7,9 @@
 #define GW_DIRECT_HANDOFF 0
 #endif
 
+/* Private SDK frame only. The VM allocates its own carrier storage. */
+#define GW_SDK_STATE_BYTES 128
+
 #ifndef __ASSEMBLER__
 #include "full_protocol.h"
 

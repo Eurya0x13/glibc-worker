@@ -36,6 +36,7 @@ gw_host_vm_callout:
     mrs x14, fpcr
     add x5, x7, x5
     ldr x10, [x0, #0]
+    ldr x11, [x0, #256]
     ldar x5, [x5]
     b .Lhave_host_sp
     .cfi_endproc
@@ -44,14 +45,13 @@ gw_host_vm_callout:
 gw_host_callout:
     .cfi_startproc
     hint #34
-    ldr x6, [x0, #248]
+    ldp x6, x11, [x0, #248]         /* Host context and suspended Guest sp */
     /* Start both reads before the independent stack and frame work. */
     mrs x15, fpsr
     mrs x14, fpcr
     ldr x10, [x0, #0]
 .Lhave_host_sp:
     mov x9, sp
-    ldr x11, [x0, #256]
     str x9, [x0, #256]
 
     ldp x16, x17, [x0, #192]
@@ -60,8 +60,8 @@ gw_host_callout:
      * asynchronous signal arriving after mov sp sees a live Host x18. */
     mov x12, x18
     ldr x18, [x0, #120]
+    /* Host sp is an aligned AAPCS64 frame, including on reentry. */
     sub x13, x10, #80
-    and x13, x13, #-16
     mov sp, x13
 
     /* x19 carries the context across the Host call. The Host ABI keeps

@@ -8,6 +8,37 @@
 #if defined(__ANDROID__) && defined(__aarch64__) && GW_DIRECT_HANDOFF
 .text
 
+/* Saved registers, integer arguments, optional FP arguments, then state.
+ * Keep both sizes in the signed scaled range of the post-indexed LDP. */
+.equ INT_FRAME, 96 + GW_SDK_STATE_BYTES
+.equ FULL_FRAME, 160 + GW_SDK_STATE_BYTES
+.if FULL_FRAME > 496 || (GW_SDK_STATE_BYTES & 15)
+.error "Invalid call-in frame size"
+.endif
+
+.macro enter_frame bytes
+    stp x29, x30, [sp, #-\bytes]!
+    .cfi_def_cfa_offset \bytes
+    .cfi_offset x29, -\bytes
+    .cfi_offset x30, 8-\bytes
+    stp x19, x20, [sp, #16]
+    .cfi_offset x19, 16-\bytes
+    .cfi_offset x20, 24-\bytes
+    mov x29, sp
+    .cfi_def_cfa_register x29
+.endm
+
+.macro leave_frame bytes
+    ldp x19, x20, [sp, #16]
+    .cfi_restore x19
+    .cfi_restore x20
+    ldp x29, x30, [sp], #\bytes
+    .cfi_def_cfa sp, 0
+    .cfi_restore x29
+    .cfi_restore x30
+    ret
+.endm
+
 .balign 16
 .global gw_arm64_fast_stubs
 .hidden gw_arm64_fast_stubs
@@ -37,15 +68,7 @@ gw_arm64_fast_callin_idx:
 /* Integer and reference registers only. No d0..d7 or stack arguments. */
 gw_arm64_fast_callin_int:
     .cfi_startproc
-    sub sp, sp, #704
-    .cfi_def_cfa_offset 704
-    stp x29, x30, [sp, #0]
-    .cfi_offset x29, -704
-    .cfi_offset x30, -696
-    stp x19, x20, [sp, #16]
-    .cfi_offset x19, -688
-    .cfi_offset x20, -680
-    mov x29, sp
+    enter_frame INT_FRAME
     mov x19, x17
 
     str x1, [sp, #40]               /* x0 (Host env) is passed separately */
@@ -53,12 +76,10 @@ gw_arm64_fast_callin_int:
     stp x4, x5, [sp, #64]
     stp x6, x7, [sp, #80]
 
-    /* void *gw_fast_callin_enter(b, env, xregs, &state, cache) */
-    mov x4, x15
-    mov x1, x0
-    mov x0, x19
-    add x2, sp, #32
-    add x3, sp, #96
+    /* Keep env in x0. Saved arguments stay private to this frame. */
+    mov x1, x19
+    add x2, sp, #96
+    mov x3, x15
     bl gw_fast_callin_enter
     cbz x0, .Lfast_int_abort
 
@@ -82,8 +103,7 @@ gw_arm64_fast_callin_int:
 
     mrs x13, fpsr
     mrs x12, fpcr
-    mov x2, x0
-    mov x0, x19
+    mov x2, x19                     /* raw result stays in x0 */
     /* Restore Host x18 BEFORE moving sp back onto the Host stack. */
     ldr x18, [x20, #120]
     ldp x10, x11, [x20, #192]
@@ -100,19 +120,13 @@ gw_arm64_fast_callin_int:
     add x1, sp, #96
     bl gw_fast_callin_leave
 
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp, #0]
-    add sp, sp, #704
-    .cfi_def_cfa_offset 0
-    ret
+    .cfi_remember_state
+    leave_frame INT_FRAME
 
 .Lfast_int_abort:
+    .cfi_restore_state
     mov x0, xzr
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp, #0]
-    add sp, sp, #704
-    .cfi_def_cfa_offset 0
-    ret
+    leave_frame INT_FRAME
     .cfi_endproc
 
 /* A compiled BambooJDK wrapper already knows the slot address. Like the
@@ -142,15 +156,7 @@ gw_arm64_guest_tls_dispatch:
 .Lfast_full_entry:
 gw_arm64_fast_callin:
     .cfi_startproc
-    sub sp, sp, #768
-    .cfi_def_cfa_offset 768
-    stp x29, x30, [sp, #0]
-    .cfi_offset x29, -768
-    .cfi_offset x30, -760
-    stp x19, x20, [sp, #16]
-    .cfi_offset x19, -752
-    .cfi_offset x20, -744
-    mov x29, sp
+    enter_frame FULL_FRAME
     bic x19, x17, #3               /* Untag the full-entry binding. */
 
     /* Save incoming JNI argument registers (x1..x7, d0..d7). */
@@ -163,12 +169,10 @@ gw_arm64_fast_callin:
     stp d4, d5, [sp, #128]
     stp d6, d7, [sp, #144]
 
-    /* void *gw_fast_callin_enter(b, env, xregs, &state, cache) */
-    mov x4, x15
-    mov x1, x0
-    mov x0, x19
-    add x2, sp, #32
-    add x3, sp, #160
+    /* Keep env in x0. Saved arguments stay private to this frame. */
+    mov x1, x19
+    add x2, sp, #160
+    mov x3, x15
     tbnz x17, #1, .Lfast_stack_args
     bl gw_fast_callin_enter
 .Lfast_entered:
@@ -200,8 +204,7 @@ gw_arm64_fast_callin:
 
     mrs x13, fpsr
     mrs x12, fpcr
-    mov x2, x0
-    mov x0, x19
+    mov x2, x19                     /* raw result stays in x0 */
     /* Restore Host x18 BEFORE moving sp back onto the Host stack. */
     ldr x18, [x20, #120]
     ldp x10, x11, [x20, #192]
@@ -221,28 +224,21 @@ gw_arm64_fast_callin:
     bl gw_fast_callin_leave
 
     ldr d0, [sp, #96]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp, #0]
-    add sp, sp, #768
-    .cfi_def_cfa_offset 0
-    ret
+    .cfi_remember_state
+    leave_frame FULL_FRAME
 
 /* Only entries with stacked arguments need the original Host SP.
  * The low tag bit already selected this frame before the SP changed. */
 .Lfast_stack_args:
-    .cfi_def_cfa_offset 768
-    add x5, sp, #768
+    .cfi_restore_state
+    add x4, sp, #FULL_FRAME
     bl gw_fast_stack_enter
     b .Lfast_entered
 
 .Lfast_abort:
     mov x0, xzr
     fmov d0, xzr
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp, #0]
-    add sp, sp, #768
-    .cfi_def_cfa_offset 0
-    ret
+    leave_frame FULL_FRAME
     .cfi_endproc
 .size gw_arm64_fast_callin, .-gw_arm64_fast_callin
 
@@ -256,11 +252,7 @@ gw_arm64_fast_callin:
 .type gw_arm64_callin_command, %function
 gw_arm64_callin_command:
     .cfi_startproc
-    sub sp, sp, #64
-    .cfi_def_cfa_offset 64
-    stp x29, x30, [sp, #0]
-    stp x19, x20, [sp, #16]
-    mov x29, sp
+    enter_frame 48
     mov x19, x0                     /* ctx */
 
     ldr x9, [x19, #0]               /* prev_host_sp */
@@ -275,10 +267,9 @@ gw_arm64_callin_command:
 
     sub x10, x10, #16
     and x10, x10, #-16
-    mov x16, x1
     mov x0, x2
     mov sp, x10
-    blr x16
+    blr x1
 
     ldr x18, [x19, #120]
     ldp x12, x13, [x19, #192]
@@ -298,11 +289,7 @@ gw_arm64_callin_command:
     str x9, [x19, #0]
     str x10, [x19, #256]
 
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp, #0]
-    add sp, sp, #64
-    .cfi_def_cfa_offset 0
-    ret
+    leave_frame 48
     .cfi_endproc
 .size gw_arm64_callin_command, .-gw_arm64_callin_command
 

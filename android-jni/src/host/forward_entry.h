@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 #include <jni.h>
 
 /* A full ARM64 entry copies whole JNI slots below the suspended Guest SP.
@@ -15,6 +16,31 @@ static inline uintptr_t gw_arm64_argument_sp(uintptr_t low, uintptr_t high,
       top - low < area + 16 * 1024)
     return 0;
   return top - area;
+}
+
+/* Disjoint Host and Guest stacks. Fixed-size copies let Clang use paired
+   Q registers. Keep long argument lists on libc's bulk copy path and
+   never read the padding used to align the outgoing SP. */
+static inline void gw_arm64_copy_arguments(void *out, const void *in,
+                                           uint8_t words) {
+  unsigned char *dst = out;
+  const unsigned char *src = in;
+  if (words > 16) {
+    memcpy(dst, src, words * sizeof(uint64_t));
+    return;
+  }
+  while (words >= 4) {
+    memcpy(dst, src, 32);
+    dst += 32;
+    src += 32;
+    words -= 4;
+  }
+  if (words & 2) {
+    memcpy(dst, src, 16);
+    dst += 16;
+    src += 16;
+  }
+  if (words & 1) memcpy(dst, src, 8);
 }
 
 struct gw_forward_frame {
