@@ -64,21 +64,39 @@ const File = extern struct {
         if (self.cursor >= self.count) self.cursor = 0;
     }
 
-    fn pruneSignals(self: *File, ops: *const Ops) void {
-        var i = self.count;
-        while (i > 0) {
+    // Retire in reverse order, then compact once from the first gap. Every
+    // live source has either a signal cookie or a child epoll. Clearing
+    // both marks a retired source without allocating under the writer.
+    fn prune(self: *File, child: ?*const File, ops: *const Ops) void {
+        const watches = self.live();
+        var first = watches.len;
+        var cursor = self.cursor;
+        var i = watches.len;
+        while (i != 0) {
             i -= 1;
-            const cookie = self.watches.?[i].cookie;
-            if (cookie != 0 and ops.signal_exists(cookie) == 0) self.erase(i, ops);
-        }
-    }
+            const watch = &watches[i];
+            const remove = if (child) |dead|
+                watch.child == dead
+            else
+                watch.cookie != 0 and ops.signal_exists(watch.cookie) == 0;
+            if (!remove) continue;
 
-    fn removeChild(self: *File, child: *const File, ops: *const Ops) void {
-        var i = self.count;
-        while (i > 0) {
-            i -= 1;
-            if (self.watches.?[i].child == child) self.erase(i, ops);
+            retire(watch.*, ops);
+            watch.child = null;
+            watch.cookie = 0;
+            first = i;
+            if (i < self.cursor) cursor -= 1;
         }
+        if (first == watches.len) return;
+
+        var kept = first;
+        for (watches[first + 1 ..]) |*watch| {
+            if (watch.child == null and watch.cookie == 0) continue;
+            watches[kept] = watch.*;
+            kept += 1;
+        }
+        self.count = kept;
+        self.cursor = if (cursor < kept) cursor else 0;
     }
 
     fn destroy(self: *File, ops: *const Ops) void {
@@ -132,7 +150,7 @@ fn attach(head: *?*File, count: *usize, fd: c_int, out: *?*File, ops: *const Ops
 const Action = enum(c_int) { add = epoll.CTL_ADD, delete = epoll.CTL_DEL, modify = epoll.CTL_MOD, _ };
 
 fn change(file: *File, revision: *u64, epfd: c_int, action: Action, input: *const Watch, user: ?*const anyopaque, ops: *const Ops) callconv(.c) c_int {
-    file.pruneSignals(ops);
+    file.prune(null, ops);
     var index: usize = 0;
     for (file.live()) |*watch| {
         if (watch.sameSource(input)) break;
@@ -195,7 +213,7 @@ fn reap(head: *?*File, count: *usize, ops: *const Ops) callconv(.c) c_int {
         _ = @atomicRmw(usize, count, .Sub, 1, .release);
         removed = true;
         var parent = head.*;
-        while (parent) |item| : (parent = item.next) item.removeChild(file, ops);
+        while (parent) |item| : (parent = item.next) item.prune(file, ops);
         file.destroy(ops);
     }
     return @intFromBool(removed);
@@ -205,7 +223,7 @@ fn stop(head: *?*File, count: *usize, ops: *const Ops) callconv(.c) c_int {
     _ = reap(head, count, ops);
     var next = head.*;
     while (next) |file| : (next = file.next) {
-        file.pruneSignals(ops);
+        file.prune(null, ops);
         if (file.count != 0) return @intFromEnum(linux.E.BUSY);
     }
     while (head.*) |file| {
@@ -226,4 +244,58 @@ comptime {
     @export(&change, .{ .name = "gw_epoll_watch_change", .visibility = .hidden });
     @export(&reap, .{ .name = "gw_epoll_registry_reap", .visibility = .hidden });
     @export(&stop, .{ .name = "gw_epoll_registry_stop", .visibility = .hidden });
+}
+
+test "batch pruning preserves reverse retirement, order and next delivery" {
+    const Hooks = struct {
+        var closed: u32 = 0;
+
+        fn close(fd: c_int) callconv(.c) void {
+            closed = (closed << 4) | @as(u32, @intCast(fd));
+        }
+
+        fn exists(cookie: u64) callconv(.c) c_int {
+            return @intFromBool(cookie != 1);
+        }
+    };
+    var ops: Ops = undefined;
+    ops.close_probe = Hooks.close;
+    ops.signal_exists = Hooks.exists;
+    var child = std.mem.zeroes(File);
+    inline for (.{ false, true }) |remove_child| {
+        for (0..256) |bits| {
+            for (0..8) |cursor| {
+                var one = std.mem.zeroes([8]Watch);
+                for (&one, 0..) |*watch, i| {
+                    const remove = bits & (@as(usize, 1) << @intCast(i)) != 0;
+                    watch.probe = @intCast(i + 1);
+                    if (remove == remove_child) {
+                        watch.child = &child;
+                    } else {
+                        watch.cookie = if (remove) 1 else 2;
+                    }
+                }
+                var batch = one;
+                var expected = std.mem.zeroes(File);
+                expected.watches = &one;
+                expected.count = one.len;
+                expected.cursor = cursor;
+                var actual = expected;
+                actual.watches = &batch;
+                Hooks.closed = 0;
+                var index: usize = one.len;
+                while (index > 0) {
+                    index -= 1;
+                    if (bits & (@as(usize, 1) << @intCast(index)) != 0) expected.erase(index, &ops);
+                }
+                const closed = Hooks.closed;
+                Hooks.closed = 0;
+                actual.prune(if (remove_child) &child else null, &ops);
+                try std.testing.expectEqual(closed, Hooks.closed);
+                try std.testing.expectEqual(expected.count, actual.count);
+                try std.testing.expectEqual(expected.cursor, actual.cursor);
+                for (expected.live(), actual.live()) |a, b| try std.testing.expectEqual(a.probe, b.probe);
+            }
+        }
+    }
 }

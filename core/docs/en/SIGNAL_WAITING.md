@@ -483,12 +483,22 @@ epoll watches. Logical publications use a private waiter notification. The
 caller resamples the queues before reporting an event, retaining its original
 deadline and temporary signal mask across internal wakeups.
 
+Each adapter reserves four 4 KiB slots for descriptor leases and clears
+each slot before reuse. Deeper nesting and concurrent calls can still use
+anonymous mappings. Both paths share the same cancellation and unwind logic.
+A zero timeout skips deadline sampling. The adapter imports `readv` metadata
+in groups of up to 64 vectors before dequeuing any signal, so record output
+can overlap the caller's vector array.
+
 Each Guest signalfd keeps a peer endpoint to observe the last kernel close.
 Large tables register these private peers with the runtime's epoll monitor.
 A zero-timeout check then finds hangups without polling every live peer.
 The runtime verifies monitor identity and peer cookies before retirement.
 Small tables, incomplete registrations and uncertain monitor identities use
-batched poll instead. Removing entries can still move the sorted array.
+batched poll instead. A hash index maps each cookie to a dense slot. Removing
+an entry moves at most the last slot and repairs its index under the writer.
+The fallback scans backwards so a moved entry has already been checked.
+The index uses eight bytes per slot and is rebuilt when the table grows.
 
 Epoll watches follow Linux's open-file-description and descriptor-number
 key. An OFD lock identifies epoll aliases and lets the runtime retire watches
@@ -497,6 +507,12 @@ An in-flight read or epoll wait keeps the original description alive until it
 finishes or unwinds. Poll and select resolve numbers again after a concurrent
 close or replacement. A reused number cannot inherit readiness from the old
 signal description.
+
+Poll stops at the first readable epoll watch. Nested edge checks still
+compute the newest ready revision. A scan checks up to 32 private probes
+at once and reuses only negative results within that pass. Delivery drains
+a probe only after copying its event. Removing several stale watches keeps
+the original order and round-robin cursor in one compaction pass.
 
 An application can pass the descriptor to Host code using the bootstrap
 interposer. The calling native TID sees its own directed Guest queue when it

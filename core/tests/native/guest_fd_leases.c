@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -121,7 +122,7 @@ static void descriptor_and_storage(void) {
   assert(read(held, &value, 1) == 1 && value == 'X');
 
   void *first = gw_guest_fd_lease_reserve(lease, 5);
-  assert(first && live_maps == 1);
+  assert(first && !live_maps);
   memcpy(first, "kept", 5);
   fail_allocation = 1;
   size_t capacity = 4096 - sizeof(*lease);
@@ -131,7 +132,7 @@ static void descriptor_and_storage(void) {
   fail_allocation = 0;
   void *grown = gw_guest_fd_lease_reserve(lease, capacity + 1);
   assert(grown && !memcmp(grown, "kept", 5) && lease->size == capacity + 1 &&
-         live_maps == 2);
+         live_maps == 1);
 
   lease->retire = record_retirement;
   lease->subscribed = 1;
@@ -142,6 +143,69 @@ static void descriptor_and_storage(void) {
   assert(!close(endpoints[1]));
   assert(gw_guest_fd_lease_open(&lease, &target, held, 42) == -EBADF);
   assert(!lease && !live_maps);
+}
+
+/* Force the inline slots, then a failed and a successful fallback. A
+ * duplicate failure and a nonlocal unwind must also release their slots. */
+static void check_reuse(void) {
+  struct gw_guest_fd_lease *loans[5] = {0};
+  fail_allocation = 1;
+  for (int i = 0; i < 4; ++i) {
+    assert(!gw_guest_fd_lease_open(&loans[i], &target, -1, i));
+    unsigned char *data = gw_guest_fd_lease_reserve(loans[i], 256);
+    assert(data);
+    for (int j = 0; j < 256; ++j) {
+      assert(!data[j]);
+    }
+    memset(data, i + 1, 256);
+  }
+  assert(gw_guest_fd_lease_open(&loans[4], &target, -1, 4) == -ENOMEM);
+  assert(!loans[4] && !live_maps);
+  fail_allocation = 0;
+  assert(!gw_guest_fd_lease_open(&loans[4], &target, -1, 4));
+  assert(live_maps == 1);
+  for (int i = 0; i < 4; ++i) {
+    unsigned char *data = loans[i]->storage;
+    assert(data[0] == i + 1 && data[255] == i + 1);
+    gw_guest_fd_lease_drop(&loans[i]);
+  }
+  gw_guest_fd_lease_drop(&loans[4]);
+  assert(!live_maps);
+}
+
+static pthread_barrier_t gate;
+
+static void *hold_slot(void *context) {
+  unsigned char value = *(unsigned char *)context;
+  for (int i = 0; i < 128; ++i) {
+    struct gw_guest_fd_lease *loan = NULL;
+    assert(!gw_guest_fd_lease_open(&loan, &target, -1, i));
+    unsigned char *data = gw_guest_fd_lease_reserve(loan, 4000);
+    assert(data && !data[0] && !data[3999]);
+    memset(data, value, 4000);
+    pthread_barrier_wait(&gate);
+    for (int j = 0; j < 4000; ++j) {
+      assert(data[j] == value);
+    }
+    gw_guest_fd_lease_drop(&loan);
+    pthread_barrier_wait(&gate);
+  }
+  return NULL;
+}
+
+static void check_concurrent(void) {
+  unsigned char values[] = {1, 2, 3, 4};
+  pthread_t threads[4];
+  fail_allocation = 1;
+  assert(!pthread_barrier_init(&gate, NULL, 4));
+  for (int i = 0; i < 4; ++i) {
+    assert(!pthread_create(&threads[i], NULL, hold_slot, &values[i]));
+  }
+  for (int i = 0; i < 4; ++i) {
+    assert(!pthread_join(threads[i], NULL));
+  }
+  assert(!pthread_barrier_destroy(&gate));
+  fail_allocation = 0;
 }
 
 static void scoped_retirement(void) {
@@ -176,6 +240,9 @@ static void scoped_retirement(void) {
 
 int main(void) {
   descriptor_and_storage();
+  check_reuse();
+  check_concurrent();
   scoped_retirement();
+  check_reuse();
   puts("{\"result\":\"PASS\",\"fd_lease_retirements\":7}");
 }

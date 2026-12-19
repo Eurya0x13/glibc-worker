@@ -140,26 +140,50 @@ static int vector_layout(void) {
   return result;
 }
 
-static size_t position(uint64_t cookie) {
-  struct gw_guest_fd_state *state = gw_guest_fds_state();
-  size_t low = 0, high = state->count;
-  while (low < high) {
-    size_t middle = low + (high - low) / 2;
-    if (state->descriptors[middle].cookie < cookie) {
-      low = middle + 1;
-    } else {
-      high = middle;
-    }
+/* The mapping holds a dense descriptor array followed by one bucket and
+ * one chain link per slot. One-based links use zero-filled mmap as empty.
+ * A cookie, never an array index, survives release of the writer. */
+struct cookie_index {
+  uint32_t head, next;
+};
+
+static size_t table_bytes(size_t capacity) {
+  return capacity * (sizeof(struct signal_fd) + sizeof(struct cookie_index));
+}
+
+static struct cookie_index *links(struct gw_guest_fd_state *state) {
+  return (struct cookie_index *)(state->descriptors + state->capacity);
+}
+
+static size_t bucket(uint64_t cookie, size_t capacity) {
+  cookie ^= cookie >> 32;
+  cookie *= UINT64_C(0x9e3779b97f4a7c15);
+  return (cookie ^ (cookie >> 32)) & (capacity - 1);
+}
+
+static void insert(struct gw_guest_fd_state *state, size_t index) {
+  struct cookie_index *map = links(state);
+  size_t key = bucket(state->descriptors[index].cookie, state->capacity);
+  map[index].next = map[key].head;
+  map[key].head = (uint32_t)(index + 1);
+}
+
+static uint32_t *lookup(struct gw_guest_fd_state *state, uint64_t cookie) {
+  struct cookie_index *map = links(state);
+  uint32_t *link = &map[bucket(cookie, state->capacity)].head;
+  while (*link && state->descriptors[*link - 1].cookie != cookie) {
+    link = &map[*link - 1].next;
   }
-  return low;
+  return link;
 }
 
 static struct signal_fd *find(uint64_t cookie) {
   struct gw_guest_fd_state *state = gw_guest_fds_state();
-  size_t index = position(cookie);
-  return index < state->count && state->descriptors[index].cookie == cookie
-             ? &state->descriptors[index]
-             : NULL;
+  if (!state->capacity) {
+    return NULL;
+  }
+  uint32_t link = *lookup(state, cookie);
+  return link ? &state->descriptors[link - 1] : NULL;
 }
 
 /* Keep small tables on batched ppoll. Larger ones reuse the private eventpoll.
@@ -204,29 +228,29 @@ static void track_peer(struct gw_guest_fd_state *state,
   state->peer_watches = -1;
 }
 
-struct retired_range {
-  size_t first, end;
-};
-
-static void close_peer(struct signal_fd *fds, size_t index,
-                       struct retired_range *range) {
-  struct signal_fd *fd = &fds[index];
-  syscall(SYS_close, fd->peer);
-  if (fd->native >= 0) {
-    syscall(SYS_close, fd->native);
+/* Repair the moved entry's link after unlinking the victim: both can
+ * belong to the same chain, in either order. Publish the count only once
+ * the entire reap (including any fallback) has completed. */
+static void close_peer(struct gw_guest_fd_state *state, uint32_t *link,
+                       size_t *live) {
+  struct signal_fd *fds = state->descriptors;
+  struct cookie_index *map = links(state);
+  size_t index = *link - 1;
+  syscall(SYS_close, fds[index].peer);
+  if (fds[index].native >= 0) {
+    syscall(SYS_close, fds[index].native);
   }
-  fd->peer = -1;
-  if (index < range->first) {
-    range->first = index;
-  }
-  if (index >= range->end) {
-    range->end = index + 1;
+  *link = map[index].next;
+  size_t last = --*live;
+  if (index != last) {
+    *lookup(state, fds[last].cookie) = (uint32_t)(index + 1);
+    fds[index] = fds[last];
+    map[index].next = map[last].next;
   }
 }
 
-/* Keep cookies sorted until the last lookup. An entry marked with peer -1
- * is already closed, even if a later event forces the poll fallback. */
-static int reap_watches(struct signal_fd *fds, struct retired_range *range) {
+static int reap_watches(struct gw_guest_fd_state *state, size_t *live) {
+  struct signal_fd *fds = state->descriptors;
   int monitor = gw_guest_peer_monitor(fds[0].native, 0);
   if (monitor < 0) {
     return -1;
@@ -240,12 +264,15 @@ static int reap_watches(struct signal_fd *fds, struct retired_range *range) {
       return -1;
     }
     for (int i = 0; i < n; ++i) {
-      struct signal_fd *fd = find(events[i].data.u64);
-      if (!(events[i].events & EPOLLHUP) || !fd || fd->peer < 0 ||
-          socket_cookie(fd->peer) != fd->peer_cookie) {
+      uint32_t *link = lookup(state, events[i].data.u64);
+      if (!(events[i].events & EPOLLHUP) || !*link) {
         return -1;
       }
-      close_peer(fds, fd - fds, range);
+      struct signal_fd *fd = &fds[*link - 1];
+      if (socket_cookie(fd->peer) != fd->peer_cookie) {
+        return -1;
+      }
+      close_peer(state, link, live);
     }
     /* Closing the last peer reference removes its level-triggered watch.
      * A stale event cannot cause an infinite loop: it fails validation. */
@@ -257,15 +284,15 @@ static int reap_watches(struct signal_fd *fds, struct retired_range *range) {
 
 /* Probe all peers on small tables or if epoll coverage is incomplete.
  * A private fd table can have an unrelated description at the same number. */
-static void scan_peers(struct signal_fd *fds, size_t count,
-                       struct retired_range *range) {
+static void scan_peers(struct gw_guest_fd_state *state, size_t *live) {
+  struct signal_fd *fds = state->descriptors;
   struct pollfd peers[32];
   size_t limit = sizeof peers / sizeof peers[0];
-  for (size_t base = 0; base < count;) {
-    size_t n = count - base;
-    if (n > limit) {
-      n = limit;
-    }
+  /* Scan backwards: a swapped-in survivor has already been checked.
+   * Lower indices still match the results returned by ppoll. */
+  for (size_t end = *live; end;) {
+    size_t n = end < limit ? end : limit;
+    size_t base = end - n;
     for (size_t i = 0; i < n; ++i) {
       peers[i] = (struct pollfd){.fd = fds[base + i].peer};
     }
@@ -278,42 +305,29 @@ static void scan_peers(struct signal_fd *fds, size_t count,
       continue;
     }
     if (ready > 0) {
-      for (size_t i = 0; i < n; ++i) {
+      for (size_t i = n; i-- > 0;) {
         struct signal_fd *fd = &fds[base + i];
         if ((peers[i].revents & POLLHUP) &&
             socket_cookie(fd->peer) == fd->peer_cookie) {
-          close_peer(fds, base + i, range);
+          close_peer(state, lookup(state, fd->cookie), live);
         }
       }
     }
-    base += n;
+    end = base;
   }
 }
 
 int gw_guest_signalfd_reap(void) {
   struct gw_guest_fd_state *state = gw_guest_fds_state();
-  struct signal_fd *fds = state->descriptors;
   const size_t count = state->count;
-  struct retired_range range = {.first = count};
+  size_t retained = count;
   if (count < probe_threshold || state->peer_watches <= 0 ||
-      reap_watches(fds, &range) < 0) {
-    scan_peers(fds, count, &range);
+      reap_watches(state, &retained) < 0) {
+    scan_peers(state, &retained);
   }
-  if (range.first == count) {
+  if (retained == count) {
     return 0;
   }
-
-  /* Inspect only the span between removals. A single close can move
-   * the untouched suffix in one memmove, without scanning its entries. */
-  size_t retained = range.first;
-  for (size_t i = range.first + 1; i < range.end; ++i) {
-    if (fds[i].peer >= 0) {
-      fds[retained++] = fds[i];
-    }
-  }
-  size_t tail = count - range.end;
-  memmove(fds + retained, fds + range.end, tail * sizeof *fds);
-  retained += tail;
   if (!retained) {
     state->peer_watches = 0;
   }
@@ -321,17 +335,29 @@ int gw_guest_signalfd_reap(void) {
   return 1;
 }
 
-uint64_t gw_guest_signalfd_probe(int descriptor, int *is_socket) {
+static struct signal_fd *probe(int descriptor, int *is_socket) {
   struct gw_guest_fd_state *state = gw_guest_fds_state();
   uint64_t cookie = state->count ? socket_cookie(descriptor) : 0;
   if (is_socket) {
     *is_socket = cookie != 0;
   }
-  return cookie && find(cookie) ? cookie : 0;
+  return cookie ? find(cookie) : NULL;
+}
+
+int gw_guest_signalfd_probe(int descriptor, int *is_socket, uint64_t *mask,
+                            int *native) {
+  struct signal_fd *fd = probe(descriptor, is_socket);
+  if (!fd) {
+    return 0;
+  }
+  *mask = fd->mask;
+  *native = fd->native;
+  return 1;
 }
 
 uint64_t gw_guest_signalfd_cookie(int descriptor) {
-  return gw_guest_signalfd_probe(descriptor, NULL);
+  struct signal_fd *fd = probe(descriptor, NULL);
+  return fd ? fd->cookie : 0;
 }
 
 int gw_guest_signalfd_mask(uint64_t cookie, uint64_t *mask) {
@@ -353,22 +379,26 @@ static int reserve(void) {
   if (state->count < state->capacity) {
     return 0;
   }
-  if (state->capacity > SIZE_MAX / 2 / sizeof *state->descriptors) {
+  if (state->capacity > UINT32_MAX / 2 ||
+      state->capacity > SIZE_MAX / 2 / table_bytes(1)) {
     return EOVERFLOW;
   }
   size_t next = state->capacity ? 2 * state->capacity : 16;
   struct signal_fd *entries =
-      mmap(NULL, next * sizeof *entries, PROT_READ | PROT_WRITE,
+      mmap(NULL, table_bytes(next), PROT_READ | PROT_WRITE,
            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (entries == MAP_FAILED) {
     return errno;
   }
   if (state->descriptors) {
     memcpy(entries, state->descriptors, state->count * sizeof *entries);
-    munmap(state->descriptors, state->capacity * sizeof *entries);
+    munmap(state->descriptors, table_bytes(state->capacity));
   }
   state->descriptors = entries;
   state->capacity = next;
+  for (size_t i = 0, count = state->count; i < count; ++i) {
+    insert(state, i);
+  }
   return 0;
 }
 
@@ -423,10 +453,9 @@ static int create(uint64_t mask, uint64_t shared_mask, int flags) {
     return -error;
   }
 
-  size_t index = position(entry.cookie);
-  memmove(state->descriptors + index + 1, state->descriptors + index,
-          (state->count - index) * sizeof *state->descriptors);
+  size_t index = state->count;
   state->descriptors[index] = entry;
+  insert(state, index);
   atomic_fetch_add_explicit(&state->count, 1, memory_order_release);
   track_peer(state, &entry);
   return pair[0];
@@ -446,7 +475,7 @@ int gw_guest_signalfd(struct gw_signal_target *target, int descriptor,
     uint64_t mask;
     int error = flags & ~(SFD_NONBLOCK | SFD_CLOEXEC)
                     ? EINVAL
-                    : gw_signal_user_copy_in(&mask, set, sizeof mask);
+                    : gw_signal_user_copy_in_blocked(&mask, set, sizeof mask);
     if (error) {
       result = -error;
     } else {
@@ -527,7 +556,7 @@ static int copy_record(struct read_output *out,
     }
     void *destination =
         (void *)((uintptr_t)out->vector->iov_base + out->offset);
-    int error = gw_signal_user_copy_out(destination, bytes, length);
+    int error = gw_signal_user_copy_out_blocked(destination, bytes, length);
     if (error) {
       return error;
     }
@@ -558,8 +587,12 @@ static int identify(struct gw_signal_target *target, struct signal_read *read,
       result = -EBADF;
     } else {
       long flags = syscall(SYS_fcntl, borrowed, F_GETFL, 0);
-      read->nonblocking = (flags & O_NONBLOCK) != 0;
-      result = 1;
+      if (flags < 0) {
+        result = -errno;
+      } else {
+        read->nonblocking = (flags & O_NONBLOCK) != 0;
+        result = 1;
+      }
     }
   }
   gw_guest_fds_unlock();
@@ -721,12 +754,20 @@ static ssize_t read_vector(struct gw_signal_target *target,
     return -EINVAL;
   }
   struct iovec vectors[count];
-  size_t left = max_read(), total = 0;
-  for (int i = 0; i < count; ++i) {
-    error = gw_signal_user_copy_in(&vectors[i], user + i, sizeof *vectors);
+
+  /* Amortize the scratch identity check and signal mask changes. Bound
+   * each writer section to eight transfers, even for an IOV_MAX import. */
+  enum { batch = 8 * sizeof(siginfo_t) / sizeof(struct iovec) };
+
+  for (int i = 0; i < count; i += batch) {
+    int n = count - i < batch ? count - i : batch;
+    error = gw_signal_user_copy_in(&vectors[i], user + i, n * sizeof *vectors);
     if (error) {
       return -error;
     }
+  }
+  size_t left = max_read(), total = 0;
+  for (int i = 0; i < count; ++i) {
     if (vectors[i].iov_len > left) {
       vectors[i].iov_len = left;
     }
@@ -770,7 +811,7 @@ int gw_guest_signalfd_stop(void) {
   if (!error) {
     state->closed = 1;
     if (state->descriptors) {
-      munmap(state->descriptors, state->capacity * sizeof *state->descriptors);
+      munmap(state->descriptors, table_bytes(state->capacity));
       state->descriptors = NULL;
       state->capacity = 0;
     }

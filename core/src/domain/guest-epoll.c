@@ -178,7 +178,7 @@ static int signal_exists(uint64_t cookie) {
 
 static int copy_event(struct epoll_event *out,
                       const struct epoll_event *event) {
-  return gw_signal_user_copy_in(out, event, sizeof *out);
+  return gw_signal_user_copy_in_blocked(out, event, sizeof *out);
 }
 
 static int attach(int fd, struct epoll_file **output) {
@@ -320,13 +320,9 @@ static uint32_t readable_events(const struct epoll_source *watch) {
   return watch->event.events & (watch->child ? EPOLLIN | EPOLLRDNORM : EPOLLIN);
 }
 
-static int watch_ready(struct epoll_source *watch,
-                       const struct gw_signal_poll_sample *sample,
-                       uint64_t *child_revision) {
-  if (watch->disabled || !readable_events(watch)) {
-    return 0;
-  }
-
+static int logical_ready(struct epoll_source *watch,
+                         const struct gw_signal_poll_sample *sample,
+                         uint64_t *child_revision) {
   uint64_t mask;
   int logical;
   if (watch->child) {
@@ -335,9 +331,6 @@ static int watch_ready(struct epoll_source *watch,
   } else {
     logical = gw_guest_signalfd_mask(watch->cookie, &mask) &&
               (sample->pending & mask);
-  }
-  if (probe_ready(watch->probe)) {
-    return 1;
   }
 
   /* Linux signalfd uses a shared waitqueue. Each actual enqueue or mask
@@ -351,13 +344,64 @@ static int watch_ready(struct epoll_source *watch,
                      *child_revision > watch->observed);
 }
 
+/* Only cache negative native readiness within one pass under the writer.
+ * A positive batch, or one rejected after RLIMIT_NOFILE shrank, switches
+ * back to individual probes. Never report an event from a stale batch. */
+struct probe_scan {
+  size_t quiet_end;
+  int individual;
+};
+
+static int scan_native(struct epoll_file *file, size_t index,
+                       struct probe_scan *scan) {
+  if (index < scan->quiet_end) {
+    return 0;
+  }
+  if (!scan->individual && file->count - index > 1) {
+    struct pollfd probes[32];
+    size_t n = file->count - index;
+    if (n > sizeof probes / sizeof probes[0]) {
+      n = sizeof probes / sizeof probes[0];
+    }
+    for (size_t i = 0; i < n; ++i) {
+      struct epoll_source *watch = &file->watches[index + i];
+      probes[i] = (struct pollfd){
+          .fd = !watch->disabled && readable_events(watch) ? watch->probe : -1,
+          .events = POLLIN};
+    }
+    struct timespec zero = {0};
+    long ready = syscall(SYS_ppoll, probes, n, &zero, NULL, 8);
+    if (!ready) {
+      scan->quiet_end = index + n;
+      return 0;
+    }
+    scan->individual = 1;
+    if (ready > 0) {
+      return probes[0].revents & POLLIN;
+    }
+  }
+  return probe_ready(file->watches[index].probe);
+}
+
+static int watch_ready(struct epoll_file *file, size_t index,
+                       const struct gw_signal_poll_sample *sample,
+                       uint64_t *child_revision, struct probe_scan *scan) {
+  struct epoll_source *watch = &file->watches[index];
+  /* Event delivery still drains the private probe after successful copy,
+   * including when logical and native edges coincide. */
+  return !watch->disabled && readable_events(watch) &&
+         (logical_ready(watch, sample, child_revision) ||
+          scan_native(file, index, scan));
+}
+
 static uint64_t ready_revision(struct epoll_file *file,
                                const struct gw_signal_poll_sample *sample) {
   uint64_t latest = 0;
+  struct probe_scan scan = {0};
   for (size_t i = 0; i < file->count; ++i) {
     struct epoll_source *watch = &file->watches[i];
     uint64_t child = 0;
-    if (watch_ready(watch, sample, &child)) {
+    if (watch_ready(file, i, sample, &child, &scan)) {
       uint64_t ready = watch->revision > child ? watch->revision : child;
       if (ready > latest) {
         latest = ready;
@@ -369,7 +413,19 @@ static uint64_t ready_revision(struct epoll_file *file,
 
 int gw_guest_epoll_ready(int fd, const struct gw_signal_poll_sample *sample) {
   struct epoll_file *file = find(fd);
-  return file && ready_revision(file, sample);
+  if (!file) {
+    return 0;
+  }
+  /* Poll needs just one readable watch. Nested edges still compute the
+   * newest child revision, without moving any delivery cursor. */
+  struct probe_scan scan = {0};
+  for (size_t i = 0; i < file->count; ++i) {
+    uint64_t child = 0;
+    if (watch_ready(file, i, sample, &child, &scan)) {
+      return 1;
+    }
+  }
+  return 0;
 }
 
 static int native_events(int epfd, struct epoll_event *events, int maxevents) {
@@ -384,18 +440,24 @@ static int logical_events(struct epoll_file *file, struct epoll_event *user,
     return 0;
   }
   int written = 0;
+  struct probe_scan scan = {0};
   size_t index = file->cursor;
   for (size_t visited = 0; visited < file->count; ++visited) {
     struct epoll_source *watch = &file->watches[index];
-    index = (index + 1) % file->count;
     uint64_t child_revision = 0;
-    if (!watch_ready(watch, sample, &child_revision)) {
+    int ready = watch_ready(file, index, sample, &child_revision, &scan);
+    if (++index == file->count) {
+      index = 0;
+      scan.quiet_end = 0;
+    }
+    if (!ready) {
       continue;
     }
 
     struct epoll_event event = watch->event;
     event.events = readable_events(watch);
-    int error = gw_signal_user_copy_out(user + written, &event, sizeof event);
+    int error =
+        gw_signal_user_copy_out_blocked(user + written, &event, sizeof event);
     if (error) {
       return written ? written : -error;
     }
@@ -406,6 +468,7 @@ static int logical_events(struct epoll_file *file, struct epoll_event *user,
     watch->seen = 1;
     watch->disabled = (watch->event.events & EPOLLONESHOT) != 0;
     file->cursor = index;
+    scan.quiet_end = 0;
     if (++written == maximum) {
       break;
     }

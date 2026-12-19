@@ -20,7 +20,7 @@
 
 struct wait_clock {
   struct timespec deadline;
-  int timed;
+  int timed, immediate;
 };
 
 struct descriptor_wait {
@@ -93,6 +93,10 @@ static int start_clock(struct wait_clock *time, const struct timespec *limit) {
     return -EINVAL;
   }
 
+  if (!limit->tv_sec && !limit->tv_nsec) {
+    time->timed = time->immediate = 1;
+    return 0;
+  }
   if (clock_gettime(CLOCK_MONOTONIC, &time->deadline)) {
     return -errno;
   }
@@ -113,6 +117,10 @@ static int remaining(struct wait_clock *time, struct timespec *left) {
     return 1;
   }
 
+  if (time->immediate) {
+    *left = (struct timespec){0};
+    return 0;
+  }
   struct timespec now;
   if (clock_gettime(CLOCK_MONOTONIC, &now)) {
     return -errno;
@@ -263,10 +271,11 @@ static int poll_plan(struct gw_ready_table *table, struct descriptor_wait *wait,
      * socket type even for a native socket. Conversely, the epoll fstat
      * can exclude sockets before an unnecessary SO_COOKIE probe. */
     int readable = user->events & (POLLIN | POLLRDNORM);
-    uint64_t cookie = 0;
-    int epoll = 0;
+    uint64_t mask;
+    int native, logical = 0, epoll = 0;
     if (socket_first || !readable) {
-      cookie = gw_guest_signalfd_probe(user->fd, &socket_first);
+      logical =
+          gw_guest_signalfd_probe(user->fd, &socket_first, &mask, &native);
       if (readable && !socket_first) {
         epoll = gw_guest_epoll_valid(user->fd) == 1;
       }
@@ -274,10 +283,11 @@ static int poll_plan(struct gw_ready_table *table, struct descriptor_wait *wait,
       int may_be_socket = 1;
       epoll = gw_guest_epoll_probe(user->fd, &may_be_socket) == 1;
       if (may_be_socket) {
-        cookie = gw_guest_signalfd_probe(user->fd, &socket_first);
+        logical =
+            gw_guest_signalfd_probe(user->fd, &socket_first, &mask, &native);
       }
     }
-    if (!cookie && !epoll) {
+    if (!logical && !epoll) {
       continue;
     }
 
@@ -291,12 +301,10 @@ static int poll_plan(struct gw_ready_table *table, struct descriptor_wait *wait,
       }
       sampled = 1;
     }
-    if (cookie) {
-      uint64_t mask;
-      gw_guest_signalfd_mask(cookie, &mask);
+    if (logical) {
       user->revents = wait->sample.pending & mask ? user->events & POLLIN : 0;
       kernel->events &= POLLIN;
-      kernel->fd = kernel->events ? gw_guest_signalfd_native(cookie) : -1;
+      kernel->fd = kernel->events ? native : -1;
     } else if (gw_guest_epoll_ready(user->fd, &wait->sample)) {
       user->revents = user->events & (POLLIN | POLLRDNORM);
     }
@@ -315,11 +323,13 @@ static void *reserve_plan(struct gw_guest_fd_lease *lease, size_t size,
   return memory;
 }
 
+/* begin() blocks signals across import and result copy. A temporary
+ * wait mask applies only inside the sleep syscall or after result copy. */
 static const struct gw_ready_plan_ops plan_ops = {
     .reserve = reserve_plan,
-    .copy_in = gw_signal_user_copy_in,
-    .copy_out = gw_signal_user_copy_out,
-    .copy_revents = gw_signal_user_copy_revents,
+    .copy_in = gw_signal_user_copy_in_blocked,
+    .copy_out = gw_signal_user_copy_out_blocked,
+    .copy_revents = gw_signal_user_copy_revents_blocked,
     .epoll_probes = gw_guest_epoll_probes,
 };
 
@@ -329,6 +339,10 @@ static const struct gw_ready_plan_ops plan_ops = {
  * https://github.com/torvalds/linux/blob/v6.12/fs/proc/array.c
  */
 static size_t select_descriptors(int requested) {
+  /* The initial Linux fdtable holds at least one full bitmap word. */
+  if ((size_t)requested <= WORD_BITS) {
+    return requested;
+  }
   int fd = syscall(SYS_openat, AT_FDCWD, "/proc/thread-self/status",
                    O_RDONLY | O_CLOEXEC);
   if (fd < 0) {

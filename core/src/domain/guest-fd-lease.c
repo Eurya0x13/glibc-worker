@@ -5,6 +5,8 @@
 #include "nonlocal-mask.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <stdatomic.h>
+#include <string.h>
 #include <sys/mman.h>
 
 static __thread struct gw_guest_fd_lease *native_loans;
@@ -27,7 +29,29 @@ static const void *lease_scope(void) {
   return gw_guest_fd_scope ? gw_guest_fd_scope() : NULL;
 }
 
+/* Lease lists belong to this adapter (native TLS or the borrowed carrier).
+ * Keep a few page-sized allocations in the same image, never in a thread's
+ * stack or TLS: abandonment and reentrant callbacks can outlive a frame.
+ * A full pool falls through to mmap without waiting for another thread. */
+enum { slot_bytes = 4096, slots = 4 };
+
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "signal-safe lease allocation");
+static atomic_uint occupied;
+static _Alignas(64) unsigned char pages[slots][slot_bytes];
+
 static int allocate(size_t bytes, void **out) {
+  if (bytes == slot_bytes) {
+    unsigned used = atomic_load_explicit(&occupied, memory_order_relaxed);
+    for (unsigned i = 0; i < slots; ++i) {
+      unsigned bit = 1u << i;
+      if (!(used & bit) &&
+          !(atomic_fetch_or_explicit(&occupied, bit, memory_order_acquire) &
+            bit)) {
+        *out = pages[i];
+        return 0;
+      }
+    }
+  }
   void *mapping = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (mapping == MAP_FAILED) {
@@ -39,6 +63,14 @@ static int allocate(size_t bytes, void **out) {
 }
 
 static void unmap(void *memory, size_t bytes) {
+  uintptr_t offset = (uintptr_t)memory - (uintptr_t)pages;
+  if (bytes == slot_bytes && offset < sizeof pages) {
+    /* Restore anonymous mapping contents before making this slot available. */
+    memset(memory, 0, slot_bytes);
+    atomic_fetch_and_explicit(&occupied, ~(1u << (offset / slot_bytes)),
+                              memory_order_release);
+    return;
+  }
   munmap(memory, bytes);
 }
 
