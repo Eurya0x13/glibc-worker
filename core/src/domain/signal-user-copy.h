@@ -1,5 +1,6 @@
 #ifndef GW_SIGNAL_USER_COPY_H
 #define GW_SIGNAL_USER_COPY_H
+#include <poll.h>
 #include <stddef.h>
 #include <sys/uio.h>
 
@@ -11,6 +12,7 @@
 int gw_signal_user_copy_prepare(void);
 int gw_signal_user_copy_in(void *, const void *, size_t);
 int gw_signal_user_copy_out(void *, const void *, size_t);
+int gw_signal_user_copy_revents(void *, const struct pollfd *, size_t);
 int gw_signal_user_validate_read(void *, size_t);
 int gw_signal_user_validate_readv(const struct iovec *, int);
 #endif

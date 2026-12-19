@@ -288,6 +288,7 @@ static const struct gw_ready_plan_ops plan_ops = {
     .reserve = reserve_plan,
     .copy_in = gw_signal_user_copy_in,
     .copy_out = gw_signal_user_copy_out,
+    .copy_revents = gw_signal_user_copy_revents,
     .epoll_probes = gw_guest_epoll_probes,
 };
 

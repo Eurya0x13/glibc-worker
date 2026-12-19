@@ -24,6 +24,7 @@ struct gw_ready_plan_ops {
   void *(*reserve)(struct gw_guest_fd_lease *, size_t, int *error);
   int (*copy_in)(void *, const void *, size_t);
   int (*copy_out)(void *, const void *, size_t);
+  int (*copy_revents)(void *, const struct pollfd *, size_t);
   size_t (*epoll_probes)(int, struct pollfd *, size_t);
 };
 

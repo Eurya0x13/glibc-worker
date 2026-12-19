@@ -276,7 +276,7 @@ static unsigned exercise(int mode) {
 }
 
 static void wait_jumps(void) {
-  for (int save = 0; save <= 1; ++save) {
+  for (volatile int save = 0; save <= 1; ++save) {
     assert(!pthread_sigmask(SIG_SETMASK, &blocked, NULL));
     queue();
     jump_mode = 1;

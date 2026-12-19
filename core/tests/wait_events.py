@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--ready-poll", type=int, choices=(0, 1), default=0)
 args = parser.parse_args()
-output = ROOT / "build/test-work/wait-events"
+work = Path(os.environ.get("GW_TEST_WORK", ROOT / "build/test-work"))
+output = work / "wait-events"
 if args.ready_poll:
     output /= "ready-poll"
 output.mkdir(parents=True, exist_ok=True)

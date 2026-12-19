@@ -127,3 +127,49 @@ int gw_signal_user_copy_out(void *destination, const void *source,
                             size_t length) {
   return copy(destination, source, length, 1);
 }
+
+/* Scatter only revents. Eight entries fit Linux's inline iovec array and
+ * bound the time spent with signals blocked, even for large poll sets. */
+int gw_signal_user_copy_revents(void *destination, const struct pollfd *fds,
+                                size_t count) {
+  uintptr_t base = (uintptr_t)destination;
+  if (count > (UINTPTR_MAX - base) / sizeof(*fds)) {
+    return EFAULT;
+  }
+  base += offsetof(struct pollfd, revents);
+  if (count == 1) {
+    return copy((void *)base, &fds->revents, sizeof(fds->revents), 1);
+  }
+
+  enum { batch = 8 };
+
+  short values[batch];
+  struct iovec out[batch];
+  _Static_assert(sizeof values <= sizeof(siginfo_t), "scratch capacity");
+  int saved = errno, error = 0;
+  for (size_t offset = 0; !error && offset < count;) {
+    size_t n = count - offset;
+    if (n > batch) {
+      n = batch;
+    }
+    for (size_t j = 0; j < n; ++j) {
+      values[j] = fds[offset + j].revents;
+      out[j].iov_base = (void *)(base + (offset + j) * sizeof(*fds));
+      out[j].iov_len = sizeof(short);
+    }
+    long bytes = (long)(n * sizeof(short));
+    uint64_t mask = lock();
+    if (!available()) {
+      error = ENOTSUP;
+    } else if (syscall(SYS_pwrite64, descriptor, values, bytes, 0L) != bytes) {
+      error = EIO;
+    } else if (syscall(SYS_preadv, descriptor, out, n, 0L, 0L) != bytes) {
+      /* A short transfer already updated the writable prefix. */
+      error = EFAULT;
+    }
+    unlock(mask);
+    offset += n;
+  }
+  errno = saved;
+  return error;
+}

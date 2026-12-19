@@ -289,6 +289,10 @@ if(BUILD_TESTING)
   target_compile_options(signal_sleep_lifecycle_test PRIVATE -UNDEBUG)
   add_test(NAME signal_sleep_lifecycle COMMAND signal_sleep_lifecycle_test)
   set_tests_properties(signal_sleep_lifecycle PROPERTIES TIMEOUT 15)
+  add_executable(guest_poll_copy_test tests/native/guest_poll_copy.c)
+  target_link_libraries(guest_poll_copy_test PRIVATE signal_interpose)
+  target_compile_options(guest_poll_copy_test PRIVATE -UNDEBUG)
+  add_test(NAME guest_poll_copy COMMAND guest_poll_copy_test)
   add_executable(signal_fd_test tests/signal_fd.c)
   add_library(signal_close_backend SHARED tests/signal_close_backend.c)
   target_link_libraries(signal_close_backend PRIVATE ${CMAKE_DL_LIBS})
@@ -338,6 +342,9 @@ if(BUILD_TESTING)
     add_test(NAME ${probe} COMMAND ${Python3_EXECUTABLE}
              ${CMAKE_CURRENT_SOURCE_DIR}/tests/${probe}.py)
   endforeach()
+  # Concurrent build trees must not relink probes another CTest is running.
+  set_tests_properties(wait_events rpc_handoff ready_poll PROPERTIES
+    ENVIRONMENT "GW_TEST_WORK=${CMAKE_CURRENT_BINARY_DIR}/test-work")
 endif()
 
 include(GNUInstallDirs)

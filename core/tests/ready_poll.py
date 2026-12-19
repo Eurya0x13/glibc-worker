@@ -6,7 +6,8 @@ import subprocess
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-output = root / "build/test-work/ready-poll"
+work = Path(os.environ.get("GW_TEST_WORK", root / "build/test-work"))
+output = work / "ready-poll"
 output.mkdir(parents=True, exist_ok=True)
 results = []
 for ready in (0, 1):

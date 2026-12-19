@@ -23,6 +23,7 @@ const Operations = extern struct {
     reserve: *const fn (*Lease, usize, *c_int) callconv(.c) ?*anyopaque,
     copy_in: *const fn (*anyopaque, *const anyopaque, usize) callconv(.c) c_int,
     copy_out: *const fn (*anyopaque, *const anyopaque, usize) callconv(.c) c_int,
+    copy_revents: *const fn (*anyopaque, [*]const PollFd, usize) callconv(.c) c_int,
     epoll_probes: *const fn (c_int, ?[*]PollFd, usize) callconv(.c) usize,
 };
 
@@ -176,15 +177,8 @@ fn evaluate(table: *Table, select: c_int) callconv(.c) c_int {
 
 fn copy(table: *const Table, user: ?*anyopaque, ops: *const Operations) callconv(.c) c_int {
     const output = user orelse return table.sets.store(ops);
-    const base = @intFromPtr(output);
-    for (table.requested.?[0..table.count], 0..) |*request, index| {
-        // The input span was already checked by the native user-copy adapter.
-        // Only revents is copied back, leaving descriptor and interest intact.
-        const address = base + index * @sizeOf(PollFd) + @offsetOf(PollFd, "revents");
-        const error_code = ops.copy_out(@ptrFromInt(address), &request.revents, @sizeOf(c_short));
-        if (error_code != 0) return -error_code;
-    }
-    return 0;
+    if (table.count == 0) return 0;
+    return -ops.copy_revents(output, table.requested.?, table.count);
 }
 
 fn probeCount(table: *const Table, ops: *const Operations) callconv(.c) usize {
@@ -279,6 +273,12 @@ const TestLease = struct {
         return 0;
     }
 
+    fn copyRevents(to: *anyopaque, requests: [*]const PollFd, count: usize) callconv(.c) c_int {
+        const destination: [*]align(1) PollFd = @ptrCast(to);
+        for (destination[0..count], requests[0..count]) |*out, input| out.revents = input.revents;
+        return 0;
+    }
+
     fn probes(fd: c_int, output: ?[*]PollFd, capacity: usize) callconv(.c) usize {
         if (fd != 7) return 0;
         if (capacity > 0) output.?[0] = .{ .fd = 31, .events = Poll.IN, .revents = 0 };
@@ -286,7 +286,7 @@ const TestLease = struct {
         return 2;
     }
 
-    const ops = Operations{ .reserve = reserve, .copy_in = userCopy, .copy_out = userCopy, .epoll_probes = probes };
+    const ops = Operations{ .reserve = reserve, .copy_in = userCopy, .copy_out = userCopy, .copy_revents = copyRevents, .epoll_probes = probes };
 };
 
 test "lease relocation preserves requests and bounds wake probe assembly" {
