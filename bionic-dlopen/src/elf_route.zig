@@ -258,7 +258,8 @@ const Versions = struct {
 
 fn classify(optional_path: ?[*:0]const u8) Failure!Route {
     const path = optional_path orelse return error.PathRequired;
-    const flags: std.os.linux.O = .{ .CLOEXEC = true };
+    // A FIFO with no writer would block before fstat can reject it.
+    const flags: std.os.linux.O = .{ .CLOEXEC = true, .NONBLOCK = true };
     const fd = open(path, @as(c_int, @bitCast(flags)));
     if (fd < 0) return error.OpenFailed;
     defer _ = close(fd);

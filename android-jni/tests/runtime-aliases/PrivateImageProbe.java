@@ -32,6 +32,7 @@ final class PrivateImageProbe {
     pins.put(hash, size);
     if (args.length == 1) {
       GuestImages.configure(installed.toString(), catalog.toString(), false);
+      reject(base.resolve("no-writer.fifo"));
       reject(request);
       try {
         GuestImages.allowPrivateImages(session.toFile(), pins);
@@ -66,6 +67,8 @@ final class PrivateImageProbe {
     Files.write(catalog, (hash + "\t" + size + "\tlibfixture.so\n").getBytes("US-ASCII"));
     if (!resolve(request).equals(bundled)) throw new AssertionError("Catalog must win");
     Files.write(bundled, new byte[(int) size]);
+    reject(request);
+    Files.move(base.resolve("no-writer.fifo"), catalog, StandardCopyOption.REPLACE_EXISTING);
     reject(request);
   }
 }

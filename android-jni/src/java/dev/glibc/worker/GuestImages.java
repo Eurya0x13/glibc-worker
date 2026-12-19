@@ -103,6 +103,10 @@ public final class GuestImages {
    * content-matched catalog lookups.
    */
   public static String sha256(File file) throws IOException {
+    // FileInputStream can block opening a FIFO before the first read.
+    if (!file.isFile()) {
+      throw new IOException("Expected a regular file for hashing");
+    }
     MessageDigest digest = newDigest();
     try (InputStream in = new FileInputStream(file)) {
       byte[] buffer = new byte[65536];
@@ -162,6 +166,9 @@ public final class GuestImages {
       }
 
       String hash = sha256(file);
+      if (!options.catalog.isFile()) {
+        throw new IOException("Guest image catalog is not a regular file");
+      }
       for (String row : Files.readAllLines(options.catalog.toPath())) {
         String[] fields = row.split("\t");
         if (fields.length != 3 || !fields[0].equals(hash)

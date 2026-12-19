@@ -131,6 +131,7 @@ def exercise(package, helpers, runner, root, release_package):
         case = root / mode
         case.mkdir()
         shutil.copyfile(root / "module.so", case / "module.so")
+        os.mkfifo(case / "no-writer.fifo")
         run(
             "java",
             "-cp",
@@ -138,6 +139,7 @@ def exercise(package, helpers, runner, root, release_package):
             "PrivateImageProbe",
             case,
             *(["private"] if mode == "private" else []),
+            timeout=15,
         )
     staged = Path(
         run(

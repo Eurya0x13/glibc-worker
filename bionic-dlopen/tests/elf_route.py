@@ -290,16 +290,24 @@ image[0x400 : 0x400 + len(b"\0libother.so\0")] = b"x" * len(b"\0libother.so\0")
 case("unterminated-name", image)
 cases.append((work / "does-not-exist.so", -1, 3))
 cases.append((work, -1, 3))
-r = subprocess.run(
-    [str(work / "probe"), *[str(path) for path, _, _ in cases]],
-    capture_output=True,
-    text=True,
-    env={
-        **os.environ,
-        "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1",
-        "UBSAN_OPTIONS": "halt_on_error=1",
-    },
-)
+fifo = work / "no-writer.fifo"
+fifo.unlink(missing_ok=True)
+os.mkfifo(fifo)
+cases.append((fifo, -1, 3))
+try:
+    r = subprocess.run(
+        [str(work / "probe"), *[str(path) for path, _, _ in cases]],
+        timeout=15,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1",
+            "UBSAN_OPTIONS": "halt_on_error=1",
+        },
+    )
+finally:
+    fifo.unlink()
 if r.returncode:
     raise SystemExit(r.stderr)
 values = [tuple(map(int, x.split())) for x in r.stdout.splitlines()]
