@@ -20,6 +20,7 @@ int gw_guest_signalfd_stop(void);
 void gw_guest_fds_lock(void);
 void gw_guest_fds_unlock(void);
 uint64_t gw_guest_signalfd_cookie(int);
+uint64_t gw_guest_signalfd_probe(int, int *is_socket);
 int gw_guest_signalfd_mask(uint64_t, uint64_t *);
 int gw_guest_signalfd_native(uint64_t);
 int gw_guest_signalfd_reap(void);

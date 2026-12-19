@@ -18,8 +18,7 @@ if bool(args.ndk) != bool(args.serial):
     parser.error("--ndk and --serial must be supplied together")
 core = Path(__file__).resolve().parents[1]
 out = (
-    core
-    / "build/tests"
+    Path(os.environ.get("GW_TEST_WORK", core / "build/tests"))
     / (f"nonlocal-android-{args.abi}" if args.ndk else "nonlocal")
 )
 out.mkdir(parents=True, exist_ok=True)

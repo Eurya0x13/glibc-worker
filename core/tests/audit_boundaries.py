@@ -6,7 +6,8 @@ from pathlib import Path
 import subprocess
 
 PROJECT = Path(__file__).resolve().parents[1]
-output = PROJECT / "build/test-work/audit-boundaries"
+work = Path(os.environ.get("GW_TEST_WORK", PROJECT / "build/test-work"))
+output = work / "audit-boundaries"
 output.mkdir(parents=True, exist_ok=True)
 (output / "summary.json").unlink(missing_ok=True)
 subprocess.run(

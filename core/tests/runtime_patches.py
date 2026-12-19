@@ -7,7 +7,8 @@ import subprocess
 import tempfile
 
 PROJECT = Path(__file__).resolve().parents[1]
-output = PROJECT / "build/test-work/runtime-patches"
+work = Path(os.environ.get("GW_TEST_WORK", PROJECT / "build/test-work"))
+output = work / "runtime-patches"
 output.mkdir(parents=True, exist_ok=True)
 checks = []
 

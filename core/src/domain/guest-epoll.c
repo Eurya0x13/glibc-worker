@@ -31,11 +31,14 @@ static int present(const struct epoll_file *file) {
   return label(state->monitor, F_OFD_GETLK, file->label) == F_WRLCK;
 }
 
-int gw_guest_epoll_valid(int fd) {
+int gw_guest_epoll_probe(int fd, int *may_be_socket) {
   struct gw_guest_fd_state *state = gw_guest_fds_state();
   struct stat observed;
   if (fstat(fd, &observed)) {
     return -errno;
+  }
+  if (may_be_socket) {
+    *may_be_socket = S_ISSOCK(observed.st_mode);
   }
   if (observed.st_mode & S_IFMT) {
     return -EINVAL;
@@ -64,6 +67,10 @@ int gw_guest_epoll_valid(int fd) {
     return 1;
   }
   return -errno;
+}
+
+int gw_guest_epoll_valid(int fd) {
+  return gw_guest_epoll_probe(fd, NULL);
 }
 
 static struct epoll_file *find(int fd) {

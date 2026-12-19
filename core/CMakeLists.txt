@@ -289,6 +289,12 @@ if(BUILD_TESTING)
   target_compile_options(signal_sleep_lifecycle_test PRIVATE -UNDEBUG)
   add_test(NAME signal_sleep_lifecycle COMMAND signal_sleep_lifecycle_test)
   set_tests_properties(signal_sleep_lifecycle PROPERTIES TIMEOUT 15)
+  add_executable(guest_poll_plan_test tests/native/guest_poll_plan.c)
+  target_include_directories(guest_poll_plan_test PRIVATE src/runtime)
+  target_link_libraries(guest_poll_plan_test PRIVATE signal_interpose)
+  target_compile_options(guest_poll_plan_test PRIVATE -UNDEBUG)
+  add_test(NAME guest_poll_plan COMMAND guest_poll_plan_test)
+  set_tests_properties(guest_poll_plan PROPERTIES TIMEOUT 10)
   add_executable(guest_poll_copy_test tests/native/guest_poll_copy.c)
   target_link_libraries(guest_poll_copy_test PRIVATE signal_interpose)
   target_compile_options(guest_poll_copy_test PRIVATE -UNDEBUG)
@@ -341,10 +347,10 @@ if(BUILD_TESTING)
   foreach(probe wait_events rpc_handoff ready_poll runtime_patches audit_boundaries mutex_contract nonlocal)
     add_test(NAME ${probe} COMMAND ${Python3_EXECUTABLE}
              ${CMAKE_CURRENT_SOURCE_DIR}/tests/${probe}.py)
+    # Concurrent build trees must not relink probes another CTest is running.
+    set_tests_properties(${probe} PROPERTIES
+      ENVIRONMENT "GW_TEST_WORK=${CMAKE_CURRENT_BINARY_DIR}/test-work")
   endforeach()
-  # Concurrent build trees must not relink probes another CTest is running.
-  set_tests_properties(wait_events rpc_handoff ready_poll PROPERTIES
-    ENVIRONMENT "GW_TEST_WORK=${CMAKE_CURRENT_BINARY_DIR}/test-work")
 endif()
 
 include(GNUInstallDirs)

@@ -248,31 +248,62 @@ static void reap(void) {
   gw_guest_epoll_reap();
 }
 
-static int poll_plan(struct gw_ready_table *table,
-                     struct descriptor_wait *wait) {
-  int managed = 0;
+static int poll_plan(struct gw_ready_table *table, struct descriptor_wait *wait,
+                     int arm, int *handled) {
+  int sampled = 0, socket_first = 1;
   for (size_t i = 0; i < table->count; ++i) {
     struct pollfd *user = &table->requested[i];
     struct pollfd *kernel = &table->kernel[i];
     *kernel = *user;
     user->revents = 0;
-    uint64_t cookie = gw_guest_signalfd_cookie(user->fd);
+    if (user->fd < 0) {
+      continue;
+    }
+    /* Predict only the probe order, never the identity. SO_COOKIE proves
+     * socket type even for a native socket. Conversely, the epoll fstat
+     * can exclude sockets before an unnecessary SO_COOKIE probe. */
+    int readable = user->events & (POLLIN | POLLRDNORM);
+    uint64_t cookie = 0;
+    int epoll = 0;
+    if (socket_first || !readable) {
+      cookie = gw_guest_signalfd_probe(user->fd, &socket_first);
+      if (readable && !socket_first) {
+        epoll = gw_guest_epoll_valid(user->fd) == 1;
+      }
+    } else {
+      int may_be_socket = 1;
+      epoll = gw_guest_epoll_probe(user->fd, &may_be_socket) == 1;
+      if (may_be_socket) {
+        cookie = gw_guest_signalfd_probe(user->fd, &socket_first);
+      }
+    }
+    if (!cookie && !epoll) {
+      continue;
+    }
+
+    /* The writer excludes ctl/mask/close throughout this pass. Subscribe
+     * before evaluating the first logical source, never on native fallback. */
+    if (!sampled) {
+      *handled = 1;
+      int result = sample(wait, arm);
+      if (result) {
+        return result;
+      }
+      sampled = 1;
+    }
     if (cookie) {
       uint64_t mask;
       gw_guest_signalfd_mask(cookie, &mask);
       user->revents = wait->sample.pending & mask ? user->events & POLLIN : 0;
       kernel->events &= POLLIN;
       kernel->fd = kernel->events ? gw_guest_signalfd_native(cookie) : -1;
-      managed = 1;
-    } else if ((user->events & (POLLIN | POLLRDNORM)) &&
-               gw_guest_epoll_valid(user->fd) == 1) {
-      if (gw_guest_epoll_ready(user->fd, &wait->sample)) {
-        user->revents = user->events & (POLLIN | POLLRDNORM);
-      }
-      managed = 1;
+    } else if (gw_guest_epoll_ready(user->fd, &wait->sample)) {
+      user->revents = user->events & (POLLIN | POLLRDNORM);
     }
   }
-  return managed;
+  /* A prior wake may have retired the last managed descriptor. Re-arm
+   * the ongoing wait even when this pass finds only native descriptors. */
+  return !sampled && *handled ? sample(wait, arm) : 0;
 }
 
 static void *reserve_plan(struct gw_guest_fd_lease *lease, size_t size,
@@ -353,16 +384,12 @@ static int wait_table(struct descriptor_wait *wait, struct pollfd *user,
 
     gw_guest_fds_lock();
     reap();
-    int managed = poll_plan(&table, wait);
-    if (!managed && !*handled) {
+    result = poll_plan(&table, wait, time_left != 0, handled);
+    if (!*handled) {
       gw_guest_fds_unlock();
       return 0;
     }
-    *handled = 1;
-    /* Subscribe, resample, then retest readiness. Holding the descriptor
-     * writer across registration orders ctl/mask/close with both scans. */
-    if (!(result = sample(wait, time_left != 0))) {
-      poll_plan(&table, wait);
+    if (!result) {
       result = kernel_poll(table.kernel, table.count);
       if (result >= 0) {
         result = gw_ready_table_result(&table, select);

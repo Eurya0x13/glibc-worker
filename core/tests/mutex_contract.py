@@ -11,9 +11,10 @@ import shutil
 import subprocess
 
 project = Path(__file__).resolve().parents[1]
+work = Path(os.environ.get("GW_TEST_WORK", project / "build/test-work"))
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument(
-    "--output", type=Path, default=project / "build/test-work/mutex-contract"
+    "--output", type=Path, default=work / "mutex-contract"
 )
 parser.add_argument("--runtime", type=Path)
 parser.add_argument("--guest-cc")

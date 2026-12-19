@@ -190,10 +190,17 @@ int gw_guest_signalfd_reap(void) {
                                   memory_order_release) != retained;
 }
 
-uint64_t gw_guest_signalfd_cookie(int descriptor) {
+uint64_t gw_guest_signalfd_probe(int descriptor, int *is_socket) {
   struct gw_guest_fd_state *state = gw_guest_fds_state();
   uint64_t cookie = state->count ? socket_cookie(descriptor) : 0;
+  if (is_socket) {
+    *is_socket = cookie != 0;
+  }
   return cookie && find(cookie) ? cookie : 0;
+}
+
+uint64_t gw_guest_signalfd_cookie(int descriptor) {
+  return gw_guest_signalfd_probe(descriptor, NULL);
 }
 
 int gw_guest_signalfd_mask(uint64_t cookie, uint64_t *mask) {

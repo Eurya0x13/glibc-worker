@@ -1,0 +1,116 @@
+#define _GNU_SOURCE
+#include "guest-epoll.h"
+#include "guest-fd-state.h"
+#include "guest-ready.h"
+#include "guest-signalfd.h"
+#include "signal-user-copy.h"
+#include <assert.h>
+#include <errno.h>
+#include <sys/signalfd.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+static struct gw_signal_targets registry;
+static struct gw_signal_target *target;
+static int signal_fd, replacement, peer, wakes;
+
+static int notify(void *context, struct gw_signal_target *recipient) {
+  (void)context;
+  assert(recipient == target);
+  return 0;
+}
+
+/* Replace the sole logical source while the writer is released. The next
+ * pass must use the new identity and retain the original subscription. */
+static int replace_on_wait(struct pollfd *fds, nfds_t count,
+                           struct timespec *timeout, const void *mask) {
+  (void)fds;
+  (void)count;
+  (void)timeout;
+  (void)mask;
+  assert(target->wait_link);
+  if (++wakes == 1) {
+    int handled;
+    assert(gw_guest_descriptor(&registry, GW_DESCRIPTOR_DUP2, replacement,
+                               signal_fd, 0, GW_IO_NOCANCEL,
+                               &handled) == signal_fd);
+    assert(handled);
+  } else {
+    assert(wakes == 2);
+    assert(write(peer, "x", 1) == 1);
+  }
+  return 1;
+}
+
+int main(void) {
+  gw_signal_targets_init(&registry, 0, 4096, notify, NULL);
+  assert(!gw_signal_target_open(&registry, 1, syscall(SYS_gettid), 0, NULL,
+                                &target));
+  gw_guest_fds_publish(&registry);
+  assert(!gw_signal_user_copy_prepare());
+  sigset_t mask;
+  sigemptyset(&mask);
+  sigaddset(&mask, SIGUSR1);
+  int handled;
+  signal_fd = gw_guest_signalfd(target, -1, &mask, SFD_NONBLOCK, &handled);
+  assert(signal_fd >= 0 && handled);
+  int pipefd[2], pair[2];
+  assert(!pipe(pipefd));
+  assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+  struct timespec zero = {0};
+  struct pollfd fds[] = {{pipefd[0], POLLIN, -1},  {pair[0], POLLIN, -1},
+                         {-1, POLLIN, -1},         {signal_fd, POLLIN, -1},
+                         {signal_fd, POLLOUT, -1}, {signal_fd, POLLIN, -1}};
+  assert(!gw_guest_poll(target, fds, 3, &zero, NULL, NULL, GW_IO_NOCANCEL, NULL,
+                        &handled));
+  assert(!handled && fds[0].revents == -1 && !target->wait_link);
+  siginfo_t info = {.si_signo = SIGUSR1, .si_code = SI_QUEUE};
+  assert(!gw_signal_targets_send(&registry, target->key, target->tid, &info)
+              .status);
+  errno = EDOM;
+  assert(gw_guest_poll(target, fds, 6, &zero, NULL, NULL, GW_IO_NOCANCEL, NULL,
+                       &handled) == 2);
+  assert(errno == EDOM && handled && !target->wait_link);
+  for (int i = 0; i < 6; ++i) {
+    assert(fds[i].revents == (i == 3 || i == 5 ? POLLIN : 0));
+  }
+  int ep = epoll_create1(EPOLL_CLOEXEC);
+  assert(ep >= 0);
+  struct epoll_event event = {.events = EPOLLIN};
+  assert(!gw_guest_epoll_ctl(&registry, ep, EPOLL_CTL_ADD, signal_fd, &event));
+  struct pollfd nested[] = {{pipefd[0], POLLIN, -1}, {ep, POLLIN, -1}};
+  assert(gw_guest_poll(target, nested, 2, &zero, NULL, NULL, GW_IO_NOCANCEL,
+                       NULL, &handled) == 1);
+  assert(handled && !nested[0].revents && nested[1].revents == POLLIN);
+  assert(!gw_guest_epoll_ctl(&registry, ep, EPOLL_CTL_DEL, signal_fd, NULL));
+  assert(!close(ep));
+
+  fd_set read_set;
+  FD_ZERO(&read_set);
+  FD_SET(signal_fd, &read_set);
+  FD_SET(pipefd[0], &read_set);
+  int highest = signal_fd > pipefd[0] ? signal_fd : pipefd[0];
+  assert(gw_guest_select(target, highest + 1, &read_set, NULL, NULL, &zero,
+                         NULL, NULL, GW_IO_NOCANCEL, &handled) == 1);
+  assert(handled && FD_ISSET(signal_fd, &read_set) &&
+         !FD_ISSET(pipefd[0], &read_set));
+  enum gw_signal_queue_source source;
+  assert(gw_signal_target_deliver(target, &info, &source) == SIGUSR1);
+  replacement = pair[0];
+  peer = pair[1];
+  assert(gw_guest_poll(target, &fds[3], 1, NULL, NULL, replace_on_wait,
+                       GW_IO_NOCANCEL, NULL, &handled) == 1);
+  assert(handled && wakes == 2 && fds[3].revents == POLLIN &&
+         !target->wait_link);
+  assert(!close(signal_fd));
+  for (int i = 0; i < 2; ++i) {
+    assert(!close(pair[i]) && !close(pipefd[i]));
+  }
+  assert(!gw_guest_signalfd_stop());
+  assert(!gw_guest_epoll_stop());
+  gw_signal_targets_close(&registry);
+  assert(!gw_signal_target_release(target));
+  assert(!gw_signal_targets_destroy(&registry));
+  return 0;
+}

@@ -9,6 +9,8 @@ int gw_guest_epoll_ctl(struct gw_signal_targets *, int, int, int,
 int gw_guest_epoll_reap(void);
 int gw_guest_epoll_stop(void);
 int gw_guest_epoll_valid(int);
+/* Leave the socket fallback enabled when fstat fails. */
+int gw_guest_epoll_probe(int, int *may_be_socket);
 int gw_guest_epoll_known(int);
 int gw_guest_epoll_ready(int, const struct gw_signal_poll_sample *);
 int gw_guest_epoll_events(int, struct epoll_event *, int,
