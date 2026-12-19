@@ -7,6 +7,9 @@
 int gw_guest_epoll_ctl(struct gw_signal_targets *, int, int, int,
                        const struct epoll_event *);
 int gw_guest_epoll_reap(void);
+/* Under the descriptor writer. Return -1 if the private monitor cannot be
+ * identified in this file table. */
+int gw_guest_peer_monitor(int witness, int create);
 int gw_guest_epoll_stop(void);
 int gw_guest_epoll_valid(int);
 /* Leave the socket fallback enabled when fstat fails. */

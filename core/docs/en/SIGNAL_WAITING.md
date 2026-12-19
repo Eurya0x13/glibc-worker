@@ -484,6 +484,12 @@ caller resamples the queues before reporting an event, retaining its original
 deadline and temporary signal mask across internal wakeups.
 
 Each Guest signalfd keeps a peer endpoint to observe the last kernel close.
+Large tables register these private peers with the runtime's epoll monitor.
+A zero-timeout check then finds hangups without polling every live peer.
+The runtime verifies monitor identity and peer cookies before retirement.
+Small tables, incomplete registrations and uncertain monitor identities use
+batched poll instead. Removing entries can still move the sorted array.
+
 Epoll watches follow Linux's open-file-description and descriptor-number
 key. An OFD lock identifies epoll aliases and lets the runtime retire watches
 after final close, including when the number has been reused.

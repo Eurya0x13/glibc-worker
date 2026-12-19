@@ -22,6 +22,8 @@ struct gw_guest_fd_state {
   int64_t epoll_label;
   unsigned host_calls;
   int closed;
+  int peer_watches; /* 0 uninitialized, 1 complete, -1 incomplete until empty */
+  int64_t monitor_label;
 };
 
 struct gw_guest_fd_state *gw_guest_fds_publish(struct gw_signal_targets *);

@@ -31,19 +31,9 @@ static int present(const struct epoll_file *file) {
   return label(state->monitor, F_OFD_GETLK, file->label) == F_WRLCK;
 }
 
-int gw_guest_epoll_probe(int fd, int *may_be_socket) {
-  struct gw_guest_fd_state *state = gw_guest_fds_state();
-  struct stat observed;
-  if (fstat(fd, &observed)) {
-    return -errno;
-  }
-  if (may_be_socket) {
-    *may_be_socket = S_ISSOCK(observed.st_mode);
-  }
-  if (observed.st_mode & S_IFMT) {
-    return -EINVAL;
-  }
+static int claim_label(int fd, int64_t *claimed);
 
+static int ensure_monitor(struct gw_guest_fd_state *state) {
   if (state->monitor < 0) {
     state->monitor = syscall(SYS_epoll_create1, EPOLL_CLOEXEC);
     if (state->monitor < 0) {
@@ -58,9 +48,53 @@ int gw_guest_epoll_probe(int fd, int *may_be_socket) {
     }
     state->monitor_device = identity.st_dev;
     state->monitor_inode = identity.st_ino;
+    /* An optional label for the peer watches. Failure leaves ordinary
+     * epoll operations available and signalfd on its poll fallback. */
+    state->monitor_label = 0;
+    claim_label(state->monitor, &state->monitor_label);
   }
 
-  /* An unused private epoll, watched by no application, distinguishes a real
+  return 0;
+}
+
+int gw_guest_peer_monitor(int witness, int create) {
+  struct gw_guest_fd_state *state = gw_guest_fds_state();
+  if (create && ensure_monitor(state)) {
+    return -1;
+  }
+  /* A native signalfd sharing the anon_inode sees our OFD lock, while
+   * the owning monitor does not. A private table may reuse either fd. */
+  struct stat observed;
+  if (state->monitor < 0 || !state->monitor_label ||
+      fstat(state->monitor, &observed) ||
+      observed.st_dev != state->monitor_device ||
+      observed.st_ino != state->monitor_inode ||
+      label(witness, F_OFD_GETLK, state->monitor_label) != F_WRLCK ||
+      label(state->monitor, F_OFD_GETLK, state->monitor_label) != F_UNLCK) {
+    return -1;
+  }
+  return state->monitor;
+}
+
+int gw_guest_epoll_probe(int fd, int *may_be_socket) {
+  struct gw_guest_fd_state *state = gw_guest_fds_state();
+  struct stat observed;
+  if (fstat(fd, &observed)) {
+    return -errno;
+  }
+  if (may_be_socket) {
+    *may_be_socket = S_ISSOCK(observed.st_mode);
+  }
+  if (observed.st_mode & S_IFMT) {
+    return -EINVAL;
+  }
+
+  int status = ensure_monitor(state);
+  if (status) {
+    return status;
+  }
+
+  /* A private epoll, watched by no application, distinguishes a real
    * eventpoll from other anon_inode files sharing its st_dev/st_ino. */
   if (syscall(SYS_epoll_ctl, fd, EPOLL_CTL_DEL, state->monitor, NULL) < 0 &&
       errno == ENOENT) {

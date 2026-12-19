@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "guest-signalfd.h"
+#include "guest-epoll.h"
 #include "guest-fd-state.h"
 #include "guest-fd-lease.h"
 #include "job-control.h"
@@ -161,15 +162,105 @@ static struct signal_fd *find(uint64_t cookie) {
              : NULL;
 }
 
-/* Probe all peers, including aliases closed outside our wrappers. Only HUP
- * candidates need an identity check: a private fd table can have an unrelated
- * description at the same number. Never close it on a stale HUP. */
-int gw_guest_signalfd_reap(void) {
-  struct gw_guest_fd_state *state = gw_guest_fds_state();
-  struct signal_fd *fds = state->descriptors;
-  const size_t count = state->count;
+/* Keep small tables on batched ppoll. Larger ones reuse the private eventpoll.
+ * Only the application endpoint is shared; watching its peer cannot keep
+ * the application description alive. Level HUP survives missed wakes. */
+/* Keep using an installed watch set across close/create pairs near 64. */
+enum { peer_threshold = 64, probe_threshold = 32 };
+
+static int watch_peer(int monitor, const struct signal_fd *fd) {
+  struct epoll_event event = {.events = EPOLLHUP, .data.u64 = fd->cookie};
+  return !syscall(SYS_epoll_ctl, monitor, EPOLL_CTL_ADD, fd->peer, &event);
+}
+
+static void track_peer(struct gw_guest_fd_state *state,
+                       const struct signal_fd *added) {
+  size_t count = state->count;
+  if (count < peer_threshold && !state->peer_watches) {
+    return;
+  }
+  if (state->peer_watches < 0) {
+    return;
+  }
+  int monitor = gw_guest_peer_monitor(added->native, 1);
+  if (monitor >= 0 && state->peer_watches) {
+    if (watch_peer(monitor, added)) {
+      return;
+    }
+  } else if (monitor >= 0) {
+    for (size_t i = 0; i < count; ++i) {
+      struct signal_fd *fd = &state->descriptors[i];
+      if (socket_cookie(fd->peer) != fd->peer_cookie ||
+          !watch_peer(monitor, fd)) {
+        state->peer_watches = -1;
+        return;
+      }
+    }
+    state->peer_watches = 1;
+    return;
+  }
+  /* Partial coverage is never authoritative. Kernel watches disappear
+   * with their peers. Retry only after the entire generation drains. */
+  state->peer_watches = -1;
+}
+
+struct retired_range {
+  size_t first, end;
+};
+
+static void close_peer(struct signal_fd *fds, size_t index,
+                       struct retired_range *range) {
+  struct signal_fd *fd = &fds[index];
+  syscall(SYS_close, fd->peer);
+  if (fd->native >= 0) {
+    syscall(SYS_close, fd->native);
+  }
+  fd->peer = -1;
+  if (index < range->first) {
+    range->first = index;
+  }
+  if (index >= range->end) {
+    range->end = index + 1;
+  }
+}
+
+/* Keep cookies sorted until the last lookup. An entry marked with peer -1
+ * is already closed, even if a later event forces the poll fallback. */
+static int reap_watches(struct signal_fd *fds, struct retired_range *range) {
+  int monitor = gw_guest_peer_monitor(fds[0].native, 0);
+  if (monitor < 0) {
+    return -1;
+  }
+
+  enum { limit = 16 };
+  struct epoll_event events[limit];
+  for (;;) {
+    int n = syscall(SYS_epoll_pwait, monitor, events, limit, 0, NULL, 8);
+    if (n < 0) {
+      return -1;
+    }
+    for (int i = 0; i < n; ++i) {
+      struct signal_fd *fd = find(events[i].data.u64);
+      if (!(events[i].events & EPOLLHUP) || !fd || fd->peer < 0 ||
+          socket_cookie(fd->peer) != fd->peer_cookie) {
+        return -1;
+      }
+      close_peer(fds, fd - fds, range);
+    }
+    /* Closing the last peer reference removes its level-triggered watch.
+     * A stale event cannot cause an infinite loop: it fails validation. */
+    if (n < limit) {
+      return 0;
+    }
+  }
+}
+
+/* Probe all peers on small tables or if epoll coverage is incomplete.
+ * A private fd table can have an unrelated description at the same number. */
+static void scan_peers(struct signal_fd *fds, size_t count,
+                       struct retired_range *range) {
   struct pollfd peers[32];
-  size_t limit = sizeof peers / sizeof peers[0], retained = 0;
+  size_t limit = sizeof peers / sizeof peers[0];
   for (size_t base = 0; base < count;) {
     size_t n = count - base;
     if (n > limit) {
@@ -186,26 +277,45 @@ int gw_guest_signalfd_reap(void) {
       limit = 1;
       continue;
     }
-    if (ready <= 0 && retained == base) {
-      retained += n;
-    } else {
+    if (ready > 0) {
       for (size_t i = 0; i < n; ++i) {
         struct signal_fd *fd = &fds[base + i];
-        if (ready > 0 && (peers[i].revents & POLLHUP) &&
+        if ((peers[i].revents & POLLHUP) &&
             socket_cookie(fd->peer) == fd->peer_cookie) {
-          syscall(SYS_close, fd->peer);
-          if (fd->native >= 0) {
-            syscall(SYS_close, fd->native);
-          }
-        } else {
-          fds[retained++] = *fd;
+          close_peer(fds, base + i, range);
         }
       }
     }
     base += n;
   }
-  if (retained == count) {
+}
+
+int gw_guest_signalfd_reap(void) {
+  struct gw_guest_fd_state *state = gw_guest_fds_state();
+  struct signal_fd *fds = state->descriptors;
+  const size_t count = state->count;
+  struct retired_range range = {.first = count};
+  if (count < probe_threshold || state->peer_watches <= 0 ||
+      reap_watches(fds, &range) < 0) {
+    scan_peers(fds, count, &range);
+  }
+  if (range.first == count) {
     return 0;
+  }
+
+  /* Inspect only the span between removals. A single close can move
+   * the untouched suffix in one memmove, without scanning its entries. */
+  size_t retained = range.first;
+  for (size_t i = range.first + 1; i < range.end; ++i) {
+    if (fds[i].peer >= 0) {
+      fds[retained++] = fds[i];
+    }
+  }
+  size_t tail = count - range.end;
+  memmove(fds + retained, fds + range.end, tail * sizeof *fds);
+  retained += tail;
+  if (!retained) {
+    state->peer_watches = 0;
   }
   atomic_store_explicit(&state->count, retained, memory_order_release);
   return 1;
@@ -318,6 +428,7 @@ static int create(uint64_t mask, uint64_t shared_mask, int flags) {
           (state->count - index) * sizeof *state->descriptors);
   state->descriptors[index] = entry;
   atomic_fetch_add_explicit(&state->count, 1, memory_order_release);
+  track_peer(state, &entry);
   return pair[0];
 }
 

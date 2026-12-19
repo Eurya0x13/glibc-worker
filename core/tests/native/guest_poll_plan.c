@@ -7,6 +7,8 @@
 #include "nonlocal-mask.h"
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/eventfd.h>
 #include <sys/resource.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
@@ -45,10 +47,86 @@ static int replace_on_wait(struct pollfd *fds, nfds_t count,
   return 1;
 }
 
+/* Keep the original monitor alive under an alias while its numeric slot
+ * points to an unrelated one-shot epoll, as in a private file table. */
+static void check_peer_watches(const sigset_t *mask) {
+  enum { count = 96 };
+
+  int fds[count], handled;
+  struct gw_guest_fd_state *state = gw_guest_fds_state();
+  for (int i = 0; i < count; ++i) {
+    fds[i] = gw_guest_signalfd(target, -1, mask, SFD_NONBLOCK, &handled);
+    assert(fds[i] >= 0 && handled);
+  }
+  assert(state->peer_watches > 0);
+  uint64_t physical = gw_nonlocal_mask_block();
+  gw_guest_fds_lock();
+  assert(!gw_guest_signalfd_reap());
+  const int order[] = {91, 0, 39, 40, 68, 8, 95, 17};
+  for (size_t i = 0; i < sizeof order / sizeof order[0]; ++i) {
+    int *fd = &fds[order[i]];
+    assert(!syscall(SYS_close, *fd));
+    *fd = -1;
+  }
+  assert(gw_guest_signalfd_reap() && state->count == count - 8);
+  for (int i = 0; i < count; ++i) {
+    if (fds[i] >= 0) {
+      assert(gw_guest_signalfd_cookie(fds[i]));
+    }
+  }
+  /* Exactly two event buffers, with survivors on both sides. */
+  for (int i = 41; i < 74; ++i) {
+    if (fds[i] >= 0) {
+      assert(!syscall(SYS_close, fds[i]));
+      fds[i] = -1;
+    }
+  }
+  assert(gw_guest_signalfd_reap() && state->count == count - 40);
+  assert(gw_guest_signalfd_cookie(fds[38]) &&
+         gw_guest_signalfd_cookie(fds[74]));
+  int slot = state->monitor;
+  int saved = syscall(SYS_fcntl, slot, F_DUPFD_CLOEXEC, 0);
+  int other = syscall(SYS_epoll_create1, EPOLL_CLOEXEC);
+  int event = syscall(SYS_eventfd2, 1, EFD_CLOEXEC);
+  assert(saved >= 0 && other >= 0 && event >= 0);
+  struct epoll_event watch = {.events = EPOLLIN | EPOLLONESHOT, .data.u64 = 42};
+  assert(!syscall(SYS_epoll_ctl, other, EPOLL_CTL_ADD, event, &watch));
+  assert(syscall(SYS_dup3, other, slot, O_CLOEXEC) == slot);
+  assert(!syscall(SYS_close, fds[1]));
+  assert(gw_guest_signalfd_reap() && state->count == count - 41);
+  assert(syscall(SYS_epoll_pwait, other, &watch, 1, 0, NULL, 8) == 1);
+  assert(watch.data.u64 == 42);
+  assert(syscall(SYS_dup3, saved, slot, O_CLOEXEC) == slot);
+  assert(!syscall(SYS_close, fds[2]));
+  assert(gw_guest_signalfd_reap() && state->count == count - 42);
+
+  /* Adding a descriptor when the monitor is unavailable leaves a gap.
+   * Restoring the original monitor must not hide a close in that gap. */
+  assert(syscall(SYS_dup3, other, slot, O_CLOEXEC) == slot);
+  gw_guest_fds_unlock();
+  int extra = gw_guest_signalfd(target, -1, mask, SFD_NONBLOCK, &handled);
+  assert(handled && extra >= 0);
+  gw_guest_fds_lock();
+  assert(state->peer_watches < 0);
+  assert(syscall(SYS_dup3, saved, slot, O_CLOEXEC) == slot);
+  assert(!syscall(SYS_close, saved) && !syscall(SYS_close, event));
+  assert(!syscall(SYS_close, other));
+  assert(!syscall(SYS_close, extra));
+  assert(gw_guest_signalfd_reap() && state->count == count - 42);
+  for (int i = 3; i < count; ++i) {
+    if (fds[i] >= 0) {
+      assert(!syscall(SYS_close, fds[i]));
+    }
+  }
+  assert(gw_guest_signalfd_reap() && !state->count && !state->peer_watches);
+  gw_guest_fds_unlock();
+  gw_nonlocal_mask_restore(physical);
+}
+
 /* Exercise multiple complete batches and a tail. Bypass close hooks to
  * simulate descriptors released by a library outside the Guest adapters. */
 static void check_reap(const sigset_t *mask) {
-  enum { count = 70 };
+  enum { count = 50 };
 
   int fds[count], handled;
   for (int i = 0; i < count; ++i) {
@@ -97,6 +175,7 @@ int main(void) {
   sigset_t mask;
   sigemptyset(&mask);
   sigaddset(&mask, SIGUSR1);
+  check_peer_watches(&mask);
   check_reap(&mask);
   int handled;
   signal_fd = gw_guest_signalfd(target, -1, &mask, SFD_NONBLOCK, &handled);
