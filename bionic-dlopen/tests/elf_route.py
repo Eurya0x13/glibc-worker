@@ -53,29 +53,37 @@ subprocess.run(
     "}\n"
 )
 compiler = os.environ.get("SANITIZER_CC", "clang")
-subprocess.run(
-    [
-        compiler,
-        "-D_GNU_SOURCE",
-        "-std=gnu17",
-        "-O1",
-        "-g",
-        "-fsanitize=address,undefined",
-        "-fno-omit-frame-pointer",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        "-Wno-misleading-indentation",
-        "-I" + str(root / "src"),
-        "-I" + str(root / "include"),
-        str(work / "probe.c"),
-        str(root / "src/elf_file.c"),
-        str(work / "elf_route.o"),
-        "-o",
-        str(work / "probe"),
-    ],
-    check=True,
-)
+
+
+def build_probe(source, output, *extra):
+    subprocess.run(
+        [
+            compiler,
+            "-D_GNU_SOURCE",
+            "-std=gnu17",
+            "-O1",
+            "-g",
+            "-fsanitize=address,undefined",
+            "-fno-omit-frame-pointer",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-misleading-indentation",
+            "-I" + str(root / "src"),
+            "-I" + str(root / "include"),
+            str(source),
+            *extra,
+            str(root / "src/elf_file.c"),
+            str(work / "elf_route.o"),
+            "-o",
+            str(output),
+        ],
+        check=True,
+    )
+
+
+build_probe(work / "probe.c", work / "probe")
+build_probe(root / "tests/elf_reads.c", work / "reads", "-Wl,--wrap=pread")
 cases = []
 if a.libraries:
     cases += [
@@ -262,6 +270,26 @@ for name in (
     )
 
 case("synthetic-glibc-version", metadata(version=b"GLIBC_2.17"), 1, 0)
+# Cross a read window in both tables. Only the final auxiliary record
+# refers to the GNU version. A late invalid index must still be rejected.
+long_chain = metadata(version=b"OTHER")
+struct.pack_into("<H", long_chain, 0x802, 40)
+struct.pack_into("<Q", long_chain, 0x218, 640)
+long_chain[0x640 : 0x64B] = b"GLIBC_2.17\0"
+for i in range(40):
+    struct.pack_into(
+        "<IHHII",
+        long_chain,
+        0x810 + 16 * i,
+        0,
+        0,
+        2,
+        0x240 if i == 39 else 1,
+        0 if i == 39 else 16,
+    )
+case("late-gnu-version", long_chain, 1, 0)
+struct.pack_into("<I", long_chain, 0x810 + 16 * 39 + 8, 640)
+case("late-invalid-version", long_chain, error=3)
 case("synthetic-unmarked", metadata(), 0, 0)
 case("name-at-limit", metadata(b"x" * 255), 0, 0)
 case("name-over-limit", metadata(b"x" * 256), error=5)
@@ -290,6 +318,9 @@ image[0x400 : 0x400 + len(b"\0libother.so\0")] = b"x" * len(b"\0libother.so\0")
 case("unterminated-name", image)
 cases.append((work / "does-not-exist.so", -1, 3))
 cases.append((work, -1, 3))
+subprocess.run(
+    [work / "reads", work / "synthetic-glibc-version"], check=True, timeout=15
+)
 fifo = work / "no-writer.fifo"
 fifo.unlink(missing_ok=True)
 os.mkfifo(fifo)

@@ -51,6 +51,7 @@ const ErrorCode = enum(c_int) { argument = 1, image = 3, capacity = 5 };
 extern fn open([*:0]const u8, c_int, ...) c_int;
 extern fn close(c_int) c_int;
 extern fn pread(c_int, [*]u8, usize, i64) isize;
+extern fn gw_elf_interrupted() c_int;
 extern fn gw_elf_regular_size(c_int, *u64) c_int;
 
 const machine: elf.EM = switch (options.metadata_machine) {
@@ -89,11 +90,23 @@ const File = struct {
     size: u64,
 
     fn read(self: File, offset: u64, bytes: []u8) Failure!void {
-        const position = std.math.cast(i64, offset) orelse return error.UnreadableMetadata;
-        if (offset > self.size or bytes.len > self.size - offset)
+        _ = try self.readAtLeast(offset, bytes, bytes.len);
+    }
+
+    // A short read is progress. Only the required prefix must be readable.
+    fn readAtLeast(self: File, offset: u64, bytes: []u8, required: usize) Failure!usize {
+        if (offset > self.size or required > self.size - offset)
             return error.UnreadableMetadata;
-        if (pread(self.fd, bytes.ptr, bytes.len, position) != bytes.len)
-            return error.UnreadableMetadata;
+        const limit = @min(bytes.len, self.size - offset);
+        var done: usize = 0;
+        while (done < required) {
+            const position = std.math.cast(i64, offset + done) orelse return error.UnreadableMetadata;
+            const n = pread(self.fd, bytes.ptr + done, limit - done, position);
+            if (n < 0 and gw_elf_interrupted() != 0) continue;
+            if (n <= 0) return error.UnreadableMetadata;
+            done += @intCast(n);
+        }
+        return done;
     }
 
     fn programHeaders(self: File, storage: *[Limits.program_headers]elf.Elf64.Phdr) Failure![]const elf.Elf64.Phdr {
@@ -116,24 +129,46 @@ const File = struct {
     }
 };
 
+// Version records and their names are interleaved reads from two different
+// tables. Keep both windows local to one classification, keyed by file offset.
+const Window = struct {
+    data: [512]u8 = undefined,
+    start: u64 = 0,
+    end: u64 = 0,
+
+    fn copy(self: *Window, file: File, offset: u64, remaining: u64, out: []u8) Failure!void {
+        if (offset < self.start or offset > self.end or out.len > self.end - offset) {
+            const buf = self.data[0..@min(self.data.len, remaining)];
+            const n = try file.readAtLeast(offset, buf, out.len);
+            self.start = offset;
+            self.end = offset + n;
+        }
+        const index: usize = @intCast(offset - self.start);
+        @memcpy(out, self.data[index..][0..out.len]);
+    }
+};
+
 const Image = struct {
     file: File,
     segments: []const elf.Elf64.Phdr,
 
-    fn readVirtual(self: Image, address: u64, bytes: []u8) Failure!void {
+    records: *Window,
+    names: *Window,
+
+    fn readVirtual(self: Image, address: u64, bytes: []u8, window: *Window) Failure!void {
         for (self.segments) |segment| {
             if (segment.type != .LOAD or address < segment.vaddr) continue;
             const relative = address - segment.vaddr;
             if (relative > segment.filesz or bytes.len > segment.filesz - relative) continue;
             const offset = std.math.add(u64, segment.offset, relative) catch continue;
-            return self.file.read(offset, bytes);
+            return window.copy(self.file, offset, segment.filesz - relative, bytes);
         }
         return error.UnmappedMetadata;
     }
 
     fn readRecord(self: Image, comptime T: type, address: u64) Failure!T {
         var record: T = undefined;
-        try self.readVirtual(address, std.mem.asBytes(&record));
+        try self.readVirtual(address, std.mem.asBytes(&record), self.records);
         return record;
     }
 };
@@ -147,7 +182,7 @@ const Strings = struct {
         const start = std.math.add(u64, self.address, index) catch return error.InvalidStringIndex;
         const available = self.size - index;
         const window = scratch[0..@min(available, scratch.len)];
-        try image.readVirtual(start, window);
+        try image.readVirtual(start, window, image.names);
         if (std.mem.indexOfScalar(u8, window, 0)) |end| return window[0..end];
         return if (available > window.len) error.NameTooLong else error.UnterminatedName;
     }
@@ -260,15 +295,25 @@ fn classify(optional_path: ?[*:0]const u8) Failure!Route {
     const path = optional_path orelse return error.PathRequired;
     // A FIFO with no writer would block before fstat can reject it.
     const flags: std.os.linux.O = .{ .CLOEXEC = true, .NONBLOCK = true };
-    const fd = open(path, @as(c_int, @bitCast(flags)));
-    if (fd < 0) return error.OpenFailed;
+    const fd = while (true) {
+        const result = open(path, @as(c_int, @bitCast(flags)));
+        if (result >= 0) break result;
+        if (gw_elf_interrupted() == 0) return error.OpenFailed;
+    };
     defer _ = close(fd);
 
     var size: u64 = undefined;
     if (gw_elf_regular_size(fd, &size) == 0) return error.NotRegular;
     const file: File = .{ .fd = fd, .size = size };
     var headers: [Limits.program_headers]elf.Elf64.Phdr = undefined;
-    const image: Image = .{ .file = file, .segments = try file.programHeaders(&headers) };
+    var records: Window = .{};
+    var names: Window = .{};
+    const image: Image = .{
+        .file = file,
+        .segments = try file.programHeaders(&headers),
+        .records = &records,
+        .names = &names,
+    };
 
     var entries: [Limits.dynamic_entries]elf.Elf64_Dyn = undefined;
     const dynamic = try Dynamic.load(image, &entries);
