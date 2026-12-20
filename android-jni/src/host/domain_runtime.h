@@ -64,7 +64,8 @@ DOMAIN_INTERNAL int gw_domain_fast_enter_slow(struct gw_carrier_fast_tls *tls,
 
 /* Keep the saved TP in a register when folding this into the VM wrapper. */
 static inline __attribute__((always_inline)) int gw_domain_fast_enter_tls(
-    struct gw_carrier_fast_tls *tls, uintptr_t *out_platform_tp) {
+    struct gw_carrier_fast_tls *tls, uintptr_t *out_platform_tp,
+    struct jni_domain_context **out_domain) {
   int damaged =
       __builtin_expect(tls->router_error != NULL, 1)
           ? atomic_load_explicit(tls->router_error, memory_order_relaxed)
@@ -100,6 +101,9 @@ static inline __attribute__((always_inline)) int gw_domain_fast_enter_tls(
   } else {
     *out_platform_tp = 0;
   }
+  /* Admission publishes the reader for this thread's validated domain.
+     It cannot replace that domain before the matching leave. */
+  *out_domain = ctx;
   return 0;
 }
 

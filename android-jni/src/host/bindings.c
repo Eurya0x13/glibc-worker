@@ -505,13 +505,13 @@ static inline __attribute__((always_inline)) void *fast_callin_enter(
   }
 
   uintptr_t platform_tp = 0;
-  int domain_err = gw_domain_fast_enter_tls(tls, &platform_tp);
+  struct jni_domain_context *ctx;
+  int domain_err = gw_domain_fast_enter_tls(tls, &platform_tp, &ctx);
   if (__builtin_expect(domain_err, 0)) {
     fast_callin_domain_fail(env, b, state, tls, provider, domain_err);
     return NULL;
   }
 
-  struct jni_domain_context *ctx = tls->domain;
   if (__builtin_expect(c->depth + 1 >= FB_DEPTH, 0) &&
       !fb_ensure_frame(ctx->direct_context, c->depth + 1)) {
     fast_callin_frame_fail(env, b, state, tls, provider, platform_tp,
