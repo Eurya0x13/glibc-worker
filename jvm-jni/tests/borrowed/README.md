@@ -185,6 +185,12 @@ control. The warmup and all seven timed batches check every result.
 The handles probe runs the same operations with CheckJNI, including a
 null object element and recovery from an out-of-bounds region write.
 
+The `handles` probe checks full and partial int array transfers, direct
+buffer guards and untouched array elements. It also holds two independent
+HotSpot copies of the same array at once.
+Repeated commits must publish even unchanged native bytes over intervening
+Java writes. Aborting an older copy must preserve newer changes.
+
 Use `--boundary-cost elements` to measure byte and integer array copies
 below, at and above the 1 KiB threshold, plus sizes up to 4 MiB. Abort
 and copy-back run separately. The write case checks HotSpot's nonempty

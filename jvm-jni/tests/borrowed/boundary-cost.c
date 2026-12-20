@@ -625,6 +625,12 @@ JNIEXPORT void JNICALL BENCH(setInts)(JNIEnv *env, jclass cls, jintArray dst,
   (*env)->SetIntArrayRegion(env, dst, start, n, p);
 }
 
+JNIEXPORT void JNICALL BENCH(recommitInts)(JNIEnv *env, jclass cls, jintArray array,
+                                           jlong pointer) {
+  (void)cls;
+  (*env)->ReleaseIntArrayElements(env, array, (jint *)(uintptr_t)pointer, JNI_COMMIT);
+}
+
 JNIEXPORT jint JNICALL BENCH(intElements)(JNIEnv *env, jclass cls, jintArray src) {
   (void)cls;
   jint *values = (*env)->GetIntArrayElements(env, src, NULL);

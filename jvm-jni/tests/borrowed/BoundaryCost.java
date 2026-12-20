@@ -68,6 +68,7 @@ public final class BoundaryCost {
   private static native int getInts(int[] src, int start, int count, ByteBuffer owner, long addr);
   private static native void setInts(int[] dst, int start, int count, ByteBuffer owner, long addr,
       int value);
+  private static native void recommitInts(int[] array, long pointer);
   private static native int intElements(int[] src);
   private static native boolean editInts(int[] dst, int last, int value);
   private static native long holdInts(int[] array, int value);
@@ -605,6 +606,10 @@ public final class BoundaryCost {
     for (int bytes : new int[] {1028, 4096, 16384, 16388}) {
       transferCopies(17, bytes);
     }
+    checkRepeatedCopies();
+    checkRegionCopy(1 << 18, 1 << 18);
+    checkRegionCopy(1 << 20, 1 << 20);
+    checkRegionCopy(1 << 18, 1024);
     transferCopies(9, 1 << 20);
     System.out.printf("BOUNDARY_COPIES,%s,small=17,large=9,detached=true,medium=17x4%n", side);
     if (!receivers[0].verifyInvocations(receivers[1])) {
@@ -944,6 +949,60 @@ public final class BoundaryCost {
       for (Thread t : threads) if (t != null) t.join();
     }
     if (failure.get() != null) throw new AssertionError("Concurrent array access", failure.get());
+  }
+
+  private static void checkRepeatedCopies() {
+    int[] a = new int[1 << 18];
+    int mid = a.length / 2;
+    a[mid] = 37;
+    long first = holdInts(a, 1);
+    if (first == 0) throw new AssertionError("Missing first copy");
+    try {
+      if (a[0] != 1) throw new AssertionError("Initial commit");
+      a[mid] = 73;
+      long second = holdInts(a, 2);
+      if (second == 0) throw new AssertionError("Missing second copy");
+      try {
+        if (a[0] != 2 || a[mid] != 73) throw new AssertionError("Stale second copy");
+        recommitInts(a, first);
+        if (a[0] != -1 || a[mid] != 37) throw new AssertionError("Shared copies");
+        a[mid] = 99;
+        // Even an unchanged native copy must overwrite the intervening Java write.
+        recommitInts(a, first);
+        if (a[mid] != 37) throw new AssertionError("Skipped repeated commit");
+      } finally {
+        returnInts(a, second, false, null);
+      }
+      if (a[0] != -2 || a[mid] != 73) throw new AssertionError("Lost second snapshot");
+      a[mid] = 101;
+    } finally {
+      returnInts(a, first, true, null);
+    }
+    if (a[0] != -2 || a[mid] != 101) throw new AssertionError("Abort overwrote array");
+  }
+
+  private static void checkRegionCopy(int length, int count) {
+    int[] array = new int[length];
+    int start = (length - count) / 2;
+    int bytes = count * Integer.BYTES;
+    ByteBuffer buf = ByteBuffer.allocateDirect(bytes + 8).order(java.nio.ByteOrder.nativeOrder());
+    long base = address(buf);
+    if (base == 0) throw new AssertionError("Missing direct buffer address");
+    buf.putInt(0, -7).putInt(bytes + 4, -9);
+    for (int i = 0; i < count; ++i) array[start + i] = 37 + i;
+    getInts(array, start, count, buf, base + 4);
+    if (buf.getInt(0) != -7 || buf.getInt(bytes + 4) != -9) {
+      throw new AssertionError("Read exceeded direct buffer range");
+    }
+    for (int i = 0; i < count; ++i) {
+      if (buf.getInt(4 + i * Integer.BYTES) != 37 + i) throw new AssertionError("Read at " + i);
+    }
+    Arrays.fill(array, -1);
+    setInts(array, start, count, buf, base + 4, 36 + count);
+    for (int i = 0; i < length; ++i) {
+      int expected = i < start || i >= start + count ? -1 : 37 + i - start;
+      if (array[i] != expected) throw new AssertionError("Write at " + i);
+    }
   }
 
   public static void measureElements(String image, String side) throws Exception {
