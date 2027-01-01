@@ -103,19 +103,27 @@ public final class GuestImages {
    * content-matched catalog lookups.
    */
   public static String sha256(File file) throws IOException {
-    // FileInputStream can block opening a FIFO before the first read.
-    if (!file.isFile()) {
-      throw new IOException("Expected a regular file for hashing");
-    }
-    MessageDigest digest = newDigest();
-    try (InputStream in = new FileInputStream(file)) {
-      byte[] buffer = new byte[65536];
-      int n;
-      while ((n = in.read(buffer)) != -1) {
-        digest.update(buffer, 0, n);
+    return new FileHasher().sha256(file);
+  }
+
+  // One catalog preparation can reuse this scratch space until a read fails.
+  static final class FileHasher {
+    private final MessageDigest digest = newDigest();
+    private final byte[] buffer = new byte[64 * 1024];
+
+    String sha256(File file) throws IOException {
+      // FileInputStream can block opening a FIFO before the first read.
+      if (!file.isFile()) {
+        throw new IOException("Expected a regular file for hashing");
       }
+      try (InputStream in = new FileInputStream(file)) {
+        int n;
+        while ((n = in.read(buffer)) != -1) {
+          digest.update(buffer, 0, n);
+        }
+      }
+      return digestHex(digest);
     }
-    return digestHex(digest);
   }
 
   static MessageDigest newDigest() {

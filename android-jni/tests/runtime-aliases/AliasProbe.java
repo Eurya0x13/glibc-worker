@@ -39,6 +39,37 @@ final class AliasProbe {
     }
   }
 
+  private static void checkBatch(Path root, File store) throws IOException {
+    Path lib = Files.createTempDirectory(root, "batch-");
+    StringBuilder rows = new StringBuilder();
+    int[] sizes = {1, 8193, 65535, 65536, 65537, 131073, 0};
+    for (int size : sizes) {
+      byte[] data = new byte[size];
+      for (int i = 0; i < size; ++i) data[i] = (byte) (i + size);
+      Path file = lib.resolve("libguest_batch" + size + ".so");
+      Files.write(file, data);
+      rows.append("libbatch").append(size).append(".so\t").append(file.getFileName())
+          .append('\t').append(GuestImages.sha256(file.toFile())).append('\n');
+    }
+
+    String catalog = rows.toString();
+    Path dir = prepare(store, lib.toFile(), catalog).toPath();
+    Path missing = dir.resolve("libbatch65536.so");
+    Files.delete(missing);
+    prepare(store, lib.toFile(), catalog);
+    Path expected = lib.toRealPath().resolve("libguest_batch65536.so");
+    if (!Files.readSymbolicLink(missing).equals(expected)) {
+      throw new AssertionError("Missing link was not repaired");
+    }
+
+    // A complete alias directory never excuses an unverified tail on a later launch.
+    Path tail = lib.resolve("libguest_batch131073.so");
+    byte[] changed = Files.readAllBytes(tail);
+    changed[changed.length - 1] ^= 1;
+    Files.write(tail, changed);
+    expectRejected(store, lib.toFile(), catalog);
+  }
+
   public static void main(String[] args) throws IOException {
     File store = new File(args[0]);
     File installed = new File(args[1]);
@@ -50,6 +81,7 @@ final class AliasProbe {
     }
 
     checkDigest(store.toPath());
+    checkBatch(store.toPath(), store);
     expectRejected(store, installed, catalog + catalog);
     String badHash = "0000000000000000000000000000000000000000000000000000000000000000";
     expectRejected(store, installed, catalog.replaceFirst("[0-9a-f]{64}", badHash));
