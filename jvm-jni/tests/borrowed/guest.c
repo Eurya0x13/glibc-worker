@@ -71,9 +71,12 @@ JNIEXPORT jdouble JNICALL Java_probe_borrowed_NativeMethods_roundingProbe(
   /* Exercise both independent restore branches. Java's inexact addition
      must not erase a Guest status flag or leak its own flag back. */
   jdouble value = 0;
-  for (unsigned i = 0; i < 4; ++i) {
+  for (unsigned i = 0; i < 8; ++i) {
     uint64_t control = (i & 1) ? down : original;
-    uint64_t flags = (i & 2) ? 2 : 0; /* FPSR.DZC */
+    /* Exercise both the low DZC flag and the high QC flag in each snapshot. */
+    uint64_t flags = (i & 2) ? 2 : 0;
+    if (i & 4) flags |= UINT64_C(1) << 27;
+
     /* Keep a Guest value live in the callee-saved register used by the
        reverse trampoline, including during the nested Java callback. */
     uint64_t expected = UINT64_C(0x1937adc035f02000) + i;

@@ -61,7 +61,7 @@ gw_host_callout:
     mov x12, x18
     ldr x18, [x0, #120]
     /* Host sp is an aligned AAPCS64 frame, including on reentry. */
-    sub x13, x10, #80
+    sub x13, x10, #64
     mov sp, x13
 
     /* x19 carries the context across the Host call. The Host ABI keeps
@@ -73,9 +73,10 @@ gw_host_callout:
     str x13, [x0, #0]
 
     /* A callback may enter another Guest method, overwriting the shared
-     * Host save area. Keep both sides' controls in this invocation's frame. */
-    stp x14, x15, [sp, #48]
-    stp x16, x17, [sp, #64]
+     * Host save area. Keep independent FPCR/FPSR snapshots as 32-bit
+     * fields, like AArch64 fpsimd_context. The domain slots remain 64-bit. */
+    stp w14, w15, [sp, #48]
+    stp w16, w17, [sp, #56]
     cmp x14, x16
     b.eq 1f
     msr fpcr, x16
@@ -88,9 +89,9 @@ gw_host_callout:
 
     /* Read Host FPCR while reloading. Restore Guest status unconditionally. */
     mrs x17, fpcr
-    ldp x15, x16, [sp, #64]
+    ldp w15, w16, [sp, #56]
     stp x15, x16, [x19, #192]
-    ldp x15, x16, [sp, #48]
+    ldp w15, w16, [sp, #48]
     ldp x11, x12, [sp, #32]
     ldp x9, x10, [sp, #16]
     cmp x15, x17
