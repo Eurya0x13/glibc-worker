@@ -46,6 +46,7 @@ with ZipFile(args.helpers) as jar:
     assert classes == [
         "dev/glibc/worker/BridgeTypes.class",
         "dev/glibc/worker/GuestImages$Configuration.class",
+        "dev/glibc/worker/GuestImages$FileHasher.class",
         "dev/glibc/worker/GuestImages.class",
         "dev/glibc/worker/GuestLibraries.class",
     ], classes
