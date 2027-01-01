@@ -31,6 +31,8 @@ public final class Payload {
   static native void pointerAuditFree(long handle, java.nio.ByteBuffer buffer);
   static native boolean retiredGuestHandle(long handle);
   static native int snappySignal(boolean start);
+  static native boolean snappyMatches(
+      java.nio.ByteBuffer expected, java.nio.ByteBuffer actual, int length);
   public static native void boundaryUsage(long[] result);
   public static native long bionicAllocated();
   public static native boolean boundaryMetrics(String side, String operation, boolean begin);

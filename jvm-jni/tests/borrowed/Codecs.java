@@ -566,10 +566,10 @@ final class Codecs {
     ByteBuffer encoded = ByteBuffer.allocateDirect(34 + size + size / 6);
     ByteBuffer decoded = ByteBuffer.allocateDirect(data.length);
     int baseline = (Integer) compress.invoke(codec, input, 1, size, encoded, 1);
-    byte[] packed = new byte[baseline];
-    encoded.position(1);
-    encoded.get(packed);
-    ByteBuffer reference = ByteBuffer.wrap(packed);
+    ByteBuffer reference = ByteBuffer.allocateDirect(1 + baseline);
+    encoded.position(1).limit(1 + baseline);
+    reference.position(1);
+    reference.put(encoded);
     input.position(1).limit(1 + size);
 
     int error = Payload.snappySignal(true);
@@ -583,12 +583,12 @@ final class Codecs {
         decoded.clear();
         int length = (Integer) compress.invoke(codec, input, 1, size, encoded, 1);
         encoded.position(1).limit(1 + length);
-        if (length != baseline || !reference.equals(encoded)) {
+        if (length != baseline || !Payload.snappyMatches(reference, encoded, length)) {
           throw new AssertionError("Snappy compressed bytes changed under signal delivery");
         }
         int output = (Integer) decompress.invoke(codec, encoded, 1, length, decoded, 1);
         decoded.position(1).limit(1 + output);
-        if (output != size || !input.equals(decoded)) {
+        if (output != size || !Payload.snappyMatches(input, decoded, output)) {
           throw new AssertionError("Snappy direct data changed under signal delivery");
         }
       }

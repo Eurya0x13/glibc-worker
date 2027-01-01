@@ -578,6 +578,8 @@ static int run_payload(JNIEnv *env, const char *jar, const char *image) {
 #endif
 #ifdef GW_TEST_SNAPPY_SIGNAL
       {"snappySignal", "(Z)I", snappy_signal},
+      {"snappyMatches", "(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;I)Z",
+       snappy_matches},
 #endif
   };
   jclass cls = (*env)->FindClass(env, "probe/borrowed/Payload");

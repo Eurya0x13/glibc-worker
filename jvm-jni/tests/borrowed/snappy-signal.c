@@ -136,6 +136,22 @@ static uintptr_t snappy_base(void) {
   return base;
 }
 
+/* Both Snappy buffers start one byte into a direct allocation. Compare every
+ * byte without interpreting unaligned ByteBuffer.equals in the signal loop. */
+jboolean JNICALL snappy_matches(JNIEnv *env, jclass cls, jobject expected,
+                               jobject actual, jint length) {
+  (void)cls;
+  if (length <= 0 || !expected || !actual ||
+      (*env)->GetDirectBufferCapacity(env, expected) <= length ||
+      (*env)->GetDirectBufferCapacity(env, actual) <= length) {
+    return JNI_FALSE;
+  }
+
+  const unsigned char *left = (*env)->GetDirectBufferAddress(env, expected);
+  const unsigned char *right = (*env)->GetDirectBufferAddress(env, actual);
+  return left && right && memcmp(left + 1, right + 1, (size_t)length) == 0;
+}
+
 jint JNICALL snappy_signal(JNIEnv *env, jclass cls, jboolean start) {
   (void)env;
   (void)cls;
